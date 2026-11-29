@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1794445292757,
+      "tag": "0000_ratings_refusals",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1794583858525,
+      "tag": "0001_push_alerts",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1794618749741,
+      "tag": "0002_driver_push_queue",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+- [x] Autoriser les bons de commande dans les statuts enregistrés.
+- [x] Vérifier l’envoi restaurant, la facturation distributeur et la réception livreur.
+- [x] Ajouter et exécuter les tests de régression du parcours.
+- [x] Enregistrer les nouveaux produits et les stocks par dépôt.
+- [x] Permettre la saisie des quantités et l’ajout de produits dans Stocks.
+- [x] Vérifier la sauvegarde et la présence des produits dans le catalogue.
+- [x] Appliquer hors bon de commande la répartition Vivis 20 %, livreur 80 %, distributeur 0 %.
+- [x] Préserver la répartition des bons après facturation et vérifier les gains affichés.
+- [x] Ajouter les accès Restaurant et Particulier dans la gestion des codes.
+- [x] Créer l’espace Restaurant : repas, provisions, catalogue et suivi.
+- [x] Créer l’espace Particulier : colis avec ramassage, contacts, livraison et suivi.
+- [x] Afficher aux livreurs les informations de ramassage et de livraison.
+- [x] Ajouter les tests et vérifier les parcours Restaurant et Particulier.
+- [x] Permettre aux livreurs de voir leurs statistiques (gains, livraisons, répartitions).
+- [x] Ajouter les portefeuilles personnels et le portefeuille VIVIS avec détail par livreur.
+- [x] Tester les calculs, les accès et vérifier les portefeuilles à l’écran.
+- [x] Permettre au restaurant de noter le livreur.
+- [x] Alerter le client et l'administrateur si une commande n'est pas acceptée après 3 minutes.
+
+- [x] Alertes 3 min persistantes + notifications push même application fermée (attend connexion Firebase)
+- [x] Notifier les livreurs dès qu’une commande devient disponible, avec reprise des envois temporaires en échec.
+- [x] Remettre à zéro les commandes, historiques et gains, en conservant comptes et stocks.
+- [x] Tester les envois simulés, les accès et vérifier les compteurs après remise à zéro.
+- [ ] Vérifier la réception hors application sur un téléphone réel : attend l’autorisation des notifications par un livreur (aucun appareil livreur enregistré).

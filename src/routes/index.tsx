@@ -1,0 +1,2102 @@
+import { toast } from "sonner";
+import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { useServerFn } from "@tanstack/react-start";
+import { acceptOrder, createCourse, createOrder, createParcel, createPurchaseOrder, issueInvoice, listOrders, markPaid, getWallets, rateOrder, refuseOrder, REFUSAL_REASONS } from "@/lib/orders.functions";
+import { createCode, deleteCode, listCodes, loginWithCode, setCodeActive } from "@/lib/access.functions";
+import { Button } from "@/components/ui/button";
+import { Inventory } from "@/components/inventory";
+import { Wallets } from "@/components/wallets";
+import type { WalletSummary } from "@/lib/wallets";
+import { getInventory } from "@/lib/inventory.functions";
+import { History, KeyRound, Copy, Send, Navigation, ClipboardList, Plus, Trash2 } from "lucide-react";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { enablePush } from "@/lib/push-client";
+import {
+  createRestaurant,
+  createRestaurantOrder,
+  confirmRestaurantDeliveryStep,
+  getRestaurantMenu,
+  getRestaurantProfile,
+  listAdminRestaurants,
+  listRestaurantMenu,
+  listRestaurantOrders,
+  listRestaurants,
+  restaurantAction,
+  saveRestaurantOption,
+  saveRestaurantDish,
+  setRestaurantDishArchived,
+  setRestaurantDishAvailable,
+  setRestaurantOptionAvailable,
+  setRestaurantOpen,
+  updateRestaurantAdmin,
+} from "@/lib/restaurant.functions";
+import { registerPushToken } from "@/lib/push.functions";
+import vivisLogo from "@/assets/vivis-logo.png";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil } from "lucide-react";
+import {
+  DEFAULT_TIERS, DEPOTS, PRODUCTS, deliveryFee, driverStats, fcfa, orderTotal, splitFee, splitOrderFee,
+  type Depot, type Order, type Product, type Role, type Tier,
+} from "@/lib/vivis";
+
+export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "VIVIS — Livraison B2B2C à Korhogo" },
+      { name: "description", content: "Commandes, livraisons, stocks et paiement Wave pour distributeurs, fournisseurs, livreurs et maquis de Korhogo." },
+      { property: "og:title", content: "VIVIS — Livraison B2B2C à Korhogo" },
+      { property: "og:description", content: "Commandes, livraisons, stocks et paiement Wave en une seule app." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
+    ],
+  }),
+  component: App,
+});
+
+type Store = ReturnType<typeof useStore>;
+function useStore() {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [depots, setDepots] = useState<Depot[]>(DEPOTS);
+  const [products, setProducts] = useState<Product[]>(PRODUCTS);
+  const [inventoryLoading, setInventoryLoading] = useState(true);
+  const [inventoryError, setInventoryError] = useState("");
+  const [tiers, setTiers] = useState<Tier[]>(DEFAULT_TIERS);
+  const [driverShare, setDriverShare] = useState(0.7);
+  const [ledger, setLedger] = useState({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
+  const [alerts, setAlerts] = useState<string[]>([]);
+
+  const confirmWave = (o: Order) => {
+    const goods = o.description ? o.goods ?? 0 : orderTotal(o.lines, products);
+    const fee = o.description ? o.fee ?? 0 : deliveryFee(goods, tiers);
+    const s = splitOrderFee(fee, driverShare, o.kind);
+    const newAlerts: string[] = [];
+    setDepots((ds) => ds.map((d) => {
+      if (d.id !== o.depotId) return d;
+      const stock = { ...d.stock };
+      o.lines.forEach((l) => {
+        stock[l.productId] = Math.max(0, (stock[l.productId] ?? 0) - l.qty);
+        if ((stock[l.productId] ?? 0) <= d.threshold) newAlerts.push(`${d.name} : ${products.find((p) => p.id === l.productId)?.name} à ${stock[l.productId]} unités`);
+      });
+      return { ...d, stock };
+    }));
+    setAlerts((a) => [...newAlerts, ...a]);
+    setLedger((l) => ({ distributor: l.distributor + s.distributor, vivis: l.vivis + s.vivis, driver: l.driver + s.driver, ca: l.ca + goods }));
+    setOrders((os) => os.map((x) => (x.id === o.id ? { ...o, status: "payee", fee, paidAt: new Date().toLocaleTimeString("fr-FR") } : x)));
+  };
+
+  return { products, setProducts, inventoryLoading, setInventoryLoading, inventoryError, setInventoryError, orders, setOrders, depots, setDepots, tiers, setTiers, driverShare, setDriverShare, ledger, alerts, setAlerts, confirmWave };
+}
+
+function App() {
+  const store = useStore();
+  const [user, setUser] = useState<{ role: Role; name: string; code: string } | null>(null);
+  const [checking, setChecking] = useState(true);
+  const login = useServerFn(loginWithCode);
+  useEffect(() => {
+    const saved = localStorage.getItem("vivis_code");
+    if (!saved) { setChecking(false); return; }
+    login({ data: { code: saved } }).then((r) => { if (r.ok) setUser({ role: r.role, name: r.name, code: saved }); else localStorage.removeItem("vivis_code"); }).catch(() => {}).finally(() => setChecking(false));
+  }, []);
+  if (checking) return <div className="min-h-screen bg-hero" />;
+  if (!user) return <Login onLogin={(u) => { localStorage.setItem("vivis_code", u.code); setUser(u); toast.success(`Bienvenue ${u.name} !`, { description: WELCOME[u.role] }); }} />;
+  return <Shell user={user} store={store} onLogout={() => { localStorage.removeItem("vivis_code"); setUser(null); }} />;
+}
+
+type RestaurantSummary = {
+  id: string;
+  nom: string;
+  quartier: string | null;
+  adresse: string | null;
+  repere: string | null;
+  ouvert: boolean;
+};
+type RestaurantOption = {
+  id: string;
+  plat_id: string;
+  type: string;
+  nom: string;
+  prix_additionnel: number;
+  ordre?: number;
+  actif?: boolean;
+};
+type RestaurantDish = {
+  id: string;
+  categorie_id: string | null;
+  archived_at: string | null;
+  nom: string;
+  description: string | null;
+  ingredients: string | null;
+  portion: string | null;
+  prix: number;
+  photo_url: string | null;
+  disponible: boolean;
+  temps_preparation: number;
+  options: RestaurantOption[];
+};
+type RestaurantMenu = {
+  categories: { id: string; nom: string; ordre: number }[];
+  dishes: RestaurantDish[];
+};
+type CompressedDishPhoto = { base64: string; mimeType: "image/webp" | "image/jpeg"; name: string };
+type RestaurantOrderRow = {
+  id: string;
+  ref: string;
+  client_name: string;
+  status: string;
+  statut_preparation: string | null;
+  goods?: number;
+  fee?: number;
+  created_at: string;
+  heure_acceptation: string | null;
+  heure_prete: string | null;
+  estimation_preparation_minutes: number | null;
+  address: string | null;
+  delivery_contact: string | null;
+};
+type AdminRestaurantRow = {
+  id: string;
+  nom: string;
+  quartier: string | null;
+  telephone: string | null;
+  statut: string;
+  ouvert: boolean;
+  taux_commission_bps: number;
+  mode_reversement: string;
+  access: { code: string; active: boolean }[];
+};
+
+function RestaurantBrowse({ code, done }: { code: string; done: () => void }) {
+  const loadRestaurants = useServerFn(listRestaurants);
+  const loadMenu = useServerFn(getRestaurantMenu);
+  const create = useServerFn(createRestaurantOrder);
+  const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
+  const [selected, setSelected] = useState<RestaurantSummary | null>(null);
+  const [menu, setMenu] = useState<RestaurantMenu>({ categories: [], dishes: [] });
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
+  const [address, setAddress] = useState("");
+  const [phone, setPhone] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [menuError, setMenuError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const menuRails = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    void loadRestaurants({ data: { code } })
+      .then(setRestaurants)
+      .catch((error) => setLoadError(error instanceof Error ? error.message : "Restaurants indisponibles"));
+  }, [code]);
+  const choose = async (restaurant: RestaurantSummary) => {
+    setSelected(restaurant);
+    setMenuError("");
+    try { setMenu(await loadMenu({ data: { code, restaurantId: restaurant.id } })); }
+    catch (error) {
+      setMenu({ categories: [], dishes: [] });
+      setMenuError(error instanceof Error ? error.message : "Menu indisponible");
+    }
+  };
+  const total = menu.dishes.reduce((sum, dish) => {
+    const optionTotal = dish.options
+      .filter((option) => (selectedOptions[dish.id] ?? []).includes(option.id))
+      .reduce((price, option) => price + option.prix_additionnel, 0);
+    return sum + (dish.prix + optionTotal) * (cart[dish.id] || 0);
+  }, 0);
+  const delivery = deliveryFee(total, DEFAULT_TIERS);
+  const menuSections = [
+    ...menu.categories
+      .map((category) => ({
+        id: category.id,
+        title: category.nom,
+        dishes: menu.dishes.filter((dish) => dish.categorie_id === category.id),
+      }))
+      .filter((section) => section.dishes.length > 0),
+    ...(menu.dishes.some((dish) => !menu.categories.some((category) => category.id === dish.categorie_id))
+      ? [{
+          id: "uncategorized",
+          title: menu.categories.length === 0 ? "Au menu" : "Autres plats",
+          dishes: menu.dishes.filter((dish) => !menu.categories.some((category) => category.id === dish.categorie_id)),
+        }]
+      : []),
+  ];
+  const submit = async () => {
+    if (!selected || !address.trim() || !phone.trim() || total <= 0) return;
+    if (!selected.ouvert) {
+      toast.error("Ce restaurant est fermé");
+      return;
+    }
+    setBusy(true);
+    try {
+      await create({ data: {
+        code, restaurantId: selected.id, address, deliveryContact: phone, paiementMode: "livraison",
+        lat: null, lng: null,
+        lines: menu.dishes.filter((dish) => cart[dish.id]).map((dish) => ({
+          platId: dish.id, quantity: cart[dish.id], optionIds: selectedOptions[dish.id] ?? [], note: "",
+        })),
+      } });
+      setCart({});
+      setSelectedOptions({});
+      toast.success("Commande restaurant envoyée");
+      done();
+    } catch (error) { toast.error(error instanceof Error ? error.message : "Commande impossible"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <Card title="Restaurants à Korhogo">
+      {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
+      {!selected ? (
+        restaurants.length === 0 ? (
+          !loadError && <p className="text-sm text-muted-foreground">Aucun restaurant disponible pour le moment.</p>
+        ) : restaurants.map((restaurant) => (
+          <button key={restaurant.id} onClick={() => choose(restaurant)} className="mb-2 flex w-full items-center justify-between rounded-xl border p-3 text-left">
+            <div><p className="font-semibold">{restaurant.nom}</p><p className="text-xs text-muted-foreground">{restaurant.quartier} · {restaurant.repere || restaurant.adresse}</p></div>
+            <span className={`text-xs font-bold ${restaurant.ouvert ? "text-success" : "text-muted-foreground"}`}>{restaurant.ouvert ? "Ouvert" : "Fermé"}</span>
+          </button>
+        ))
+      ) : (
+        <>
+          <button onClick={() => setSelected(null)} className="mb-3 text-sm text-primary">← Tous les restaurants</button>
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div>
+              <p className="font-bold">{selected.nom}</p>
+              <p className="text-xs text-muted-foreground">{selected.quartier || selected.repere || selected.adresse}</p>
+            </div>
+            <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${selected.ouvert ? "bg-success/10 text-success" : "bg-muted text-muted-foreground"}`}>
+              {selected.ouvert ? "Ouvert" : "Fermé"}
+            </span>
+          </div>
+          {menuError && <p role="alert" className="mb-2 text-sm text-destructive">{menuError}</p>}
+          {menu.dishes.length === 0 && !menuError ? (
+            <p className="text-sm text-muted-foreground">Aucun plat disponible dans ce menu pour le moment.</p>
+          ) : (
+            <div className="space-y-5">
+              {menuSections.map((section) => (
+                <section key={section.id}>
+                  <div className="mb-2 flex items-center justify-between">
+                    <h3 className="text-base font-bold">{section.title}</h3>
+                    {section.dishes.length > 1 && (
+                      <button
+                        type="button"
+                        aria-label={`Voir les plats suivants de ${section.title}`}
+                        onClick={() => menuRails.current[section.id]?.scrollBy({ left: 260, behavior: "smooth" })}
+                        className="flex size-8 items-center justify-center rounded-full bg-secondary text-secondary-foreground"
+                      >
+                        <ChevronRight size={18} />
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    ref={(element) => { menuRails.current[section.id] = element; }}
+                    className="restaurant-dish-rail -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0"
+                  >
+                    {section.dishes.map((dish) => (
+                      <article key={dish.id} className="w-[78%] min-w-[235px] max-w-[280px] shrink-0 snap-start overflow-hidden rounded-2xl border bg-card shadow-sm">
+                        {dish.photo_url ? (
+                          <img src={dish.photo_url} alt={dish.nom} loading="lazy" className="aspect-[16/10] w-full object-cover" />
+                        ) : (
+                          <div className="flex aspect-[16/10] items-center justify-center bg-secondary text-secondary-foreground">
+                            <UtensilsCrossed size={32} aria-hidden="true" />
+                          </div>
+                        )}
+                        <div className="space-y-3 p-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <h4 className="truncate font-bold">{dish.nom}</h4>
+                              {dish.description && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{dish.description}</p>}
+                              {dish.portion && <p className="mt-1 text-xs text-muted-foreground">Portion : {dish.portion}</p>}
+                              {dish.ingredients && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">Ingrédients : {dish.ingredients}</p>}
+                            </div>
+                            <span className="shrink-0 rounded-full bg-accent/20 px-2 py-1 text-xs font-bold">{fcfa(dish.prix)}</span>
+                          </div>
+                          {dish.options.length > 0 && (
+                            <details className="text-xs">
+                              <summary className="cursor-pointer font-semibold text-primary">Personnaliser le plat</summary>
+                              <div className="mt-2 space-y-1.5">
+                                {dish.options.map((option) => {
+                                  const checked = (selectedOptions[dish.id] ?? []).includes(option.id);
+                                  return (
+                                    <label key={option.id} className="flex items-center justify-between gap-2 text-muted-foreground">
+                                      <span>
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={() => setSelectedOptions((current) => ({
+                                            ...current,
+                                            [dish.id]: checked
+                                              ? (current[dish.id] ?? []).filter((id) => id !== option.id)
+                                              : [...(current[dish.id] ?? []), option.id],
+                                          }))}
+                                          className="mr-2 accent-[var(--primary)]"
+                                        />
+                                        {option.nom} ({option.type})
+                                      </span>
+                                      <span className="shrink-0">+{fcfa(option.prix_additionnel)}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </details>
+                          )}
+                          <div className="flex items-center justify-between border-t pt-3">
+                            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                              <Clock3 size={14} aria-hidden="true" />
+                              {dish.temps_preparation} min
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                aria-label={`Retirer un ${dish.nom}`}
+                                onClick={() => setCart((current) => ({ ...current, [dish.id]: Math.max(0, (current[dish.id] || 0) - 1) }))}
+                              >
+                                -
+                              </Button>
+                              <b aria-label={`Quantité ${cart[dish.id] || 0}`}>{cart[dish.id] || 0}</b>
+                              <Button
+                                size="sm"
+                                aria-label={`Ajouter un ${dish.nom}`}
+                                disabled={!selected.ouvert}
+                                onClick={() => setCart((current) => ({ ...current, [dish.id]: (current[dish.id] || 0) + 1 }))}
+                              >
+                                +
+                              </Button>
+                            </div>
+                          </div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )}
+          {total > 0 && (
+            <div className="mt-3 space-y-2">
+              <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Adresse ou repère de livraison" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Téléphone du client" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+              <p className="rounded-xl bg-muted p-3 text-xs text-muted-foreground">
+                Paiement à la livraison, en espèces ou transfert mobile confirmé par le livreur.
+              </p>
+              <div className="space-y-1 border-t pt-3 text-sm">
+                <div className="flex justify-between"><span>Plats</span><b>{fcfa(total)}</b></div>
+                <div className="flex justify-between"><span>Livraison</span><b>{fcfa(delivery)}</b></div>
+                <div className="flex justify-between text-base"><b>Total client</b><b>{fcfa(total + delivery)}</b></div>
+              </div>
+              <Button disabled={busy || !selected.ouvert} onClick={submit} className="w-full">{busy ? "Envoi…" : "Commander"}</Button>
+            </div>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
+async function compressRestaurantPhoto(file: File): Promise<CompressedDishPhoto> {
+  if (!file.type.startsWith("image/")) throw new Error("Choisissez un fichier image");
+  if (file.size > 12_000_000) throw new Error("La photo dépasse 12 Mo");
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    image.src = objectUrl;
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () => reject(new Error("Image illisible"));
+    });
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Compression photo non disponible");
+    const qualities = [0.78, 0.68, 0.58, 0.48];
+    for (const maxDimension of [800, 640, 512, 400, 320]) {
+      const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      for (const mimeType of ["image/webp", "image/jpeg"] as const) {
+        for (const quality of qualities) {
+          const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, mimeType, quality));
+          if (!blob || blob.type !== mimeType || blob.size > 700_000) continue;
+          return await new Promise<CompressedDishPhoto>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const base64 = String(reader.result).split(",")[1];
+              if (!base64) reject(new Error("Photo invalide"));
+              else resolve({ base64, mimeType, name: file.name });
+            };
+            reader.onerror = () => reject(new Error("Lecture de la photo impossible"));
+            reader.readAsDataURL(blob);
+          });
+        }
+      }
+    }
+    throw new Error("Photo trop lourde après compression, choisissez une image plus simple");
+  } finally { URL.revokeObjectURL(objectUrl); }
+}
+
+function RestaurantDesk({ code, role, tab }: { code: string; role: Role; tab: string }) {
+  const loadOrders = useServerFn(listRestaurantOrders);
+  const loadMenu = useServerFn(listRestaurantMenu);
+  const loadProfile = useServerFn(getRestaurantProfile);
+  const act = useServerFn(restaurantAction);
+  const toggleOpen = useServerFn(setRestaurantOpen);
+  const saveDish = useServerFn(saveRestaurantDish);
+  const setDishArchived = useServerFn(setRestaurantDishArchived);
+  const toggleDish = useServerFn(setRestaurantDishAvailable);
+  const saveOption = useServerFn(saveRestaurantOption);
+  const toggleOption = useServerFn(setRestaurantOptionAvailable);
+  const [orders, setOrders] = useState<RestaurantOrderRow[]>([]);
+  const [menu, setMenu] = useState<RestaurantDish[]>([]);
+  const [restaurantCategories, setRestaurantCategories] = useState<RestaurantMenu["categories"]>([]);
+  const [open, setOpen] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [minutes, setMinutes] = useState("20");
+  const [dishName, setDishName] = useState("");
+  const [dishPrice, setDishPrice] = useState("");
+  const [dishDescription, setDishDescription] = useState("");
+  const [dishCategory, setDishCategory] = useState("");
+  const [newDishCategory, setNewDishCategory] = useState("");
+  const [dishIngredients, setDishIngredients] = useState("");
+  const [dishPortion, setDishPortion] = useState("");
+  const [dishPreparation, setDishPreparation] = useState("20");
+  const [customPreparation, setCustomPreparation] = useState("");
+  const [dishPhoto, setDishPhoto] = useState<CompressedDishPhoto | null>(null);
+  const [editingDishId, setEditingDishId] = useState<string | null>(null);
+  const [optionName, setOptionName] = useState("");
+  const [optionPrice, setOptionPrice] = useState("");
+  const [optionType, setOptionType] = useState<"accompagnement" | "taille" | "supplement">("supplement");
+  const [optionDishId, setOptionDishId] = useState("");
+  const announcedOrders = useRef(new Set<string>());
+  const dishFormRef = useRef<HTMLDetailsElement>(null);
+  const preparationMinutes = dishPreparation === "custom" ? Number(customPreparation) : Number(dishPreparation);
+  const processDishPhoto = async (file: File) => {
+    try { setDishPhoto(await compressRestaurantPhoto(file)); }
+    catch (error) { toast.error(error instanceof Error ? error.message : "Photo invalide"); }
+  };
+  const resetDishForm = () => {
+    setDishName("");
+    setDishPrice("");
+    setDishDescription("");
+    setDishCategory("");
+    setNewDishCategory("");
+    setDishIngredients("");
+    setDishPortion("");
+    setDishPreparation("20");
+    setCustomPreparation("");
+    setDishPhoto(null);
+    setEditingDishId(null);
+    if (dishFormRef.current) dishFormRef.current.open = false;
+  };
+  const editDish = (dish: RestaurantDish) => {
+    setEditingDishId(dish.id);
+    setDishName(dish.nom);
+    setDishPrice(String(dish.prix));
+    setDishDescription(dish.description ?? "");
+    setDishCategory(restaurantCategories.find((category) => category.id === dish.categorie_id)?.nom ?? "");
+    setNewDishCategory("");
+    setDishIngredients(dish.ingredients ?? "");
+    setDishPortion(dish.portion ?? "");
+    const presets = [10, 15, 20, 30, 45, 60];
+    setDishPreparation(presets.includes(dish.temps_preparation) ? String(dish.temps_preparation) : "custom");
+    setCustomPreparation(presets.includes(dish.temps_preparation) ? "" : String(dish.temps_preparation));
+    setDishPhoto(null);
+    if (dishFormRef.current) {
+      dishFormRef.current.open = true;
+      dishFormRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+  const changeDishAvailability = async (dish: RestaurantDish) => {
+    setBusy(`availability:${dish.id}`);
+    try {
+      await toggleDish({ data: { code, dishId: dish.id, available: !dish.disponible } });
+      await refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Modification de disponibilité impossible");
+    } finally { setBusy(null); }
+  };
+  const changeDishArchive = async (dish: RestaurantDish, archived: boolean) => {
+    if (
+      archived &&
+      !window.confirm(`Retirer « ${dish.nom} » du menu ? Les anciennes commandes seront conservées.`)
+    ) return;
+    setBusy(`${archived ? "archive" : "restore"}:${dish.id}`);
+    try {
+      await setDishArchived({ data: { code, dishId: dish.id, archived } });
+      if (editingDishId === dish.id) resetDishForm();
+      await refresh();
+      toast.success(archived ? "Plat retiré du menu, son historique est conservé" : "Plat restauré, il reste indisponible");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Modification du plat impossible");
+    } finally { setBusy(null); }
+  };
+
+  const refresh = async () => {
+    try {
+      setOrders(await loadOrders({ data: { code } }));
+      if (tab === "restaurant-menu") {
+        const restaurantMenu = await loadMenu({ data: { code } });
+        setMenu(restaurantMenu.dishes);
+        setRestaurantCategories(restaurantMenu.categories);
+      }
+      setLoadError("");
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Actualisation impossible");
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => void refresh(), 5000);
+    return () => clearInterval(timer);
+  }, [code, tab]);
+
+  useEffect(() => {
+    const incoming = orders.filter((order) =>
+      order.statut_preparation === "recue" && !announcedOrders.current.has(order.id),
+    );
+    if (!incoming.length) return;
+    incoming.forEach((order) => announcedOrders.current.add(order.id));
+    navigator.vibrate?.([350, 120, 350]);
+    if (typeof AudioContext === "undefined") return;
+    try {
+      const audio = new AudioContext();
+      [0, 0.22, 0.44].forEach((offset, index) => {
+        const oscillator = audio.createOscillator();
+        const gain = audio.createGain();
+        oscillator.frequency.value = index === 1 ? 740 : 960;
+        gain.gain.setValueAtTime(0.18, audio.currentTime + offset);
+        gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + offset + 0.18);
+        oscillator.connect(gain).connect(audio.destination);
+        oscillator.start(audio.currentTime + offset);
+        oscillator.stop(audio.currentTime + offset + 0.2);
+      });
+      window.setTimeout(() => { void audio.close(); }, 700);
+    } catch (error) {
+      console.error("Restaurant order alert audio unavailable", error);
+    }
+  }, [orders]);
+  useEffect(() => {
+    loadProfile({ data: { code } }).then((profile) => setOpen(profile.ouvert))
+      .catch((error) => setLoadError(error instanceof Error ? error.message : "Restaurant indisponible"));
+  }, [code]);
+
+  const queuedKey = "vivis_restaurant_offline_actions";
+  const queueAction = (payload: { code: string; orderId: string; action: "accepter" | "refuser" | "preparer" | "prete"; minutes?: number }) => {
+    const queue = JSON.parse(localStorage.getItem(queuedKey) || "[]");
+    queue.push(payload);
+    localStorage.setItem(queuedKey, JSON.stringify(queue));
+  };
+  const runAction = async (orderId: string, action: "accepter" | "refuser" | "preparer" | "prete") => {
+    const payload = {
+      code,
+      orderId,
+      action,
+      ...(action === "preparer" ? { minutes: Number(minutes) } : {}),
+    };
+    setBusy(orderId + action);
+    try {
+      await act({ data: payload });
+      await refresh();
+      toast.success(action === "prete" ? "Commande prête" : "Action enregistrée");
+    } catch (error) {
+      if (!navigator.onLine) {
+        queueAction(payload);
+        toast.warning("Action mise en attente hors ligne");
+      } else {
+        toast.error(error instanceof Error ? error.message : "Action impossible");
+      }
+    } finally { setBusy(null); }
+  };
+
+  useEffect(() => {
+    const sync = async () => {
+      const queue = JSON.parse(localStorage.getItem(queuedKey) || "[]");
+      if (!queue.length) return;
+      const remaining = [];
+      for (const payload of queue) {
+        try { await act({ data: payload }); } catch { remaining.push(payload); }
+      }
+      localStorage.setItem(queuedKey, JSON.stringify(remaining));
+      if (remaining.length === 0) await refresh();
+    };
+    const timer = setInterval(() => void sync(), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  if (tab === "restaurant-sales") {
+    if (role === "restaurateur_equipe") {
+      return <Card title="Ventes restaurant"><p className="text-sm text-muted-foreground">Les données financières sont réservées au responsable du restaurant.</p></Card>;
+    }
+    const paid = orders.filter((o) => o.status === "cloturee" || o.status === "livree");
+    const amount = (rows: RestaurantOrderRow[]) => rows.reduce((sum, order) => sum + (order.goods || 0), 0);
+    const today = paid.filter((o) => new Date(o.created_at).toDateString() === new Date().toDateString());
+    return (
+      <Card title="Ventes restaurant">
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl bg-muted p-3"><p className="text-xs text-muted-foreground">Aujourd'hui</p><b>{fcfa(amount(today))}</b></div>
+          <div className="rounded-xl bg-muted p-3"><p className="text-xs text-muted-foreground">7 jours</p><b>{fcfa(amount(paid.filter((o) => Date.now() - new Date(o.created_at).getTime() <= 7 * 86400000)))}</b></div>
+          <div className="rounded-xl bg-muted p-3"><p className="text-xs text-muted-foreground">30 jours</p><b>{fcfa(amount(paid.filter((o) => Date.now() - new Date(o.created_at).getTime() <= 30 * 86400000)))}</b></div>
+        </div>
+      </Card>
+    );
+  }
+
+  if (tab === "restaurant-menu") {
+    const activeDishes = menu.filter((dish) => !dish.archived_at);
+    const archivedDishes = menu.filter((dish) => dish.archived_at);
+    const addDish = async () => {
+      const category = dishCategory === "__new__" ? newDishCategory : dishCategory;
+      if (
+        !dishName.trim() ||
+        !dishPrice ||
+        !Number.isInteger(preparationMinutes) ||
+        preparationMinutes < 1 ||
+        preparationMinutes > 240 ||
+        (dishCategory === "__new__" && !newDishCategory.trim())
+      ) return;
+      setBusy("dish");
+      const editing = editingDishId !== null;
+      try {
+        await saveDish({ data: {
+          code,
+          ...(editingDishId ? { dishId: editingDishId } : {}),
+          name: dishName,
+          description: dishDescription,
+          category,
+          ingredients: dishIngredients,
+          portion: dishPortion,
+          price: Number(dishPrice),
+          preparation: preparationMinutes,
+          ...(dishPhoto ? { photoBase64: dishPhoto.base64, photoMimeType: dishPhoto.mimeType } : {}),
+        } });
+        resetDishForm();
+        await refresh();
+        toast.success(editing ? "Plat modifié" : "Plat ajouté");
+      } catch (error) { toast.error(error instanceof Error ? error.message : "Ajout impossible"); }
+      finally { setBusy(null); }
+    };
+    return (
+      <Card title="Menu">
+        {role !== "restaurateur_equipe" && (
+          <details ref={dishFormRef} className="mb-4 overflow-hidden rounded-2xl border bg-card">
+            <summary className="cursor-pointer bg-muted/60 px-4 py-3 font-bold">{editingDishId ? "Modifier le plat" : "Ajouter un plat"}</summary>
+            <div className="space-y-3 p-3">
+              <div className="grid grid-cols-[1fr_110px] gap-2">
+                <label className="text-xs font-semibold text-muted-foreground">Nom du plat
+                  <input value={dishName} onChange={(e) => setDishName(e.target.value)} maxLength={80} placeholder="Ex. Poulet braisé" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                </label>
+                <label className="text-xs font-semibold text-muted-foreground">Prix (FCFA)
+                  <input value={dishPrice} onChange={(e) => setDishPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="2500" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                </label>
+              </div>
+              <label className="block text-xs font-semibold text-muted-foreground">Description
+                <textarea value={dishDescription} onChange={(e) => setDishDescription(e.target.value)} maxLength={500} placeholder="Décrivez le plat et sa préparation" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+              </label>
+              <div className="grid grid-cols-[1fr_120px] gap-2">
+                <label className="text-xs font-semibold text-muted-foreground">Catégorie
+                  <select value={dishCategory} onChange={(e) => setDishCategory(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
+                    <option value="">Sans catégorie</option>
+                    {restaurantCategories.map((category) => <option key={category.id} value={category.nom}>{category.nom}</option>)}
+                    <option value="__new__">Créer une catégorie</option>
+                  </select>
+                </label>
+                <label className="text-xs font-semibold text-muted-foreground">Préparation
+                  <select value={dishPreparation} onChange={(e) => setDishPreparation(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
+                    {[10, 15, 20, 30, 45, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+                    <option value="custom">Autre</option>
+                  </select>
+                </label>
+              </div>
+              {dishCategory === "__new__" && (
+                <label className="block text-xs font-semibold text-muted-foreground">Nouvelle catégorie
+                  <input value={newDishCategory} onChange={(e) => setNewDishCategory(e.target.value)} maxLength={80} placeholder="Ex. Plats du jour" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                </label>
+              )}
+              {dishPreparation === "custom" && (
+                <label className="block text-xs font-semibold text-muted-foreground">Temps en minutes (1 à 240)
+                  <input value={customPreparation} onChange={(e) => setCustomPreparation(e.target.value.replace(/\D/g, "").slice(0, 3))} type="number" min={1} max={240} inputMode="numeric" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                </label>
+              )}
+              <label className="block text-xs font-semibold text-muted-foreground">Ingrédients et allergènes
+                <textarea value={dishIngredients} onChange={(e) => setDishIngredients(e.target.value)} maxLength={500} placeholder="Ex. poulet, tomate, arachides" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+              </label>
+              <label className="block text-xs font-semibold text-muted-foreground">Taille ou portion
+                <input value={dishPortion} onChange={(e) => setDishPortion(e.target.value)} list="restaurant-dish-portions" maxLength={80} placeholder="Ex. 1 personne, 350 g" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                <datalist id="restaurant-dish-portions">
+                  <option value="1 personne" />
+                  <option value="2 personnes" />
+                  <option value="À partager" />
+                </datalist>
+              </label>
+              <div>
+                <p className="mb-1 text-xs font-semibold text-muted-foreground">Photo du plat (facultative)</p>
+                <label
+                  htmlFor="restaurant-dish-photo-upload"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const file = e.dataTransfer.files[0];
+                    if (file) void processDishPhoto(file);
+                  }}
+                  className="flex cursor-pointer items-center gap-3 rounded-2xl border-2 border-dashed border-primary/40 bg-primary/5 p-4 transition-colors hover:bg-primary/10 focus-within:ring-2 focus-within:ring-primary"
+                >
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                    <ImagePlus size={22} aria-hidden="true" />
+                  </span>
+                  <span>
+                    <span className="block text-sm font-bold text-foreground">Ajouter une photo</span>
+                    <span className="mt-0.5 block text-xs text-muted-foreground">Touchez pour choisir sur votre appareil, ou déposez une image ici.</span>
+                  </span>
+                  <input
+                    id="restaurant-dish-photo-upload"
+                    type="file"
+                    accept="image/*"
+                    aria-label="Choisir une photo du plat"
+                    onChange={(e) => {
+                      const input = e.currentTarget;
+                      const file = input.files?.[0];
+                      if (file) void processDishPhoto(file);
+                      input.value = "";
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+                <p className="mt-1 text-xs text-muted-foreground">JPG, PNG ou WebP. Compression automatique avant l’envoi.</p>
+              </div>
+              {dishPhoto && (
+                <div className="flex items-center gap-3">
+                  <img src={`data:${dishPhoto.mimeType};base64,${dishPhoto.base64}`} alt="Aperçu du plat" className="size-16 rounded-xl object-cover" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{dishPhoto.name}</p>
+                    <p className="text-xs text-success">Photo prête à être enregistrée</p>
+                  </div>
+                  <button type="button" onClick={() => setDishPhoto(null)} className="text-xs font-semibold text-destructive">Retirer</button>
+                </div>
+              )}
+              {!dishPhoto && editingDishId && menu.find((dish) => dish.id === editingDishId)?.photo_url && (
+                <div className="flex items-center gap-3">
+                  <img src={menu.find((dish) => dish.id === editingDishId)?.photo_url ?? ""} alt={`Photo actuelle de ${dishName}`} className="size-16 rounded-xl object-cover" />
+                  <p className="text-xs text-muted-foreground">Photo actuelle, choisissez une nouvelle photo pour la remplacer.</p>
+                </div>
+              )}
+              <button
+                disabled={
+                  busy === "dish" ||
+                  !dishName.trim() ||
+                  !dishPrice ||
+                  !Number.isInteger(preparationMinutes) ||
+                  preparationMinutes < 1 ||
+                  preparationMinutes > 240 ||
+                  (dishCategory === "__new__" && !newDishCategory.trim())
+                }
+                onClick={addDish}
+                className="w-full rounded-xl bg-primary py-2.5 font-bold text-primary-foreground disabled:opacity-50"
+              >
+                {busy === "dish" ? "Enregistrement…" : editingDishId ? "Enregistrer les modifications" : "Ajouter le plat"}
+              </button>
+              {editingDishId && (
+                <button type="button" onClick={resetDishForm} className="w-full rounded-xl border py-2.5 text-sm font-semibold">
+                  Annuler la modification
+                </button>
+              )}
+            </div>
+          </details>
+        )}
+        {activeDishes.length === 0 && <p className="py-3 text-sm text-muted-foreground">Aucun plat actif dans le menu.</p>}
+        {activeDishes.map((dish) => (
+          <div key={dish.id} className="flex items-center justify-between border-b py-2.5 last:border-0">
+            <div className="w-full">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  {dish.photo_url && <img src={dish.photo_url} alt="" loading="lazy" className="size-10 rounded-lg object-cover" />}
+                  <div>
+                    <p className="font-semibold">{dish.nom}</p>
+                    <p className="text-xs text-muted-foreground">{fcfa(dish.prix)} · {dish.temps_preparation} min{dish.portion ? ` · ${dish.portion}` : ""}</p>
+                    {dish.description && <p className="mt-1 text-xs text-muted-foreground">{dish.description}</p>}
+                    {dish.ingredients && <p className="mt-1 text-xs text-muted-foreground">Ingrédients : {dish.ingredients}</p>}
+                  </div>
+                </div>
+              </div>
+              {role !== "restaurateur_equipe" && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy === `availability:${dish.id}`}
+                    onClick={() => void changeDishAvailability(dish)}
+                    className={dish.disponible ? "bg-success text-success-foreground" : "bg-muted"}
+                  >
+                    {dish.disponible ? "Disponible" : "En rupture"}
+                  </Button>
+                  <button type="button" onClick={() => editDish(dish)} className="rounded-lg border px-3 py-1.5 text-xs font-semibold">
+                    Modifier
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy === `archive:${dish.id}`}
+                    onClick={() => void changeDishArchive(dish, true)}
+                    className="rounded-lg border border-destructive/30 px-3 py-1.5 text-xs font-semibold text-destructive disabled:opacity-50"
+                  >
+                    Supprimer
+                  </button>
+                </div>
+              )}
+              {(dish.options ?? []).map((option) => (
+                <div key={option.id} className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{option.nom} ({option.type}) · +{fcfa(option.prix_additionnel)}</span>
+                  {role !== "restaurateur_equipe" && <button onClick={async () => {
+                    await toggleOption({ data: { code, dishId: dish.id, optionId: option.id, available: !option.actif } });
+                    await refresh();
+                  }} className="text-primary">{option.actif ? "Disponible" : "En rupture"}</button>}
+                </div>
+              ))}
+              {role !== "restaurateur_equipe" && (
+                <details className="mt-2">
+                  <summary onClick={() => setOptionDishId(dish.id)} className="cursor-pointer text-xs font-semibold text-primary">Ajouter un accompagnement ou supplément</summary>
+                  {optionDishId === dish.id && <div className="mt-2 grid grid-cols-[1fr_80px] gap-1">
+                    <input value={optionName} onChange={(e) => setOptionName(e.target.value)} placeholder="Nom option" className="rounded-lg border bg-muted px-2 py-1.5 text-xs" />
+                    <input value={optionPrice} onChange={(e) => setOptionPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Prix F" className="rounded-lg border bg-muted px-2 py-1.5 text-xs" />
+                    <select value={optionType} onChange={(e) => setOptionType(e.target.value as typeof optionType)} className="rounded-lg border bg-muted px-2 py-1.5 text-xs">
+                      <option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option>
+                    </select>
+                    <Button size="sm" disabled={!optionName.trim() || !optionPrice} onClick={async () => {
+                      try {
+                        await saveOption({ data: { code, dishId: dish.id, name: optionName, type: optionType, price: Number(optionPrice) } });
+                        setOptionName(""); setOptionPrice("");
+                        await refresh();
+                      } catch (error) { toast.error(error instanceof Error ? error.message : "Option non enregistrée"); }
+                    }}>Ajouter</Button>
+                  </div>}
+                </details>
+              )}
+            </div>
+          </div>
+        ))}
+        {archivedDishes.length > 0 && (
+          <details className="mt-3 rounded-xl border p-3">
+            <summary className="cursor-pointer text-sm font-semibold">Plats supprimés ({archivedDishes.length})</summary>
+            <div className="mt-2 space-y-2">
+              {archivedDishes.map((dish) => (
+                <div key={dish.id} className="flex items-center justify-between gap-2 border-t pt-2">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold">{dish.nom}</p>
+                    <p className="text-xs text-muted-foreground">Anciennes commandes conservées</p>
+                  </div>
+                  {role !== "restaurateur_equipe" && (
+                    <button
+                      type="button"
+                      disabled={busy === `restore:${dish.id}`}
+                      onClick={() => void changeDishArchive(dish, false)}
+                      className="shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
+                    >
+                      Restaurer
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </Card>
+    );
+  }
+
+  return (
+    <Card title={`Commandes entrantes (${orders.filter((o) => o.statut_preparation === "recue").length})`}>
+      {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
+      {role !== "restaurateur_equipe" && (
+        <button onClick={async () => {
+          setBusy("open");
+          try { await toggleOpen({ data: { code, open: !open } }); setOpen(!open); toast.success(open ? "Restaurant fermé" : "Restaurant ouvert"); }
+          catch (error) { toast.error(error instanceof Error ? error.message : "Modification impossible"); }
+          finally { setBusy(null); }
+        }} className={`mb-3 w-full rounded-xl py-2.5 font-bold ${open ? "bg-success text-success-foreground" : "bg-muted"}`}>
+          {open ? "Restaurant ouvert" : "Restaurant fermé"}
+        </button>
+      )}
+      {orders.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande.</p>}
+      {orders.map((o) => (
+        <div key={o.id} className="border-b py-3 last:border-0">
+          <div className="flex justify-between gap-2"><b>{o.ref}</b><span className="text-xs text-primary">{o.statut_preparation}</span></div>
+          <p className="text-sm">{o.client_name}{role === "restaurateur_equipe" || o.goods === undefined ? "" : ` · ${fcfa(o.goods)}`}</p>
+          {o.statut_preparation === "recue" && (
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <Button disabled={!!busy} onClick={() => runAction(o.id, "accepter")} className="bg-success text-success-foreground">Accepter</Button>
+              <Button disabled={!!busy} variant="destructive" onClick={() => runAction(o.id, "refuser")}>Refuser</Button>
+            </div>
+          )}
+          {o.statut_preparation === "acceptee" && (
+            <div className="mt-2 flex gap-2">
+              <input aria-label="Temps de préparation" value={minutes} onChange={(e) => setMinutes(e.target.value.replace(/\D/g, ""))} inputMode="numeric" className="w-20 rounded-xl border bg-muted px-2 text-center" />
+              <Button disabled={!!busy} onClick={() => runAction(o.id, "preparer")} className="flex-1">En préparation</Button>
+            </div>
+          )}
+          {o.statut_preparation !== null && ["acceptee", "en_preparation"].includes(o.statut_preparation) && (
+            <Button disabled={!!busy} onClick={() => runAction(o.id, "prete")} className="mt-2 w-full">Marquer prête</Button>
+          )}
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+function Login({ onLogin }: { onLogin: (u: { role: Role; name: string; code: string }) => void }) {
+  const login = useServerFn(loginWithCode);
+  const [code, setCode] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!code.trim()) return;
+    setBusy(true); setErr("");
+    try {
+      const r = await login({ data: { code: code.trim() } });
+      if (r.ok) onLogin({ role: r.role, name: r.name, code: code.trim() }); else setErr("Code invalide ou désactivé.");
+    } catch { setErr("Connexion impossible, réessayez."); } finally { setBusy(false); }
+  };
+  return (
+    <div className="min-h-screen bg-hero flex items-center justify-center p-5">
+      <div className="w-full max-w-sm">
+        <div className="inline-flex rounded-3xl bg-card p-3 shadow-soft"><img src={vivisLogo} alt="VIVIS" width={1024} height={1024} className="h-20 w-auto" /></div>
+        <h1 className="sr-only">VIVIS</h1>
+        <p className="mt-2 text-primary-foreground/85">La logistique de Korhogo, payée par Wave.</p>
+        <div className="mt-8 rounded-3xl bg-card p-6 shadow-soft">
+          <label className="text-sm font-semibold text-muted-foreground">Code d'accès</label>
+          <div className="mt-2 flex items-center gap-2 rounded-2xl border bg-muted px-4 py-3">
+            <KeyRound className="size-5 text-muted-foreground" />
+            <input value={code} onChange={(e) => { setCode(e.target.value); setErr(""); }} onKeyDown={(e) => e.key === "Enter" && submit()}
+              placeholder="VV-XXXXXXXX" autoCapitalize="characters" className="flex-1 bg-transparent outline-none text-lg tracking-wider" />
+          </div>
+          {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+          <button onClick={submit} disabled={busy} className="mt-4 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60">{busy ? "Vérification…" : "Entrer"}</button>
+          <p className="mt-4 text-center text-xs text-muted-foreground">Votre code vous est remis par l'administrateur VIVIS.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AdminCodes({ admin }: { admin: string }) {
+  const list = useServerFn(listCodes); const create = useServerFn(createCode); const toggle = useServerFn(setCodeActive);
+  const remove = useServerFn(deleteCode);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [rows, setRows] = useState<{ code: string; role: string; name: string; active: boolean }[]>([]);
+  const [name, setName] = useState(""); const [role, setRole] = useState<"distributeur" | "fournisseur" | "livreur" | "restaurant" | "particulier">("livreur");
+  const [last, setLast] = useState(""); const [err, setErr] = useState("");
+  const refresh = () => list({ data: { admin } }).then(setRows).catch((e) => setErr(String(e.message ?? e)));
+  useEffect(() => { refresh(); }, []);
+  const gen = async () => {
+    if (!name.trim()) return;
+    try { const r = await create({ data: { admin, role, name } }); setLast(r.code); setName(""); refresh(); } catch (e) { setErr(String((e as Error).message)); }
+  };
+  const removeCode = async (code: string, name: string) => {
+    if (!window.confirm(`Supprimer le code de ${name} ? Cet accès sera définitivement supprimé.`)) return;
+    setDeleting(code); setErr("");
+    try {
+      await remove({ data: { admin, code } });
+      setRows((current) => current.filter((row) => row.code !== code));
+      if (last === code) setLast("");
+    } catch { setErr("Suppression impossible, réessayez."); }
+    finally { setDeleting(null); }
+  };
+  return (
+    <>
+      <Card title="Générer un code d'accès">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nom (ex. Maquis Le Poro)" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          {(["distributeur", "fournisseur", "livreur", "restaurant", "particulier"] as const).map((r) => (
+            <button key={r} onClick={() => setRole(r)} className={`rounded-xl py-2 text-sm font-semibold capitalize ${role === r ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{r}</button>
+          ))}
+        </div>
+        <button onClick={gen} className="mt-3 w-full rounded-2xl bg-primary py-3 font-bold text-primary-foreground">Générer</button>
+        {last && (
+          <button onClick={() => navigator.clipboard.writeText(last)} className="mt-3 flex w-full items-center justify-between rounded-2xl bg-success px-4 py-3 font-bold text-success-foreground">
+            <span className="tracking-widest">{last}</span><Copy className="size-4" />
+          </button>
+        )}
+        {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+      </Card>
+      <Card title={`Codes (${rows.length})`}>
+        {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun code pour l'instant.</p>}
+        {rows.map((r) => (
+          <div key={r.code} className="flex items-center justify-between gap-2 border-b py-2.5 last:border-0 text-sm">
+            <div className="min-w-0 break-words"><p className="font-semibold">{r.name}</p><p className="text-xs text-muted-foreground"><span className="capitalize">{r.role}</span> · {r.code}</p></div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button size="icon" variant="ghost" title="Copier le code" aria-label={`Copier le code de ${r.name}`} onClick={() => navigator.clipboard.writeText(r.code).then(() => toast.success("Code copié"))}>
+                <Copy />
+              </Button>
+              <Button size="sm" variant="secondary" disabled={deleting !== null} onClick={() => toggle({ data: { admin, code: r.code, active: !r.active } }).then(refresh).catch(() => setErr("Modification impossible, réessayez."))}
+                className={r.active ? "bg-success text-success-foreground" : "bg-muted text-muted-foreground"}>{r.active ? "Actif" : "Désactivé"}</Button>
+              <Button size="icon" variant="ghost" className="text-destructive" disabled={deleting !== null} title="Supprimer le code" aria-label={`Supprimer le code de ${r.name}`} onClick={() => removeCode(r.code, r.name)}>
+                <Trash2 className={deleting === r.code ? "animate-pulse" : ""} />
+              </Button>
+            </div>
+          </div>
+        ))}
+      </Card>
+    </>
+  );
+}
+
+function AdminRestaurants({ admin }: { admin: string }) {
+  const load = useServerFn(listAdminRestaurants);
+  const create = useServerFn(createRestaurant);
+  const update = useServerFn(updateRestaurantAdmin);
+  const [rows, setRows] = useState<AdminRestaurantRow[]>([]);
+  const [name, setName] = useState("");
+  const [quarter, setQuarter] = useState("");
+  const [address, setAddress] = useState("");
+  const [landmark, setLandmark] = useState("");
+  const [phone, setPhone] = useState("");
+  const [latitude, setLatitude] = useState("");
+  const [longitude, setLongitude] = useState("");
+  const [moneyProvider, setMoneyProvider] = useState<"Orange Money" | "MTN MoMo" | "Moov Money" | "Wave">("Wave");
+  const [moneyNumber, setMoneyNumber] = useState("");
+  const [commission, setCommission] = useState("12");
+  const [payout, setPayout] = useState<"quotidien" | "hebdomadaire">("hebdomadaire");
+  const [createdCode, setCreatedCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const refresh = async () => {
+    try { setRows(await load({ data: { code: admin } })); setError(""); }
+    catch (e) { setError(e instanceof Error ? e.message : "Chargement impossible"); }
+  };
+  useEffect(() => { void refresh(); }, [admin]);
+
+  const submit = async () => {
+    if (!name.trim()) return;
+    setBusy(true);
+    try {
+      const result = await create({ data: {
+        code: admin, name, quartier: quarter, address, landmark, phone,
+        latitude: latitude ? Number(latitude) : null,
+        longitude: longitude ? Number(longitude) : null,
+        moneyProvider: moneyNumber ? moneyProvider : undefined,
+        moneyNumber,
+        commissionPercent: Number(commission), payoutMode: payout,
+      } });
+      setCreatedCode(result.code);
+      setName(""); setQuarter(""); setAddress(""); setLandmark(""); setPhone("");
+      setLatitude(""); setLongitude(""); setMoneyNumber("");
+      await refresh();
+      toast.success("Restaurant créé, en attente de validation");
+    } catch (e) { setError(e instanceof Error ? e.message : "Création impossible"); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      <Card title="Ajouter un restaurant réel">
+        <p className="mb-3 text-xs text-muted-foreground">Saisissez les coordonnées fournies par le restaurateur. Le compte créé reste en attente jusqu'à son activation.</p>
+        <div className="space-y-2">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nom du restaurant" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+          <input value={quarter} onChange={(e) => setQuarter(e.target.value)} placeholder="Quartier" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Adresse" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+          <input value={landmark} onChange={(e) => setLandmark(e.target.value)} placeholder="Repère local" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Téléphone" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+          <div className="grid grid-cols-2 gap-2">
+            <input value={latitude} onChange={(e) => setLatitude(e.target.value)} inputMode="decimal" placeholder="Latitude GPS" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+            <input value={longitude} onChange={(e) => setLongitude(e.target.value)} inputMode="decimal" placeholder="Longitude GPS" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <select value={moneyProvider} onChange={(e) => setMoneyProvider(e.target.value as typeof moneyProvider)} className="rounded-xl border bg-muted px-3 py-2.5">
+              <option>Wave</option><option>Orange Money</option><option>MTN MoMo</option><option>Moov Money</option>
+            </select>
+            <input value={moneyNumber} onChange={(e) => setMoneyNumber(e.target.value)} inputMode="tel" placeholder="Numéro de reversement" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="text-xs text-muted-foreground">Commission %
+              <input value={commission} onChange={(e) => setCommission(e.target.value)} inputMode="decimal" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-foreground" />
+            </label>
+            <label className="text-xs text-muted-foreground">Reversement
+              <select value={payout} onChange={(e) => setPayout(e.target.value as typeof payout)} className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-foreground">
+                <option value="hebdomadaire">Hebdomadaire</option><option value="quotidien">Quotidien</option>
+              </select>
+            </label>
+          </div>
+          <Button disabled={busy} onClick={submit} className="w-full">{busy ? "Création…" : "Créer le restaurant"}</Button>
+        </div>
+        {createdCode && (
+          <button onClick={() => navigator.clipboard.writeText(createdCode).then(() => toast.success("Code copié"))} className="mt-3 w-full rounded-xl bg-success p-3 text-left font-bold text-success-foreground">
+            Code restaurateur : {createdCode} (appuyer pour copier)
+          </button>
+        )}
+        {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
+      </Card>
+      <Card title={`Restaurants enregistrés (${rows.length})`}>
+        {rows.map((restaurant) => (
+          <div key={restaurant.id} className="border-b py-3 last:border-0">
+            <div className="flex items-start justify-between gap-2">
+              <div><p className="font-bold">{restaurant.nom}</p><p className="text-xs text-muted-foreground">{restaurant.quartier || "Quartier non renseigné"} · {restaurant.telephone || "Téléphone non renseigné"}</p></div>
+              <span className="rounded-full bg-muted px-2 py-1 text-xs">{restaurant.statut}</span>
+            </div>
+            {restaurant.access.map((access) => (
+              <p key={access.code} className="mt-1 text-xs">Code : {access.code} · {access.active ? "Actif" : "Désactivé"}</p>
+            ))}
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <select aria-label={`Statut ${restaurant.nom}`} value={restaurant.statut} onChange={async (e) => {
+                try {
+                  await update({ data: {
+                    code: admin, restaurantId: restaurant.id, status: e.target.value as "en_attente" | "actif" | "ferme" | "suspendu",
+                    commissionPercent: restaurant.taux_commission_bps / 100, payoutMode: restaurant.mode_reversement,
+                  } });
+                  await refresh();
+                } catch (err) { setError(err instanceof Error ? err.message : "Modification impossible"); }
+              }} className="rounded-xl border bg-muted px-2 py-2 text-sm">
+                <option value="en_attente">En attente</option><option value="actif">Actif</option><option value="ferme">Fermé</option><option value="suspendu">Suspendu</option>
+              </select>
+              <select aria-label={`Reversement ${restaurant.nom}`} value={restaurant.mode_reversement} onChange={async (e) => {
+                try {
+                  await update({ data: {
+                    code: admin, restaurantId: restaurant.id, status: restaurant.statut,
+                    commissionPercent: restaurant.taux_commission_bps / 100, payoutMode: e.target.value as "quotidien" | "hebdomadaire",
+                  } });
+                  await refresh();
+                } catch (err) { setError(err instanceof Error ? err.message : "Modification impossible"); }
+              }} className="rounded-xl border bg-muted px-2 py-2 text-sm">
+                <option value="hebdomadaire">Hebdomadaire</option><option value="quotidien">Quotidien</option>
+              </select>
+            </div>
+          </div>
+        ))}
+        {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun restaurant en base.</p>}
+      </Card>
+    </>
+  );
+}
+
+const WELCOME: Record<Role, string> = {
+  admin: "Espace d'administration : gérez les codes d'accès, les stocks et les indicateurs VIVIS.",
+  distributeur: "Suivez vos bons de commande, vos factures et l'état de vos stocks.",
+  fournisseur: "Gérez les stocks de votre dépôt et vos approvisionnements.",
+  livreur: "Prêt pour vos tournées ? Consultez vos courses disponibles et vos gains.",
+  client: "Parcourez le catalogue et suivez vos commandes en temps réel.",
+  restaurant: "Lancez vos livraisons de repas et commandez vos provisions en toute simplicité.",
+  restaurateur: "Gérez les commandes entrantes, le menu et l'activité de votre restaurant.",
+  restaurateur_equipe: "Accédez aux commandes et au menu de votre restaurant, sans les données financières.",
+  particulier: "Expédiez vos colis et suivez vos envois en temps réel.",
+};
+
+const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
+  admin: [{ id: "codes", label: "Codes", icon: KeyRound }, { id: "restaurants", label: "Restaurants", icon: ShoppingBag }, { id: "wallet", label: "Wallet", icon: Wallet }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "stocks", label: "Stocks", icon: Boxes }, { id: "regles", label: "Règles", icon: Settings }, { id: "historique", label: "Historique", icon: History }],
+  distributeur: [
+    { id: "bons", label: "Bons", icon: ClipboardList }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "factures", label: "Factures", icon: Receipt },
+    { id: "stocks", label: "Stocks", icon: Boxes }, { id: "carte", label: "Carte", icon: MapPin }, { id: "regles", label: "Règles", icon: Settings },
+  ],
+  fournisseur: [{ id: "stocks", label: "Stocks", icon: Boxes }, { id: "api", label: "API", icon: Plug }],
+  livreur: [{ id: "courses", label: "Courses", icon: Truck }, { id: "wallet", label: "Wallet", icon: Wallet }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "carte", label: "Itinéraire", icon: MapPin }, { id: "historique", label: "Historique", icon: History }],
+  client: [{ id: "bon", label: "Bon", icon: ClipboardList }, { id: "lancer", label: "Repas", icon: Send }, { id: "commander", label: "Restaurants", icon: ShoppingBag }, { id: "suivi", label: "Suivi", icon: Package }, { id: "historique", label: "Historique", icon: History }],
+  restaurant: [{ id: "lancer", label: "Repas", icon: Send }, { id: "bon", label: "Provisions", icon: ClipboardList }, { id: "commander", label: "Catalogue", icon: ShoppingBag }, { id: "suivi", label: "Suivi", icon: Package }, { id: "historique", label: "Historique", icon: History }],
+  restaurateur: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-sales", label: "Ventes", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
+  restaurateur_equipe: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "historique", label: "Historique", icon: History }],
+  particulier: [{ id: "colis", label: "Nouveau colis", icon: Package }, { id: "suivi", label: "Suivi", icon: Truck }, { id: "historique", label: "Historique", icon: History }],
+};
+
+function Shell({ user, store, onLogout }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void }) {
+  const tabs = TABS[user.role];
+  const [tab, setTab] = useState(tabs[0]?.id ?? "historique");
+  const loadWallets = useServerFn(getWallets);
+  const [walletSummary, setWalletSummary] = useState<WalletSummary | null>(null);
+  const [walletLoading, setWalletLoading] = useState(false);
+  const [walletError, setWalletError] = useState("");
+  const canViewWallets = user.role === "admin" || user.role === "livreur";
+  const refreshWallets = async () => {
+    if (!canViewWallets) return;
+    setWalletLoading(true);
+    try { setWalletSummary(await loadWallets({ data: { code: user.code } })); setWalletError(""); }
+    catch { setWalletError("Impossible de charger les portefeuilles. Réessayez."); }
+    finally { setWalletLoading(false); }
+  };
+  useEffect(() => {
+    if (!canViewWallets) return;
+    void refreshWallets();
+    const timer = setInterval(() => void refreshWallets(), 10000);
+    return () => clearInterval(timer);
+  }, [user.code]);
+  const list = useServerFn(listOrders);
+  const loadInventory = useServerFn(getInventory);
+  const refreshInventory = async () => {
+    try {
+      const inventory = await loadInventory({ data: { code: user.code } });
+      store.setProducts(inventory.products); store.setDepots(inventory.depots); store.setInventoryError("");
+    } catch { store.setInventoryError("Impossible de charger les produits et stocks."); throw new Error("Actualisation des stocks impossible"); }
+    finally { store.setInventoryLoading(false); }
+  };
+  useEffect(() => {
+    void refreshInventory().catch(() => {});
+    const timer = setInterval(() => void refreshInventory().catch(() => {}), 10000);
+    return () => clearInterval(timer);
+  }, [user.code]);
+  const refresh = () => list({ data: { code: user.code } }).then((rows) => store.setOrders(rows.map((r) => ({
+    id: r.ref, dbId: r.id, client: r.client_name, depotId: "d1", lines: r.lines, mode: r.mode === "bloquee" ? "bloquee" : "modifiable",
+    status: r.status === "bon" ? "bon"
+      : ["nouvelle", "restaurant_recue"].includes(r.status) ? "en_attente"
+      : ["acceptee", "chauffeur_assigne", "retiree", "livree"].includes(r.status) ? "en_livraison"
+      : r.status === "annulee" ? "annulee" : "payee", fee: r.fee, driver: r.driver_name,
+    goods: r.goods, description: r.description, address: r.address, lat: r.lat, lng: r.lng, kind: r.kind as Order["kind"],
+    restaurantStatus: r.statut_preparation, deliveryConfirmationCode: r.deliveryConfirmationCode,
+    pickupAddress: r.pickup_address, pickupContact: r.pickup_contact, deliveryContact: r.delivery_contact,
+    createdAt: r.created_at, driverCode: r.driver_code, acceptedAt: r.accepted_at, rating: r.rating, review: r.review, refusals: r.refusals,
+    ...(r.paid_at ? { paidAt: new Date(r.paid_at).toLocaleTimeString("fr-FR") } : {}),
+  } as Order)))).catch(() => {});
+  useEffect(() => { refresh(); const t = setInterval(refresh, user.role === "livreur" ? 3000 : 10000); return () => clearInterval(t); }, []);
+  const session = { code: user.code, refresh: async () => { await Promise.all([refresh(), refreshWallets()]); } };
+  const alerted = useRef(new Set<string>());
+  useEffect(() => {
+    if (user.role === "livreur" || !["admin", "client", "restaurant", "particulier"].includes(user.role)) return;
+    const check = () => {
+      for (const o of store.orders) {
+        if (o.status !== "en_attente" || !o.createdAt || alerted.current.has(o.id)) continue;
+        if (Date.now() - new Date(o.createdAt).getTime() < 3 * 60 * 1000) continue;
+        alerted.current.add(o.id);
+        const msg = `La commande ${o.id}${user.role === "admin" ? ` de ${o.client}` : ""} n'a été acceptée par aucun livreur depuis 3 minutes.`;
+        toast.warning("Commande sans livreur", { description: msg, duration: 15000 });
+        try { if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification("VIVIS — Commande sans livreur", { body: msg, icon: "/favicon.png" }); } catch { /* ignore */ }
+      }
+    };
+    check(); const t = setInterval(check, 15000); return () => clearInterval(t);
+  }, [store.orders]);
+  const watchesLate = ["admin", "client", "restaurant", "particulier"].includes(user.role);
+  const receivesPush = watchesLate || user.role === "livreur";
+  const [, tick] = useState(0);
+  useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 15000); return () => clearInterval(t); }, []);
+  const lateOrders = watchesLate ? store.orders.filter((o) => o.status === "en_attente" && o.createdAt && Date.now() - new Date(o.createdAt).getTime() >= 3 * 60 * 1000) : [];
+  const [pushOn, setPushOn] = useState(false);
+  useEffect(() => {
+    if (!receivesPush || typeof Notification === "undefined" || Notification.permission !== "granted" || window.top !== window.self) return;
+    enablePush().then(async (r) => {
+      if (r.status !== "registered") return;
+      await registerPushToken({ data: { code: user.code, token: r.token } });
+      setPushOn(true);
+    }).catch(() => {});
+  }, [user.code, receivesPush]);
+  const turnOnPush = async () => {
+    try {
+      const r = await enablePush();
+      if (r.status === "registered") { await registerPushToken({ data: { code: user.code, token: r.token } }); localStorage.setItem("vivis-push", user.code); setPushOn(true); toast.success("Notifications activées"); }
+      else if (r.status === "open-in-new-tab") toast.error("Ouvrez l'application dans son propre onglet pour activer les notifications.");
+      else if (r.status === "denied") toast.error("Notifications bloquées : autorisez-les dans les réglages du navigateur.");
+      else if (r.status === "unsupported") toast.error("Ce navigateur ne prend pas en charge les notifications. Sur iPhone, ajoutez d'abord l'application à l'écran d'accueil.");
+      else toast.error("Mettez à jour la connexion Firebase en sélectionnant Include web push.");
+    } catch { toast.error("Impossible d'activer les notifications"); }
+  };
+  if (user.role === "livreur") return <><DriverAlarm store={store} session={session} />{renderShell()}</>;
+  return renderShell();
+  function renderShell() {
+  return (
+    <div className="relative isolate mx-auto min-h-screen max-w-md bg-background pb-24">
+      <img src={vivisLogo} alt="" aria-hidden width={1024} height={1024} className="pointer-events-none fixed left-1/2 top-[55%] z-40 w-[90vw] max-w-md -translate-x-1/2 -translate-y-1/2 select-none opacity-[0.14]" />
+      <header className="bg-hero px-5 pb-6 pt-6 text-primary-foreground rounded-b-[2rem]">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-xs uppercase tracking-widest opacity-80">{user.role}</p>
+            <h2 className="text-xl font-bold">{user.name}</h2>
+          </div>
+          <div className="flex items-center gap-3">
+            {user.role === "distributeur" && (
+              <button onClick={() => setTab("stocks")} className="relative" aria-label="Alertes">
+                <Bell className="size-6" />
+                {store.alerts.length > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-accent px-1.5 text-xs font-bold text-accent-foreground">{store.alerts.length}</span>}
+              </button>
+            )}
+            <button onClick={onLogout} aria-label="Déconnexion"><LogOut className="size-5" /></button>
+          </div>
+        </div>
+        {user.role === "livreur" && <p className="mt-4 text-3xl font-extrabold">{walletSummary ? fcfa(walletSummary.driver) : "…"}<span className="ml-2 text-sm font-medium opacity-80">wallet</span></p>}
+      </header>
+      {receivesPush && !pushOn && (
+        <Button onClick={turnOnPush} variant="outline" className="mx-4 mt-4 h-auto w-[calc(100%-2rem)] whitespace-normal py-3"><Bell className="size-4 shrink-0" />Activer les notifications</Button>
+      )}
+      {lateOrders.map((o) => (
+        <div key={o.id} role="alert" className="mx-4 mt-4 rounded-2xl border border-destructive/40 bg-destructive/10 p-3 text-sm font-semibold text-destructive">⚠ Commande {o.id}{user.role === "admin" ? ` de ${o.client}` : ""} sans livreur depuis plus de 3 minutes.</div>
+      ))}
+      {user.role === "distributeur" && store.alerts.length > 0 && (
+        <div className="mx-4 mt-4 rounded-2xl bg-accent p-3 text-sm font-semibold text-accent-foreground">⚠ Seuil critique — {store.alerts[0]}</div>
+      )}
+      <main className="space-y-4 p-4">
+        <div className="rounded-2xl border bg-card p-4 shadow-sm">
+          <p className="font-bold">Bienvenue {user.name} 👋</p>
+          <p className="mt-1 text-sm text-muted-foreground">{WELCOME[user.role]}</p>
+        </div>
+        {tab === "codes" && <AdminCodes admin={user.code} />}
+        {tab === "restaurants" && <AdminRestaurants admin={user.code} />}
+        {tab === "stats" && (user.role === "livreur" ? <DriverStats store={store} code={user.code} /> : <Stats store={store} />)}
+        {tab === "factures" && <Invoices store={store} />}
+        {tab === "stocks" && <Inventory products={store.products} depots={store.depots} code={user.code} only={user.role === "fournisseur" ? "d2" : undefined} loading={store.inventoryLoading} error={store.inventoryError} refresh={refreshInventory} />}
+        {tab === "carte" && <MapView store={store} route={user.role === "livreur"} />}
+        {tab === "regles" && <Rules store={store} />}
+        {tab === "api" && <ApiPanel />}
+        {(tab === "restaurant-commandes" || tab === "restaurant-menu" || tab === "restaurant-sales") && (
+          <RestaurantDesk code={user.code} role={user.role} tab={tab} />
+        )}
+        {tab === "courses" && <Courses store={store} session={session} />}
+        {tab === "historique" && <OrderHistory store={store} user={user} session={session} />}
+        {tab === "wallet" && canViewWallets && <Wallets summary={walletSummary} admin={user.role === "admin"} loading={walletLoading} error={walletError} refresh={refreshWallets} />}
+        {tab === "commander" && user.role === "client" && <RestaurantBrowse code={user.code} done={() => setTab("suivi")} />}
+        {tab === "commander" && user.role !== "client" && <ClientOrder store={store} session={session} done={() => setTab("suivi")} />}
+        {tab === "lancer" && <LaunchCourse session={session} done={() => setTab("suivi")} />}
+        {tab === "colis" && <ParcelForm session={session} done={() => setTab("suivi")} />}
+        {tab === "suivi" && <ClientTrack store={store} session={session} />}
+        {tab === "bon" && <PurchaseOrderForm session={session} done={() => setTab("suivi")} />}
+        {tab === "bons" && <PurchaseOrders store={store} session={session} />}
+      </main>
+      <nav className="fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] max-w-[26rem] -translate-x-1/2 justify-around gap-1 overflow-hidden rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150">
+        <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
+        <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/2 rounded-t-[1.75rem] bg-gradient-to-b from-background/50 to-transparent" />
+        {tabs.map((t) => (
+          <button key={t.id} onClick={() => setTab(t.id)} className={`relative flex flex-1 flex-col items-center gap-0.5 rounded-[1.25rem] px-2 py-1.5 text-[11px] font-semibold transition-all duration-300 ${tab === t.id ? "bg-primary/15 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,var(--background)_80%,transparent)] ring-1 ring-primary/20" : "text-muted-foreground hover:text-foreground"}`}>
+            <t.icon className={`size-5 transition-transform duration-300 ${tab === t.id ? "scale-110" : ""}`} />{t.label}
+          </button>
+        ))}
+      </nav>
+    </div>
+  );
+  }
+}
+
+function DriverAlarm({ store, session }: { store: Store; session: Session }) {
+  const accept = useServerFn(acceptOrder);
+  const refuseFn = useServerFn(refuseOrder);
+  const [ask, setAsk] = useState(false);
+  const [refused, setRefused] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { try { setRefused(JSON.parse(localStorage.getItem("vivis_refused") ?? "[]")); } catch { /* ignore */ } }, []);
+  const pending = store.orders.filter((o) => o.status === "en_attente" && !refused.includes(o.id));
+  const o = pending[0];
+  const ringing = !!o;
+  useEffect(() => {
+    if (!ringing) return;
+    let ctx: AudioContext | null = null;
+    try { ctx = new AudioContext(); } catch { /* no audio */ }
+    const beep = () => {
+      if (ctx) {
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+        [0, 0.25, 0.5].forEach((t, i) => {
+          const osc = ctx!.createOscillator(); const g = ctx!.createGain();
+          osc.type = "square"; osc.frequency.value = i % 2 ? 660 : 990;
+          g.gain.setValueAtTime(0.25, ctx!.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ctx!.currentTime + t + 0.22);
+          osc.connect(g).connect(ctx!.destination); osc.start(ctx!.currentTime + t); osc.stop(ctx!.currentTime + t + 0.23);
+        });
+      }
+      navigator.vibrate?.([400, 150, 400]);
+    };
+    beep();
+    const t = setInterval(beep, 1500);
+    const unlock = () => ctx?.resume().catch(() => {});
+    window.addEventListener("pointerdown", unlock);
+    return () => { clearInterval(t); window.removeEventListener("pointerdown", unlock); navigator.vibrate?.(0); ctx?.close().catch(() => {}); };
+  }, [ringing]);
+  if (!o) return null;
+  const a = amounts(o, store.tiers, store.products); const s = splitOrderFee(a.fee, store.driverShare, o.kind);
+  const refuse = async (reason: (typeof REFUSAL_REASONS)[number]) => {
+    const next = [...refused, o.id].slice(-200); setRefused(next); localStorage.setItem("vivis_refused", JSON.stringify(next)); setMsg(""); setAsk(false);
+    if (o.dbId) await refuseFn({ data: { code: session.code, id: o.dbId, reason } }).catch(() => {});
+  };
+  const take = async () => {
+    if (!o.dbId) return; setBusy(true); setMsg("");
+    try { const r = await accept({ data: { code: session.code, id: o.dbId } }); if (!r.ok) setMsg("Déjà prise par un autre livreur"); await session.refresh(); }
+    catch { setMsg("Erreur, réessayez."); } finally { setBusy(false); }
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/60 p-4">
+      <div className="w-full max-w-sm animate-pulse-slow rounded-3xl bg-card p-5 shadow-soft ring-4 ring-destructive">
+        <div className="flex items-center gap-2 text-destructive"><Bell className="size-6 animate-bounce" /><p className="font-extrabold uppercase">Nouvelle commande{pending.length > 1 ? ` (${pending.length})` : ""}</p></div>
+        <p className="mt-3 text-lg font-bold">{o.client}</p>
+        <p className="text-sm text-muted-foreground">{o.description ?? o.lines.map((l) => `${l.qty}× ${store.products.find((p) => p.id === l.productId)?.name}`).join(", ")}</p>
+        <div className="mt-2 flex justify-between text-sm"><span>Montant {fcfa(a.goods)}</span><span>Livraison {fcfa(a.fee)}</span></div>
+        <Where o={o} />
+        <p className="mt-2 text-sm">Votre gain : <b className="text-success">{fcfa(s.driver)}</b></p>
+        {msg && <p className="mt-2 text-sm font-semibold text-destructive">{msg}</p>}
+        {ask && (
+          <div className="mt-3 space-y-1.5 rounded-2xl bg-muted p-3">
+            <p className="text-sm font-bold">Motif du refus</p>
+            {REFUSAL_REASONS.map((r) => <button key={r} onClick={() => void refuse(r)} className="block w-full rounded-xl bg-card px-3 py-2 text-left text-sm font-semibold">{r}</button>)}
+            <button onClick={() => setAsk(false)} className="w-full py-1 text-xs text-muted-foreground">Annuler</button>
+          </div>
+        )}
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          <button onClick={() => setAsk(true)} className="rounded-2xl bg-muted py-3 font-bold">Refuser</button>
+          <button onClick={take} disabled={busy} className="rounded-2xl bg-primary py-3 font-bold text-primary-foreground disabled:opacity-60">{busy ? "…" : "Accepter"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const Card = ({ title, children }: { title?: string; children: React.ReactNode }) => (
+  <section className="rounded-3xl bg-card p-4 shadow-soft">{title && <h3 className="mb-3 font-bold">{title}</h3>}{children}</section>
+);
+
+function Stats({ store }: { store: Store }) {
+  const k = store.ledger;
+  const history = store.orders.filter((o) => o.status === "payee").map((o) => {
+    const split = splitOrderFee(o.fee ?? 0, store.driverShare, o.kind);
+    return { m: o.id, ca: (o.goods ?? 0) / 1000000, ret: split.distributor / 1000000, vivis: split.vivis / 1000000, liv: split.driver / 1000000 };
+  });
+  const stockData = store.products.map((p) => ({ name: p.name.split(" ")[0], ...Object.fromEntries(store.depots.map((d) => [d.name.replace("Dépôt ", ""), d.stock[p.id]])) }));
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-3">
+        {[["CA brut (session)", k.ca], ["Part distributeur", k.distributor], ["Marge VIVIS", k.vivis], ["Gains livreurs", k.driver]].map(([l, v]) => (
+          <div key={l} className="rounded-2xl bg-card p-3 shadow-soft"><p className="text-xs text-muted-foreground">{l}</p><p className="text-lg font-extrabold">{fcfa(v as number)}</p></div>
+        ))}
+      </div>
+      <Card title="Évolution des gains (M FCFA)">
+        <ResponsiveContainer width="100%" height={200}>
+          <AreaChart data={history}><CartesianGrid strokeDasharray="3 3" stroke="var(--border)" /><XAxis dataKey="m" fontSize={11} /><YAxis fontSize={11} /><Tooltip />
+            <Area dataKey="ca" name="CA brut" stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.25} />
+          </AreaChart>
+        </ResponsiveContainer>
+        <ResponsiveContainer width="100%" height={180}>
+          <BarChart data={history}><XAxis dataKey="m" fontSize={11} /><YAxis fontSize={11} /><Tooltip /><Legend wrapperStyle={{ fontSize: 11 }} />
+            <Bar dataKey="ret" name="Rétention 10%" fill="var(--chart-4)" /><Bar dataKey="vivis" name="Marge VIVIS" fill="var(--chart-1)" /><Bar dataKey="liv" name="Livreurs" fill="var(--chart-2)" />
+          </BarChart>
+        </ResponsiveContainer>
+      </Card>
+      <Card title="État des stocks">
+        <ResponsiveContainer width="100%" height={200}>
+          <BarChart data={stockData}><XAxis dataKey="name" fontSize={11} /><YAxis fontSize={11} /><Tooltip /><Legend wrapperStyle={{ fontSize: 11 }} />
+            {store.depots.map((d, i) => <Bar key={d.id} dataKey={d.name.replace("Dépôt ", "")} fill={`var(--chart-${i + 1})`} />)}
+          </BarChart>
+        </ResponsiveContainer>
+      </Card>
+    </>
+  );
+}
+
+function DriverStats({ store, code }: { store: Store; code: string }) {
+  const s = driverStats(store.orders, store.driverShare, code);
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-3">
+        {[["Gains (livraisons payées)", fcfa(s.earnings)], ["En attente de paiement", fcfa(s.pending)], ["Livraisons payées", String(s.paid)], ["Moyenne par livraison", fcfa(s.average)]].map(([l, v]) => (
+          <div key={l} className="rounded-2xl bg-card p-3 shadow-soft"><p className="text-xs text-muted-foreground">{l}</p><p className="text-lg font-extrabold">{v}</p></div>
+        ))}
+      </div>
+      <Card title="Gains par jour (7 jours)">
+        <ResponsiveContainer width="100%" height={180}>
+          <BarChart data={s.byDay}><XAxis dataKey="day" fontSize={11} /><YAxis fontSize={11} /><Tooltip /><Bar dataKey="earnings" name="Gains" fill="var(--chart-2)" radius={[6, 6, 0, 0]} /></BarChart>
+        </ResponsiveContainer>
+      </Card>
+      <Card title="Répartition par type">
+        {s.byKind.length === 0 && <p className="text-sm text-muted-foreground">Aucune livraison payée pour l'instant.</p>}
+        {s.byKind.map((k) => (
+          <div key={k.kind} className="flex items-center justify-between py-1.5 text-sm"><span>{k.label} · {k.count}</span><b>{fcfa(k.earnings)}</b></div>
+        ))}
+        <p className="mt-2 text-xs text-muted-foreground">{s.ongoing} en cours · marchandise livrée {fcfa(s.goods)}</p>
+      </Card>
+    </>
+  );
+}
+
+function Invoices({ store }: { store: Store }) {
+  return (
+    <Card title="Factures émises">
+      <div className="space-y-2">
+        {store.orders.filter((o) => o.status !== "bon").map((o) => {
+          const t = o.goods ?? orderTotal(o.lines, store.products);
+          return (
+            <div key={o.id} className="rounded-2xl bg-muted p-3">
+              <div className="flex justify-between font-semibold"><span>{o.id} · {o.client}</span><span>{fcfa(t)}</span></div>
+              <div className="mt-2 flex items-center justify-between text-xs">
+                <Status s={o.status} />
+                <div className="flex gap-1">
+                  {(["bloquee", "modifiable"] as const).map((m) => (
+                    <button key={m} disabled={o.status === "payee"} onClick={() => store.setOrders((os) => os.map((x) => (x.id === o.id ? { ...x, mode: m } : x)))}
+                      className={`rounded-full px-2.5 py-1 font-semibold ${o.mode === m ? "bg-primary text-primary-foreground" : "bg-card"}`}>{m === "bloquee" ? "Bloquée" : "Modifiable"}</button>
+                  ))}
+                  {o.status === "en_attente" && <button onClick={() => store.setOrders((os) => os.map((x) => (x.id === o.id ? { ...x, status: "en_livraison" } : x)))} className="rounded-full bg-success px-2.5 py-1 font-semibold text-success-foreground">Envoyer</button>}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </Card>
+  );
+}
+
+const Status = ({ s }: { s: Order["status"] }) => {
+  const m = { bon: ["Bon envoyé", "bg-muted text-muted-foreground border"], en_attente: ["Nouvelle", "bg-secondary text-secondary-foreground"], en_livraison: ["En livraison", "bg-accent text-accent-foreground"], payee: ["Payée", "bg-success text-success-foreground"], annulee: ["Annulée", "bg-destructive/10 text-destructive"] }[s];
+  return <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${m[1]}`}>{m[0]}</span>;
+};
+
+function ApiPanel() {
+  return (
+    <Card title="API universelle de synchronisation">
+      <p className="text-sm text-muted-foreground">Connectez Odoo, Sage ou tout logiciel tiers à votre stock VIVIS.</p>
+      <pre className="mt-3 overflow-x-auto rounded-2xl bg-foreground p-3 text-xs text-background">{`PUT /api/v1/depots/d2/stock
+Authorization: Bearer <clé>
+{ "items": [{ "sku": "p1", "qty": 42 }] }`}</pre>
+      <p className="mt-3 text-xs text-muted-foreground">Webhooks sortants : stock.low, order.paid.</p>
+    </Card>
+  );
+}
+
+function MapView({ store, route }: { store: Store; route?: boolean | undefined }) {
+  const active = store.orders.find((o) => o.status === "en_livraison");
+  const from = store.depots.find((d) => d.id === active?.depotId) ?? store.depots[0]!;
+  const dest = { x: 62, y: 24 };
+  return (
+    <Card title={route ? "Itinéraire de la course" : "Dépôts à Korhogo"}>
+      <svg viewBox="0 0 100 90" className="w-full rounded-2xl bg-secondary">
+        <path d="M0 45 H100 M50 0 V90 M10 10 L90 80 M15 75 L85 15" stroke="var(--card)" strokeWidth="2.5" fill="none" />
+        <circle cx="50" cy="45" r="18" fill="none" stroke="var(--card)" strokeWidth="2" />
+        <text x="4" y="86" fontSize="4" fill="var(--muted-foreground)">Korhogo</text>
+        {route && <polyline points={`${from.x},${from.y} ${from.x},${dest.y + 10} ${dest.x},${dest.y}`} fill="none" stroke="var(--primary)" strokeWidth="1.5" strokeDasharray="3 2" />}
+        {store.depots.map((d) => (
+          <g key={d.id}><circle cx={d.x} cy={d.y} r="3" fill="var(--chart-4)" /><text x={d.x + 4} y={d.y + 1.5} fontSize="3.5" fill="var(--foreground)">{d.name}</text></g>
+        ))}
+        {route && <g><circle cx={dest.x} cy={dest.y} r="3" fill="var(--accent)" /><text x={dest.x + 4} y={dest.y + 1.5} fontSize="3.5">{active?.client ?? "Client"}</text></g>}
+      </svg>
+      {route && active && <p className="mt-3 text-sm">≈ 3,2 km · 9 min en moto depuis <b>{from.name}</b></p>}
+    </Card>
+  );
+}
+
+function Rules({ store }: { store: Store }) {
+  const ex = splitFee(2000, store.driverShare);
+  return (
+    <>
+      <Card title="Paliers de frais de livraison">
+        {store.tiers.map((t, i) => (
+          <div key={i} className="flex items-center justify-between py-1.5 text-sm">
+            <span>{t.max === Infinity ? `> ${fcfa(store.tiers[i - 1]?.max ?? 0)}` : `≤ ${fcfa(t.max)}`}</span>
+            <input type="number" value={t.fee} onChange={(e) => store.setTiers((ts) => ts.map((x, j) => (j === i ? { ...x, fee: +e.target.value } : x)))}
+              className="w-24 rounded-xl border bg-muted px-2 py-1 text-right" />
+          </div>
+        ))}
+      </Card>
+      <Card title="Répartition hors bon de commande">
+        <p className="text-sm">Repas, colis et catalogue : <b>VIVIS 20 %</b> et <b>livreur 80 %</b>.</p>
+        <p className="mt-2 text-xs text-muted-foreground">Le distributeur ne perçoit aucune part. Ex. 2 000 F → VIVIS {fcfa(splitOrderFee(2000, store.driverShare, "repas").vivis)}, livreur {fcfa(splitOrderFee(2000, store.driverShare, "repas").driver)}.</p>
+      </Card>
+      <Card title="Répartition des bons de commande">
+        <p className="text-sm">Distributeur : <b>10 %</b> fixe. Sur les 90 % restants :</p>
+        <input aria-label="Part du livreur sur les bons" type="range" min={0.3} max={0.9} step={0.05} value={store.driverShare} onChange={(e) => store.setDriverShare(+e.target.value)} className="mt-3 w-full accent-[var(--primary)]" />
+        <div className="flex justify-between text-sm font-semibold"><span>Livreur {Math.round(store.driverShare * 100)}%</span><span>VIVIS {Math.round((1 - store.driverShare) * 100)}%</span></div>
+        <p className="mt-2 text-xs text-muted-foreground">Ex. 2 000 F → distributeur {fcfa(ex.distributor)}, VIVIS {fcfa(ex.vivis)}, livreur {fcfa(ex.driver)}</p>
+      </Card>
+    </>
+  );
+}
+
+type Session = { code: string; refresh: () => Promise<void> | void };
+
+function Courses({ store, session }: { store: Store; session: Session }) {
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const accept = useServerFn(acceptOrder);
+  const open = store.orders.find((o) => o.id === openId);
+  if (open) return <Delivery key={open.id} order={open} store={store} session={session} back={() => setOpenId(null)} />;
+  const fresh = store.orders.filter((o) => o.status === "en_attente");
+  const mine = store.orders.filter((o) => o.status !== "en_attente");
+  const take = async (o: Order) => {
+    if (!o.dbId) return;
+    setBusy(o.id); setMsg("");
+    try { const r = await accept({ data: { code: session.code, id: o.dbId } }); setMsg(r.ok ? `Commande ${o.id} acceptée` : "Déjà prise par un autre livreur"); await session.refresh(); }
+    catch { setMsg("Erreur, réessayez."); } finally { setBusy(null); }
+  };
+  return (
+    <>
+      <Card title={`Nouvelles commandes (${fresh.length})`}>
+        <p className="-mt-2 mb-3 text-xs text-muted-foreground">Repas, colis et provisions · gains affichés avant acceptation</p>
+        {fresh.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande en attente.</p>}
+        {fresh.map((o) => { const a = amounts(o, store.tiers, store.products); const g = a.goods; const s = splitOrderFee(a.fee, store.driverShare, o.kind); return (
+          <div key={o.id} className="mb-2 rounded-2xl bg-muted p-3">
+            <div className="flex justify-between font-semibold"><span>{o.client}</span><span>{fcfa(g)}</span></div>
+            <p className="mt-1 text-xs text-muted-foreground">{o.description ?? o.lines.map((l) => `${l.qty}× ${store.products.find((p) => p.id === l.productId)?.name}`).join(", ")}{o.description ? ` · Livraison ${fcfa(a.fee)}` : ""}</p>
+            <Where o={o} />
+            <div className="mt-2 flex items-center justify-between">
+              <span className="text-sm">Gain : <b className="text-success">{fcfa(s.driver)}</b></span>
+              <button disabled={busy === o.id} onClick={() => take(o)} className="rounded-full bg-primary px-4 py-2 text-sm font-bold text-primary-foreground disabled:opacity-60">{busy === o.id ? "…" : "Accepter"}</button>
+            </div>
+          </div>); })}
+        {msg && <p className="mt-2 text-sm font-semibold text-primary">{msg}</p>}
+      </Card>
+      <Card title="Mes courses">
+        {mine.length === 0 && <p className="text-sm text-muted-foreground">Acceptez une commande pour commencer.</p>}
+        {mine.map((o) => (
+          <button key={o.id} onClick={() => setOpenId(o.id)} className="mb-2 w-full rounded-2xl bg-muted p-3 text-left">
+            <div className="flex justify-between font-semibold"><span>{o.client}</span><span>{fcfa(amounts(o, store.tiers, store.products).goods)}</span></div>
+            {o.description && <p className="text-xs text-muted-foreground">{o.description}</p>}
+            <div className="mt-1.5 flex items-center gap-2 text-xs"><Status s={o.status} />{o.mode === "bloquee" ? <Lock className="size-3.5" /> : <Pencil className="size-3.5" />}{o.mode === "bloquee" ? "Facture bloquée" : "Facture modifiable"}</div>
+          </button>
+        ))}
+      </Card>
+    </>
+  );
+}
+
+function amounts(o: Order, tiers: Tier[], products: Product[]) {
+  if (o.description) return { goods: o.goods ?? 0, fee: o.fee ?? 0 };
+  const goods = o.goods ?? orderTotal(o.lines, products);
+  return { goods, fee: deliveryFee(goods, tiers) };
+}
+
+function Where({ o }: { o: Order }) {
+  if (!o.address && !o.pickupAddress && o.lat == null && !o.deliveryContact) return null;
+  return (
+    <div className="mt-2 space-y-1.5 text-xs">
+      {o.pickupAddress && <p className="flex items-start gap-1"><MapPin className="mt-0.5 size-3.5 shrink-0" /><span><b>Ramassage :</b> {o.pickupAddress}{o.pickupContact ? ` · ${o.pickupContact}` : ""}</span></p>}
+      {o.address && <p className="flex items-start gap-1"><MapPin className="mt-0.5 size-3.5 shrink-0" /><span><b>Livraison :</b> {o.address}{o.deliveryContact && o.kind !== "repas" ? ` · ${o.deliveryContact}` : ""}</span></p>}
+      {o.kind === "repas" && o.deliveryContact && <a href={`tel:${o.deliveryContact.replace(/\s/g, "")}`} className="flex items-center gap-1 font-semibold text-primary">📞 Client : {o.deliveryContact}</a>}
+      {o.lat != null && o.lng != null && (
+        <a href={`https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 font-semibold text-primary"><Navigation className="size-3.5" />Ouvrir la position de livraison</a>
+      )}
+    </div>
+  );
+}
+
+function Delivery({ order, store, session, back }: { order: Order; store: Store; session: Session; back: () => void }) {
+  const pay = useServerFn(markPaid);
+  const confirmStep = useServerFn(confirmRestaurantDeliveryStep);
+  const [lines, setLines] = useState(order.lines);
+  const [deliveryCode, setDeliveryCode] = useState("");
+  const [paymentReference, setPaymentReference] = useState("");
+  const [stepBusy, setStepBusy] = useState(false);
+  const goods = order.description ? order.goods ?? 0 : orderTotal(lines, store.products);
+  const fee = order.description ? order.fee ?? 0 : deliveryFee(goods, store.tiers);
+  const s = splitOrderFee(fee, store.driverShare, order.kind);
+  const editable = order.mode === "modifiable" && order.status !== "payee";
+  const restaurantOrder = order.kind === "restaurant";
+  const runRestaurantStep = async (action: "retiree" | "livree") => {
+    if (!order.dbId) return;
+    setStepBusy(true);
+    try {
+      await confirmStep({ data: {
+        code: session.code,
+        orderId: order.dbId,
+        action,
+        confirmationCode: action === "livree" ? deliveryCode : undefined,
+      } });
+      await session.refresh();
+      toast.success(action === "retiree" ? "Retrait confirmé" : "Livraison confirmée");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Confirmation impossible");
+    } finally { setStepBusy(false); }
+  };
+  return (
+    <>
+      <button onClick={back} className="text-sm font-semibold text-primary">← Retour</button>
+      <Card title={`Facture ${order.id}`}>
+        {order.description && <p className="font-semibold">{order.description}</p>}
+        <Where o={order} />
+        {lines.map((l, i) => { const p = store.products.find((x) => x.id === l.productId); if (!p) return null; return (
+          <div key={l.productId} className="flex items-center justify-between py-1.5 text-sm">
+            <span>{p.name}</span>
+            <div className="flex items-center gap-2">
+              {editable && <button onClick={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, qty: Math.max(0, x.qty - 1) } : x)))} className="size-7 rounded-full bg-muted font-bold">−</button>}
+              <span className="w-6 text-center font-bold">{l.qty}</span>
+              {editable && <button onClick={() => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, qty: x.qty + 1 } : x)))} className="size-7 rounded-full bg-primary font-bold text-primary-foreground">+</button>}
+            </div>
+          </div>); })}
+        <div className="mt-3 space-y-1 border-t pt-3 text-sm">
+          <div className="flex justify-between"><span>Marchandises</span><b>{fcfa(goods)}</b></div>
+          <div className="flex justify-between"><span>Livraison</span><b>{fcfa(fee)}</b></div>
+          <div className="flex justify-between text-lg"><span className="font-bold">Total</span><b>{fcfa(goods + fee)}</b></div>
+          <p className="text-xs text-muted-foreground">Votre gain : {fcfa(s.driver)} · VIVIS {fcfa(s.vivis)} · distributeur {fcfa(s.distributor)}</p>
+        </div>
+      </Card>
+      {restaurantOrder && order.restaurantStatus === "chauffeur_assigne" && (
+        <Card title="Retrait au restaurant">
+          <p className="mb-3 text-sm">Confirmez le retrait de la commande avant de partir.</p>
+          <Button disabled={stepBusy} onClick={() => runRestaurantStep("retiree")} className="w-full">
+            {stepBusy ? "Confirmation…" : "Confirmer le retrait"}
+          </Button>
+        </Card>
+      )}
+      {restaurantOrder && order.restaurantStatus === "retiree" && (
+        <Card title="Confirmer la livraison">
+          <p className="mb-2 text-sm">Demandez au client son code de confirmation à 4 chiffres.</p>
+          <input value={deliveryCode} onChange={(e) => setDeliveryCode(e.target.value.replace(/\D/g, "").slice(0, 4))}
+            inputMode="numeric" maxLength={4} placeholder="1234" className="mb-2 w-full rounded-xl border bg-muted px-3 py-3 text-center text-xl tracking-[0.4em]" />
+          <Button disabled={stepBusy || deliveryCode.length !== 4} onClick={() => runRestaurantStep("livree")} className="w-full">
+            {stepBusy ? "Vérification…" : "Valider le code"}
+          </Button>
+        </Card>
+      )}
+      {order.status === "payee" ? (
+        <Card><p className="flex items-center gap-2 font-bold text-success"><CheckCircle2 /> Paiement enregistré à {order.paidAt} · portefeuille crédité</p></Card>
+      ) : restaurantOrder && order.restaurantStatus !== "livree" ? null : (
+        <Card>
+          <p className="font-bold">Confirmer le paiement reçu</p>
+          <p className="mt-1 text-xs text-muted-foreground">Vérifiez le transfert Wave ou l'encaissement en espèces avant de confirmer.</p>
+          {restaurantOrder && (
+            <input value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} maxLength={100}
+              placeholder="Référence Wave ou ESPÈCES" className="mt-3 w-full rounded-xl border bg-muted px-3 py-2.5" />
+          )}
+          <Button disabled={restaurantOrder && paymentReference.trim().length < 2}
+            onClick={async () => {
+              if (!order.dbId) return;
+              try {
+                await pay({ data: { code: session.code, id: order.dbId, paymentReference: paymentReference.trim() || undefined } });
+                store.confirmWave({ ...order, lines });
+                await session.refresh();
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Paiement non enregistré");
+              }
+            }} className="mt-3 w-full bg-success text-success-foreground">
+            Confirmer le paiement reçu
+          </Button>
+        </Card>
+      )}
+    </>
+  );
+}
+
+function RateOrder({ o, session }: { o: Order; session: Session }) {
+  const rate = useServerFn(rateOrder);
+  const [stars, setStars] = useState(0); const [text, setText] = useState(""); const [busy, setBusy] = useState(false);
+  if (o.status !== "payee" || !o.dbId) return null;
+  if (o.rating) return <p className="mt-1 text-xs">Votre avis : <span className="text-primary">{"★".repeat(o.rating)}</span><span className="text-muted-foreground">{"★".repeat(5 - o.rating)}</span>{o.review ? ` · « ${o.review} »` : ""}</p>;
+  const send = async () => {
+    setBusy(true);
+    try { await rate({ data: { code: session.code, id: o.dbId!, rating: stars, review: text.trim() } }); toast.success("Merci pour votre avis !"); await session.refresh(); }
+    catch { toast.error("Erreur, réessayez."); } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-2 rounded-xl bg-muted p-2.5">
+      <p className="text-xs font-semibold">{o.driver ? `Notez le livreur ${o.driver}` : "Notez la livraison"}</p>
+      <div className="flex gap-1">{[1, 2, 3, 4, 5].map((n) => <button key={n} aria-label={`${n} étoile${n > 1 ? "s" : ""}`} onClick={() => setStars(n)} className={`text-2xl ${n <= stars ? "text-primary" : "text-muted-foreground/40"}`}>★</button>)}</div>
+      {stars > 0 && <>
+        <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={500} rows={2} placeholder="Votre commentaire (facultatif)" className="mt-1 w-full rounded-lg border bg-card px-2 py-1.5 text-xs" />
+        <button disabled={busy} onClick={send} className="mt-1 w-full rounded-lg bg-primary py-2 text-xs font-bold text-primary-foreground disabled:opacity-60">{busy ? "…" : "Envoyer mon avis"}</button>
+      </>}
+    </div>
+  );
+}
+
+function OrderHistory({ store, user, session }: { store: Store; user: { role: Role; code: string }; session: Session }) {
+  const [actor, setActor] = useState("");
+  const [only, setOnly] = useState("");
+  const admin = user.role === "admin";
+  const customer = ["client", "restaurant", "particulier"].includes(user.role);
+  const base = store.orders.filter((o) => user.role !== "livreur" || o.driverCode === user.code);
+  const actors = [...new Set(base.flatMap((o) => [o.client, o.driver ?? "", ...(o.refusals ?? []).map((r) => r.driver)]).filter(Boolean))].sort();
+  const rows = base.filter((o) => (!actor || o.client === actor || o.driver === actor || (o.refusals ?? []).some((r) => r.driver === actor))
+    && (!only || (only === "refus" ? (o.refusals ?? []).length > 0 : only === "avis" ? !!o.rating : o.status === only)));
+  const fmt = (d?: string | null) => d ? new Date(d).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "";
+  const kinds: Record<string, string> = { bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course" };
+  return (
+    <Card title={`Historique (${rows.length})`}>
+      {admin && (
+        <div className="mb-3 grid grid-cols-2 gap-2">
+          <select aria-label="Acteur" value={actor} onChange={(e) => setActor(e.target.value)} className="rounded-xl border bg-muted px-2 py-2 text-sm">
+            <option value="">Tous les acteurs</option>{actors.map((a) => <option key={a} value={a}>{a}</option>)}
+          </select>
+          <select aria-label="Filtre" value={only} onChange={(e) => setOnly(e.target.value)} className="rounded-xl border bg-muted px-2 py-2 text-sm">
+            <option value="">Tout</option><option value="en_attente">En attente</option><option value="en_livraison">Acceptées</option>
+            <option value="payee">Payées</option><option value="refus">Avec refus</option><option value="avis">Avec avis</option>
+          </select>
+        </div>
+      )}
+      {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande pour l'instant.</p>}
+      {rows.map((o) => (
+        <div key={o.dbId ?? o.id} className="border-b py-2.5 text-sm last:border-0">
+          <div className="flex items-center justify-between gap-2"><b>{o.id}</b><Status s={o.status} /></div>
+          <p className="text-xs text-muted-foreground">
+            {o.createdAt ? new Date(o.createdAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : ""} · {kinds[o.kind ?? "course"] ?? o.kind}
+            {user.role !== "client" && user.role !== "restaurant" && user.role !== "particulier" ? ` · ${o.client}` : ""}
+            {o.driver ? ` · Livreur : ${o.driver}` : ""}
+          </p>
+          {o.description && <p className="text-xs">{o.description}</p>}
+          <p className="text-xs">Marchandise {fcfa(o.goods ?? 0)} · Livraison {fcfa(o.fee ?? 0)}</p>
+          {admin && (
+            <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+              <li>🧾 Lancée par {o.client} · {fmt(o.createdAt)}</li>
+              {(o.refusals ?? []).map((r, i) => <li key={i} className="text-destructive">✕ Refusée par {r.driver} · {r.reason} · {fmt(r.at)}</li>)}
+              {o.driver && <li className="text-primary">✓ Acceptée par {o.driver}{o.acceptedAt ? ` · ${fmt(o.acceptedAt)}` : ""}</li>}
+              {o.status === "payee" && <li>💰 Payée{o.paidAt ? ` à ${o.paidAt}` : ""}</li>}
+              {o.rating ? <li>⭐ Avis client : {"★".repeat(o.rating)}{"☆".repeat(5 - o.rating)}{o.review ? ` · « ${o.review} »` : ""}</li> : null}
+            </ul>
+          )}
+          {customer && <RateOrder o={o} session={session} />}
+          {user.role === "livreur" && o.rating ? <p className="text-xs">Avis client : {"★".repeat(o.rating)}{"☆".repeat(5 - o.rating)}{o.review ? ` · « ${o.review} »` : ""}</p> : null}
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+function ClientOrder({ store, session, done }: { store: Store; session: Session; done: () => void }) {
+  const create = useServerFn(createOrder);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [cart, setCart] = useState<Record<string, number>>({});
+  const lines = Object.entries(cart).filter(([, q]) => q > 0).map(([productId, qty]) => ({ productId, qty }));
+  const goods = orderTotal(lines, store.products);
+  const fee = goods ? deliveryFee(goods, store.tiers) : 0;
+  return (
+    <>
+      <Card title="Catalogue">
+        {store.products.map((p) => (
+          <div key={p.id} className="flex items-center justify-between border-b py-2.5 last:border-0">
+            <div><p className="text-sm font-semibold">{p.name}</p><p className="text-xs text-muted-foreground">{fcfa(p.price)} / {p.unit}</p></div>
+            <div className="flex items-center gap-2">
+              <button onClick={() => setCart((c) => ({ ...c, [p.id]: Math.max(0, (c[p.id] ?? 0) - 1) }))} className="size-7 rounded-full bg-muted font-bold">−</button>
+              <span className="w-5 text-center font-bold">{cart[p.id] ?? 0}</span>
+              <button onClick={() => setCart((c) => ({ ...c, [p.id]: (c[p.id] ?? 0) + 1 }))} className="size-7 rounded-full bg-primary font-bold text-primary-foreground">+</button>
+            </div>
+          </div>
+        ))}
+      </Card>
+      {goods > 0 && (
+        <Card>
+          <div className="flex justify-between text-sm"><span>Marchandises</span><b>{fcfa(goods)}</b></div>
+          <div className="flex justify-between text-sm"><span>Livraison</span><b>{fcfa(fee)}</b></div>
+          {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+          <button disabled={busy} onClick={async () => {
+            setBusy(true);
+            setErr("");
+            try {
+              await create({ data: { code: session.code, lines, goods, fee } });
+              setCart({});
+              await session.refresh();
+              done();
+            } catch (e) {
+              setErr((e as Error).message || "Impossible d'envoyer la commande.");
+            } finally {
+              setBusy(false);
+            }
+          }}
+            className="disabled:opacity-60 mt-3 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground">Commander · {fcfa(goods + fee)}</button>
+        </Card>
+      )}
+    </>
+  );
+}
+
+function LaunchCourse({ session, done }: { session: Session; done: () => void }) {
+  const create = useServerFn(createCourse);
+  const [desc, setDesc] = useState(""); const [goods, setGoods] = useState("");
+  const [fee, setFee] = useState(1000); const [custom, setCustom] = useState("");
+  const [address, setAddress] = useState(""); const [phone, setPhone] = useState(""); const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [geo, setGeo] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const finalFee = custom ? Math.max(0, parseInt(custom, 10) || 0) : fee;
+  const g = Math.max(0, parseInt(goods, 10) || 0);
+  const locate = () => {
+    if (!navigator.geolocation) { setGeo("Position non disponible sur ce téléphone"); return; }
+    setGeo("Recherche de la position…");
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setPos({ lat: p.coords.latitude, lng: p.coords.longitude }); setGeo("Position partagée ✓"); },
+      () => setGeo("Position refusée — indiquez le lieu à la main"), { enableHighAccuracy: true, timeout: 15000 });
+  };
+  const submit = async () => {
+    setErr("");
+    if (!desc.trim()) return setErr("Indiquez ce qu'il faut livrer.");
+    if (!address.trim() && !pos) return setErr("Indiquez le lieu ou partagez la position.");
+    setBusy(true);
+    try {
+      await create({ data: { code: session.code, description: desc.trim(), goods: g, fee: finalFee, clientPhone: phone.trim(), address: address.trim(), lat: pos?.lat ?? null, lng: pos?.lng ?? null } });
+      setDesc(""); setGoods(""); setAddress(""); setPhone(""); setPos(null); setGeo(""); setCustom("");
+      await session.refresh(); done();
+    } catch (e) { setErr((e as Error).message || "Erreur, réessayez."); } finally { setBusy(false); }
+  };
+  const input = "w-full rounded-xl border bg-muted px-3 py-2.5";
+  return (
+    <Card title="Livrer des repas">
+      <p className="-mt-2 mb-3 text-xs text-muted-foreground">Envoyez les repas de votre restaurant chez vos clients.</p>
+      <label className="text-xs font-semibold text-muted-foreground">Repas à livrer</label>
+      <input value={desc} onChange={(e) => setDesc(e.target.value)} maxLength={200} placeholder="ex. 2 tacos et 1 attiéké" className={input} />
+      <label className="mt-3 block text-xs font-semibold text-muted-foreground">Montant de la commande (F)</label>
+      <input value={goods} onChange={(e) => setGoods(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="4000" className={input} />
+      <label className="mt-3 block text-xs font-semibold text-muted-foreground">Frais de livraison</label>
+      <div className="mt-1 grid grid-cols-3 gap-2">
+        {[500, 1000].map((v) => (
+          <button key={v} onClick={() => { setFee(v); setCustom(""); }} className={`rounded-xl py-2 text-sm font-semibold ${!custom && fee === v ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{fcfa(v)}</button>
+        ))}
+        <input value={custom} onChange={(e) => setCustom(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Autre" className="rounded-xl border bg-muted px-2 text-sm" />
+      </div>
+      <label className="mt-3 block text-xs font-semibold text-muted-foreground">Lieu de livraison</label>
+      <input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder="ex. Koko, face pharmacie" className={input} />
+      <label className="mt-3 block text-xs font-semibold text-muted-foreground">Numéro du client</label>
+      <input value={phone} onChange={(e) => setPhone(e.target.value.replace(/[^\d+ ]/g, ""))} type="tel" inputMode="tel" maxLength={30} placeholder="ex. 07 07 07 07 07" className={input} />
+      <button onClick={locate} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-secondary py-2.5 text-sm font-semibold text-secondary-foreground"><Navigation className="size-4" />Partager ma position</button>
+      {geo && <p className="mt-1 text-xs text-muted-foreground">{geo}</p>}
+      <div className="mt-4 space-y-1 border-t pt-3 text-sm">
+        <div className="flex justify-between"><span>Commande</span><b>{fcfa(g)}</b></div>
+        <div className="flex justify-between"><span>Livraison</span><b>{fcfa(finalFee)}</b></div>
+        <div className="flex justify-between text-lg"><span className="font-bold">Total client</span><b>{fcfa(g + finalFee)}</b></div>
+      </div>
+      {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+      <button disabled={busy} onClick={submit} className="mt-3 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60">{busy ? "Envoi…" : "Envoyer aux livreurs"}</button>
+    </Card>
+  );
+}
+
+function ParcelForm({ session, done }: { session: Session; done: () => void }) {
+  const create = useServerFn(createParcel);
+  const [description, setDescription] = useState("");
+  const [pickupAddress, setPickupAddress] = useState(""); const [pickupContact, setPickupContact] = useState("");
+  const [deliveryAddress, setDeliveryAddress] = useState(""); const [deliveryContact, setDeliveryContact] = useState("");
+  const [fee, setFee] = useState(1000); const [custom, setCustom] = useState("");
+  const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [geo, setGeo] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const finalFee = custom ? Math.max(0, parseInt(custom, 10) || 0) : fee;
+  const input = "w-full rounded-xl border bg-muted px-3 py-2.5";
+  const locate = () => {
+    if (!navigator.geolocation) { setGeo("Position non disponible sur ce téléphone"); return; }
+    setGeo("Recherche de la position…");
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setPos({ lat: p.coords.latitude, lng: p.coords.longitude }); setGeo("Position de livraison partagée ✓"); },
+      () => setGeo("Position refusée — l’adresse de livraison reste obligatoire"), { enableHighAccuracy: true, timeout: 15000 });
+  };
+  const submit = async () => {
+    setErr("");
+    if (!description.trim()) return setErr("Décrivez le colis ou la marchandise.");
+    if (!pickupAddress.trim() || !pickupContact.trim()) return setErr("Indiquez le lieu de ramassage et le contact expéditeur.");
+    if (!deliveryAddress.trim() || !deliveryContact.trim()) return setErr("Indiquez le lieu de livraison et le contact destinataire.");
+    setBusy(true);
+    try {
+      await create({ data: {
+        code: session.code, description: description.trim(), fee: finalFee,
+        pickupAddress: pickupAddress.trim(), pickupContact: pickupContact.trim(),
+        deliveryAddress: deliveryAddress.trim(), deliveryContact: deliveryContact.trim(),
+        lat: pos?.lat ?? null, lng: pos?.lng ?? null,
+      } });
+      setDescription(""); setPickupAddress(""); setPickupContact(""); setDeliveryAddress(""); setDeliveryContact(""); setPos(null); setGeo(""); setCustom("");
+      await session.refresh(); done();
+    } catch (e) { setErr((e as Error).message || "Erreur, réessayez."); } finally { setBusy(false); }
+  };
+  return (
+    <>
+      <Card title="Envoyer un colis ou une marchandise">
+        <label className="text-xs font-semibold text-muted-foreground">Contenu à transporter</label>
+        <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={200} placeholder="ex. Un carton de vêtements" className={input} />
+        <div className="mt-4 rounded-2xl bg-secondary p-3">
+          <p className="mb-2 text-sm font-bold text-secondary-foreground">1. Ramassage</p>
+          <label className="text-xs font-semibold text-muted-foreground">Lieu de départ</label>
+          <input value={pickupAddress} onChange={(e) => setPickupAddress(e.target.value)} maxLength={200} placeholder="ex. Soba, près du marché" className={input} />
+          <label className="mt-2 block text-xs font-semibold text-muted-foreground">Contact expéditeur</label>
+          <input value={pickupContact} onChange={(e) => setPickupContact(e.target.value)} maxLength={80} placeholder="Nom et téléphone" className={input} />
+        </div>
+        <div className="mt-3 rounded-2xl bg-secondary p-3">
+          <p className="mb-2 text-sm font-bold text-secondary-foreground">2. Livraison</p>
+          <label className="text-xs font-semibold text-muted-foreground">Lieu d’arrivée</label>
+          <input value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} maxLength={200} placeholder="ex. Koko, face pharmacie" className={input} />
+          <label className="mt-2 block text-xs font-semibold text-muted-foreground">Contact destinataire</label>
+          <input value={deliveryContact} onChange={(e) => setDeliveryContact(e.target.value)} maxLength={80} placeholder="Nom et téléphone" className={input} />
+          <button onClick={locate} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-card py-2.5 text-sm font-semibold"><Navigation className="size-4" />Partager la position de livraison</button>
+          {geo && <p className="mt-1 text-xs text-muted-foreground">{geo}</p>}
+        </div>
+        <label className="mt-4 block text-xs font-semibold text-muted-foreground">Frais de livraison</label>
+        <div className="mt-1 grid grid-cols-3 gap-2">
+          {[500, 1000].map((v) => (
+            <button key={v} onClick={() => { setFee(v); setCustom(""); }} className={`rounded-xl py-2 text-sm font-semibold ${!custom && fee === v ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{fcfa(v)}</button>
+          ))}
+          <input aria-label="Autres frais" value={custom} onChange={(e) => setCustom(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Autre" className="rounded-xl border bg-muted px-2 text-sm" />
+        </div>
+        <div className="mt-4 flex justify-between border-t pt-3 text-lg"><span className="font-bold">Total à payer</span><b>{fcfa(finalFee)}</b></div>
+        {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+        <button disabled={busy} onClick={submit} className="mt-3 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60">{busy ? "Envoi…" : "Rechercher un livreur"}</button>
+      </Card>
+    </>
+  );
+}
+
+function ClientTrack({ store, session }: { store: Store; session: Session }) {
+  const labels = { bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course" };
+  return (
+    <Card title="Mes commandes et livraisons">
+      {store.orders.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande pour le moment.</p>}
+      {store.orders.map((o) => (
+        <div key={o.id} className="border-b py-3 last:border-0 text-sm">
+          <div className="flex items-start justify-between gap-2">
+            <div><p className="text-xs font-semibold uppercase text-primary">{labels[o.kind ?? "course"]}</p><p className="font-semibold">{o.description || o.id}</p></div><Status s={o.status} />
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">{o.kind === "colis" ? `Livraison ${fcfa(o.fee ?? 0)}` : `${fcfa(amounts(o, store.tiers, store.products).goods)}${o.description ? ` + livraison ${fcfa(o.fee ?? 0)}` : ""}`}{o.driver ? ` · Livreur : ${o.driver}` : ""}</p>
+          {o.kind === "restaurant" && o.deliveryConfirmationCode && o.status !== "payee" && (
+            <p className="mt-2 rounded-xl bg-accent/30 px-3 py-2 text-sm font-semibold">Code à donner au livreur : {o.deliveryConfirmationCode}</p>
+          )}
+          <Where o={o} />
+          <RateOrder o={o} session={session} />
+        </div>
+      ))}
+    </Card>
+  );
+}
+
+function PurchaseOrderForm({ session, done }: { session: Session; done: () => void }) {
+  const send = useServerFn(createPurchaseOrder);
+  const [items, setItems] = useState([{ name: "", qty: "" }]);
+  const [address, setAddress] = useState(""); const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [geo, setGeo] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const set = (i: number, k: "name" | "qty", v: string) => setItems((xs) => xs.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  const locate = () => {
+    if (!navigator.geolocation) { setGeo("Position non disponible sur ce téléphone"); return; }
+    setGeo("Recherche de la position…");
+    navigator.geolocation.getCurrentPosition(
+      (p) => { setPos({ lat: p.coords.latitude, lng: p.coords.longitude }); setGeo("Position partagée ✓"); },
+      () => setGeo("Position refusée — indiquez le lieu à la main"), { enableHighAccuracy: true, timeout: 15000 });
+  };
+  const submit = async () => {
+    setErr("");
+    const list = items.map((x) => ({ name: x.name.trim(), qty: x.qty.trim() || "1" })).filter((x) => x.name);
+    if (list.length === 0) return setErr("Ajoutez au moins un article.");
+    if (!address.trim() && !pos) return setErr("Indiquez le lieu ou partagez la position.");
+    setBusy(true);
+    try {
+      await send({ data: { code: session.code, items: list, address: address.trim(), lat: pos?.lat ?? null, lng: pos?.lng ?? null } });
+      setItems([{ name: "", qty: "" }]); setAddress(""); setPos(null); setGeo("");
+      await session.refresh(); done();
+    } catch (e) { setErr((e as Error).message || "Erreur, réessayez."); } finally { setBusy(false); }
+  };
+  const input = "rounded-xl border bg-muted px-3 py-2.5 text-sm";
+  return (
+    <Card title="Émettre un bon de commande">
+      <p className="-mt-2 mb-3 text-xs text-muted-foreground">Listez ce dont votre restaurant a besoin. Le distributeur prépare la facture puis un livreur vous livre.</p>
+      <div className="space-y-2">
+        {items.map((x, i) => (
+          <div key={i} className="flex gap-2">
+            <input value={x.qty} onChange={(e) => set(i, "qty", e.target.value)} maxLength={20} placeholder="Qté" className={`${input} w-20`} />
+            <input value={x.name} onChange={(e) => set(i, "name", e.target.value)} maxLength={60} placeholder="ex. Casier Flag" className={`${input} flex-1`} />
+            {items.length > 1 && <button onClick={() => setItems((xs) => xs.filter((_, j) => j !== i))} aria-label="Retirer" className="px-1 text-muted-foreground"><Trash2 className="size-4" /></button>}
+          </div>
+        ))}
+      </div>
+      <button onClick={() => setItems((xs) => [...xs, { name: "", qty: "" }])} className="mt-2 flex items-center gap-1 text-sm font-semibold text-primary"><Plus className="size-4" />Ajouter un article</button>
+      <label className="mt-4 block text-xs font-semibold text-muted-foreground">Lieu de livraison</label>
+      <input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder="ex. Maquis Le Poro, Soba" className={`${input} w-full`} />
+      <button onClick={locate} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-secondary py-2.5 text-sm font-semibold text-secondary-foreground"><Navigation className="size-4" />Partager ma position</button>
+      {geo && <p className="mt-1 text-xs text-muted-foreground">{geo}</p>}
+      {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+      <button disabled={busy} onClick={submit} className="mt-4 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60">{busy ? "Envoi…" : "Envoyer au distributeur"}</button>
+    </Card>
+  );
+}
+
+function PurchaseOrders({ store, session }: { store: Store; session: Session }) {
+  const issue = useServerFn(issueInvoice);
+  const bons = store.orders.filter((o) => o.status === "bon");
+  const [vals, setVals] = useState<Record<string, { goods: string; fee: string }>>({});
+  const [busy, setBusy] = useState<string | null>(null); const [msg, setMsg] = useState("");
+  const submit = async (o: Order) => {
+    const v = vals[o.id]; const goods = parseInt(v?.goods ?? "", 10) || 0;
+    if (!o.dbId || goods <= 0) { setMsg("Indiquez le montant de la facture."); return; }
+    const fee = v?.fee ? parseInt(v.fee, 10) || 0 : deliveryFee(goods, store.tiers);
+    setBusy(o.id); setMsg("");
+    try { const r = await issue({ data: { code: session.code, id: o.dbId, goods, fee } }); setMsg(r.ok ? `Facture émise et transmise aux livreurs (${o.client})` : "Bon déjà traité"); await session.refresh(); }
+    catch { setMsg("Erreur, réessayez."); } finally { setBusy(null); }
+  };
+  const input = "w-full rounded-xl border bg-card px-3 py-2 text-sm";
+  return (
+    <Card title={`Bons de commande reçus (${bons.length})`}>
+      {bons.length === 0 && <p className="text-sm text-muted-foreground">Aucun bon en attente.</p>}
+      {bons.map((o) => {
+        const v = vals[o.id] ?? { goods: "", fee: "" }; const g = parseInt(v.goods, 10) || 0;
+        const upd = (k: "goods" | "fee", x: string) => setVals((s) => ({ ...s, [o.id]: { ...v, [k]: x.replace(/\D/g, "") } }));
+        return (
+          <div key={o.id} className="mb-3 rounded-2xl bg-muted p-3">
+            <div className="flex justify-between font-semibold"><span>{o.client}</span><span className="text-xs text-muted-foreground">{o.id}</span></div>
+            <ul className="mt-2 space-y-0.5 text-sm">{(o.description ?? "").split(" · ").map((l, i) => <li key={i}>• {l}</li>)}</ul>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <div><label className="text-xs font-semibold text-muted-foreground">Montant facture (F)</label><input value={v.goods} onChange={(e) => upd("goods", e.target.value)} inputMode="numeric" className={input} /></div>
+              <div><label className="text-xs font-semibold text-muted-foreground">Livraison (F)</label><input value={v.fee} onChange={(e) => upd("fee", e.target.value)} inputMode="numeric" placeholder={g ? String(deliveryFee(g, store.tiers)) : "auto"} className={input} /></div>
+            </div>
+            <button disabled={busy === o.id} onClick={() => submit(o)} className="mt-3 w-full rounded-xl bg-primary py-2.5 text-sm font-bold text-primary-foreground disabled:opacity-60">{busy === o.id ? "…" : "Émettre la facture et envoyer au livreur"}</button>
+          </div>
+        );
+      })}
+      {msg && <p className="mt-2 text-sm font-semibold text-primary">{msg}</p>}
+    </Card>
+  );
+}

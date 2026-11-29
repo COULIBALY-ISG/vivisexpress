@@ -1,0 +1,7 @@
+BEGIN;
+
+ALTER TABLE public.plats
+  DROP COLUMN IF EXISTS ingredients,
+  DROP COLUMN IF EXISTS portion;
+
+COMMIT;

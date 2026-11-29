@@ -1,0 +1,50 @@
+import { createServerOnlyFn } from "@tanstack/react-start";
+
+export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
+  const key = process.env["LOVABLE_API_KEY"];
+  const connectionKey = process.env["FIREBASE_MESSAGING_API_KEY"];
+  if (!key || !connectionKey) throw new Error("Notifications Firebase non configurées");
+  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
+  const { data: jobs, error } = await db.rpc("claim_driver_push", ref ? { _ref: ref } : {});
+  if (error) throw new Error(error.message);
+  let sent = 0;
+  await Promise.all((jobs ?? []).map(async (job) => {
+    try {
+      const { data: token } = await db.from("push_tokens").select("owner").eq("token", job.token).maybeSingle();
+      const { data: driver } = token ? await db.from("access_codes").select("active,role").eq("code", token.owner).maybeSingle() : { data: null };
+      const { data: order } = await db.from("orders").select("status").eq("id", job.order_id).maybeSingle();
+      if (!driver?.active || driver.role !== "livreur" || order?.status !== "nouvelle") {
+        await db.from("driver_push_queue").delete().eq("id", job.id);
+        return;
+      }
+      const response = await fetch("https://connector-gateway.lovable.dev/firebase_messaging/v1/projects/_/messages:send", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${key}`, "X-Connection-Api-Key": connectionKey, "Content-Type": "application/json" },
+        body: JSON.stringify({ message: {
+          token: job.token,
+          notification: { title: "VIVIS — Nouvelle course", body: `${job.ref} · ${job.client_name} · Livraison : ${job.fee} F CFA` },
+          data: { path: "/", orderId: job.order_id },
+          webpush: { headers: { Urgency: "high", TTL: "180" }, notification: { icon: "/favicon.png", tag: job.id, requireInteraction: true } },
+        } }),
+      });
+      if (response.ok) {
+        const { error: saveError } = await db.from("driver_push_queue").update({ delivered_at: new Date().toISOString() }).eq("id", job.id);
+        if (saveError) throw new Error(saveError.message);
+        sent++;
+        return;
+      }
+      const body = await response.text();
+      console.error(`FCM send failed [${response.status}]: ${body}`);
+      const stale = body.includes("UNREGISTERED") || (response.status === 400 && body.includes("INVALID_ARGUMENT"));
+      if (stale) await db.from("push_tokens").delete().eq("token", job.token);
+      if (stale || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+        await db.from("driver_push_queue").delete().eq("id", job.id);
+      } else {
+        await db.from("driver_push_queue").update({ next_attempt_at: new Date(Date.now() + Math.min(3600000, 60000 * 2 ** Math.min(job.attempts, 6))).toISOString() }).eq("id", job.id);
+      }
+    } catch (error) {
+      console.error("Driver push pending retry", error);
+    }
+  }));
+  return { sent, processed: jobs?.length ?? 0 };
+});

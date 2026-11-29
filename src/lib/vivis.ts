@@ -1,0 +1,142 @@
+export type Role = "admin" | "distributeur" | "fournisseur" | "livreur" | "client" | "restaurant" | "restaurateur" | "restaurateur_equipe" | "particulier";
+
+export type Product = { id: string; name: string; price: number; unit: string };
+export const PRODUCTS: Product[] = [
+  { id: "p1", name: "Bière Flag 65cl", price: 9000, unit: "casier" },
+  { id: "p2", name: "Coca-Cola 33cl", price: 7200, unit: "pack 24" },
+  { id: "p3", name: "Eau Awa 1.5L", price: 3000, unit: "pack 6" },
+  { id: "p4", name: "Riz parfumé 25kg", price: 17500, unit: "sac" },
+  { id: "p5", name: "Huile Dinor 5L", price: 6500, unit: "bidon" },
+];
+
+export type Depot = { id: string; name: string; x: number; y: number; stock: Record<string, number>; threshold: number };
+export const DEPOTS: Depot[] = [
+  { id: "d1", name: "Entrepôt Central", x: 50, y: 48, stock: { p1: 120, p2: 80, p3: 200, p4: 40, p5: 60 }, threshold: 20 },
+  { id: "d2", name: "Dépôt Soba", x: 28, y: 30, stock: { p1: 25, p2: 18, p3: 60, p4: 12, p5: 22 }, threshold: 15 },
+  { id: "d3", name: "Dépôt Petit-Paris", x: 72, y: 66, stock: { p1: 40, p2: 30, p3: 14, p4: 9, p5: 30 }, threshold: 15 },
+];
+
+export type Tier = { max: number; fee: number };
+export const DEFAULT_TIERS: Tier[] = [
+  { max: 25000, fee: 1000 },
+  { max: 75000, fee: 2000 },
+  { max: 150000, fee: 3000 },
+  { max: Infinity, fee: 5000 },
+];
+
+export const deliveryFee = (amount: number, tiers: Tier[]) =>
+  (tiers.find((t) => amount <= t.max) ?? tiers[tiers.length - 1]!).fee;
+
+/** Bons de commande : 10% distributeur, puis 90% répartis VIVIS / livreur. */
+export const splitFee = (fee: number, driverShare: number) => {
+  const distributor = Math.round(fee * 0.1);
+  const rest = fee - distributor;
+  const driver = Math.round(rest * driverShare);
+  return { distributor, vivis: rest - driver, driver };
+};
+
+/** Hors bon : 20% VIVIS et 80% livreur, sans part pour le distributeur. */
+export const splitOrderFee = (fee: number, driverShare: number, kind?: OrderKind) => {
+  if (kind === "bon") return splitFee(fee, driverShare);
+  const driver = Math.round(fee * 0.8);
+  return { distributor: 0, vivis: fee - driver, driver };
+};
+
+export type Line = { productId: string; qty: number };
+export type OrderKind = "course" | "catalogue" | "bon" | "repas" | "restaurant" | "colis";
+export type Order = {
+  id: string;
+  client: string;
+  depotId: string;
+  lines: Line[];
+  mode: "bloquee" | "modifiable";
+  status: "bon" | "en_attente" | "en_livraison" | "payee" | "annulee";
+  fee?: number;
+  paidAt?: string;
+  createdAt?: string;
+  acceptedAt?: string | null;
+  rating?: number | null;
+  review?: string | null;
+  refusals?: { driver: string; reason: string; at: string }[];
+  driverCode?: string | null;
+  dbId?: string;
+  driver?: string | null;
+  goods?: number;
+  description?: string | null;
+  address?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  kind?: OrderKind;
+  restaurantStatus?: string | null;
+  deliveryConfirmationCode?: string | null;
+  pickupAddress?: string | null;
+  pickupContact?: string | null;
+  deliveryContact?: string | null;
+};
+
+export const fcfa = (n: number) => new Intl.NumberFormat("fr-FR").format(Math.round(n)) + " F";
+export const orderTotal = (lines: Line[], products: Product[] = PRODUCTS) =>
+  lines.reduce((s, l) => s + (products.find((p) => p.id === l.productId)?.price ?? 0) * l.qty, 0);
+
+export const KIND_LABELS: Record<OrderKind, string> = {
+  bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course",
+};
+
+export type DriverStats = {
+  paid: number;
+  ongoing: number;
+  earnings: number;
+  pending: number;
+  goods: number;
+  average: number;
+  byKind: { kind: OrderKind; label: string; count: number; earnings: number }[];
+  byDay: { day: string; earnings: number }[];
+};
+
+/** Gains d'un livreur : uniquement ses propres commandes, sur les frais enregistrés. */
+export const driverStats = (orders: Order[], driverShare: number, code: string, now = new Date()): DriverStats => {
+  const mine = orders.filter((o) => o.driverCode === code);
+  const paid = mine.filter((o) => o.status === "payee");
+  const ongoing = mine.filter((o) => o.status === "en_livraison");
+  const gain = (o: Order) => splitOrderFee(o.fee ?? 0, driverShare, o.kind).driver;
+  const earnings = paid.reduce((s, o) => s + gain(o), 0);
+  const kinds = [...new Set(paid.map((o) => o.kind ?? "course"))];
+  return {
+    paid: paid.length,
+    ongoing: ongoing.length,
+    earnings,
+    pending: ongoing.reduce((s, o) => s + gain(o), 0),
+    goods: paid.reduce((s, o) => s + (o.goods ?? 0), 0),
+    average: paid.length ? Math.round(earnings / paid.length) : 0,
+    byKind: kinds
+      .map((kind) => {
+        const rows = paid.filter((o) => (o.kind ?? "course") === kind);
+        return { kind, label: KIND_LABELS[kind] ?? kind, count: rows.length, earnings: rows.reduce((s, o) => s + gain(o), 0) };
+      })
+      .sort((a, b) => b.earnings - a.earnings),
+    byDay: Array.from({ length: 7 }, (_, i) => {
+      const d = new Date(now);
+      d.setDate(now.getDate() - (6 - i));
+      const key = d.toDateString();
+      return {
+        day: d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }),
+        earnings: paid.filter((o) => o.createdAt && new Date(o.createdAt).toDateString() === key).reduce((s, o) => s + gain(o), 0),
+      };
+    }),
+  };
+};
+
+export const SEED_ORDERS: Order[] = [
+  { id: "CMD-1042", client: "Maquis Le Poro", depotId: "d1", lines: [{ productId: "p1", qty: 4 }, { productId: "p3", qty: 5 }], mode: "modifiable", status: "en_livraison" },
+  { id: "CMD-1043", client: "Restaurant Sénoufo", depotId: "d2", lines: [{ productId: "p4", qty: 3 }, { productId: "p5", qty: 2 }], mode: "bloquee", status: "en_livraison" },
+  { id: "CMD-1044", client: "Maquis Le Poro", depotId: "d3", lines: [{ productId: "p2", qty: 2 }], mode: "bloquee", status: "en_attente" },
+];
+
+export const HISTORY = [
+  { m: "Mai", ca: 2.1, ret: 0.012, vivis: 0.032, liv: 0.064 },
+  { m: "Juin", ca: 2.6, ret: 0.015, vivis: 0.04, liv: 0.081 },
+  { m: "Juil", ca: 3.0, ret: 0.018, vivis: 0.048, liv: 0.096 },
+  { m: "Août", ca: 2.8, ret: 0.017, vivis: 0.045, liv: 0.09 },
+  { m: "Sept", ca: 3.6, ret: 0.022, vivis: 0.058, liv: 0.117 },
+  { m: "Oct", ca: 4.2, ret: 0.026, vivis: 0.069, liv: 0.138 },
+];
