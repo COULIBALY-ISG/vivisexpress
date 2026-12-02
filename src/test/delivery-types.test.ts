@@ -23,12 +23,12 @@ function identifyAs(role: string) {
 describe("Customer delivery types", () => {
   beforeEach(() => vi.resetAllMocks());
 
-  it("allocates a 1000 F meal fee as 200 F for VIVIS and 800 F for the driver", () => {
-    expect(splitOrderFee(1000, 0.7, "repas")).toEqual({ distributor: 0, vivis: 200, driver: 800 });
+  it("allocates a 1000 F meal fee as 300 F for VIVIS and 700 F for the driver", () => {
+    expect(splitOrderFee(1000, 0.7, "repas")).toEqual({ distributor: 0, vivis: 300, driver: 700 });
   });
 
-  it("allocates a 1000 F parcel fee as 200 F for VIVIS and 800 F for the driver", () => {
-    expect(splitOrderFee(1000, 0.7, "colis")).toEqual({ distributor: 0, vivis: 200, driver: 800 });
+  it("uses the configured share for parcel deliveries too", () => {
+    expect(splitOrderFee(1000, 0.6, "colis")).toEqual({ distributor: 0, vivis: 400, driver: 600 });
   });
 
   it("keeps the purchase-order fee distribution unchanged", () => {

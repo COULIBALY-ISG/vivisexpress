@@ -11,9 +11,12 @@ export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
   await Promise.all((jobs ?? []).map(async (job) => {
     try {
       const { data: token } = await db.from("push_tokens").select("owner").eq("token", job.token).maybeSingle();
-      const { data: driver } = token ? await db.from("access_codes").select("active,role").eq("code", token.owner).maybeSingle() : { data: null };
-      const { data: order } = await db.from("orders").select("status").eq("id", job.order_id).maybeSingle();
-      if (!driver?.active || driver.role !== "livreur" || order?.status !== "nouvelle") {
+      const { data: driver } = token ? await db.from("access_codes").select("active,available,role").eq("code", token.owner).maybeSingle() : { data: null };
+      const { data: order } = await db.from("orders").select("status,driver_code").eq("id", job.order_id).maybeSingle();
+      const openOffer = order?.status === "nouvelle" && job.target_driver_code === null;
+      const assignedOffer = !!token && job.target_driver_code === token.owner
+        && order?.driver_code === token.owner && ["acceptee", "chauffeur_assigne"].includes(order.status);
+      if (!driver?.active || driver.role !== "livreur" || (openOffer && !driver.available) || (!openOffer && !assignedOffer)) {
         await db.from("driver_push_queue").delete().eq("id", job.id);
         return;
       }
@@ -22,7 +25,10 @@ export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
         headers: { Authorization: `Bearer ${key}`, "X-Connection-Api-Key": connectionKey, "Content-Type": "application/json" },
         body: JSON.stringify({ message: {
           token: job.token,
-          notification: { title: "VIVIS — Nouvelle course", body: `${job.ref} · ${job.client_name} · Livraison : ${job.fee} F CFA` },
+          notification: {
+            title: assignedOffer ? "VIVIS — Course attribuée" : "VIVIS — Nouvelle course",
+            body: `${job.ref} · ${job.client_name} · Livraison : ${job.fee} F CFA`,
+          },
           data: { path: "/", orderId: job.order_id },
           webpush: { headers: { Urgency: "high", TTL: "180" }, notification: { icon: "/favicon.png", tag: job.id, requireInteraction: true } },
         } }),

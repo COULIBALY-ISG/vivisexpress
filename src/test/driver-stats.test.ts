@@ -8,11 +8,11 @@ const order = (over: Partial<Order>): Order => ({
 });
 
 describe("Driver stats", () => {
-  it("sums only this driver's paid deliveries at 80% of the stored fee", () => {
+  it("sums only this driver's saved paid earnings", () => {
     const stats = driverStats([
-      order({ fee: 1000, kind: "repas", goods: 4000 }),
-      order({ id: "CMD-2", fee: 2000, kind: "colis", goods: 0 }),
-      order({ id: "CMD-3", fee: 5000, kind: "repas", driverCode: "VV-L2" }),
+      order({ fee: 1000, kind: "repas", goods: 4000, driverEarning: 800 }),
+      order({ id: "CMD-2", fee: 2000, kind: "colis", goods: 0, driverEarning: 1600 }),
+      order({ id: "CMD-3", fee: 5000, kind: "repas", driverCode: "VV-L2", driverEarning: 4000 }),
     ], 0.7, "VV-L1");
     expect(stats.paid).toBe(2);
     expect(stats.earnings).toBe(2400);
@@ -22,20 +22,20 @@ describe("Driver stats", () => {
 
   it("keeps purchase-order gains on the bon split and tracks accepted deliveries separately", () => {
     const stats = driverStats([
-      order({ fee: 1000, kind: "bon" }),
+      order({ fee: 1000, kind: "bon", driverEarning: 630 }),
       order({ id: "CMD-2", fee: 1000, kind: "repas", status: "en_livraison" }),
     ], 0.7, "VV-L1");
     expect(stats.earnings).toBe(630);
-    expect(stats.pending).toBe(800);
+    expect(stats.pending).toBe(700);
     expect(stats.ongoing).toBe(1);
     expect(stats.paid).toBe(1);
   });
 
   it("groups paid gains by type and by day", () => {
     const stats = driverStats([
-      order({ fee: 1000, kind: "repas" }),
-      order({ id: "CMD-2", fee: 1000, kind: "repas" }),
-      order({ id: "CMD-3", fee: 2000, kind: "colis" }),
+      order({ fee: 1000, kind: "repas", driverEarning: 800 }),
+      order({ id: "CMD-2", fee: 1000, kind: "repas", driverEarning: 800 }),
+      order({ id: "CMD-3", fee: 2000, kind: "colis", driverEarning: 1600 }),
     ], 0.7, "VV-L1", new Date("2026-11-10T10:00:00"));
     expect(stats.byKind).toEqual([
       { kind: "repas", label: "Repas", count: 2, earnings: 1600 },

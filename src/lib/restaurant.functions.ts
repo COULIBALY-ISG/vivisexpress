@@ -1,6 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { Json } from "@/integrations/supabase/types";
+import { createRegisteredAccessCode } from "@/lib/access-code-generator";
+import { businessCodeInitials } from "@/lib/access-code-format";
 
 const codeSchema = z.string().trim().min(1).max(64);
 
@@ -42,11 +44,16 @@ export const listRestaurants = createServerFn({ method: "POST" })
   .inputValidator((value) => z.object({ code: codeSchema.optional() }).parse(value))
   .handler(async ({ data }) => {
     const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-    const { data: rows, error } = await db
+    const me = data.code ? await identify(data.code) : null;
+    let restaurantsQuery = db
       .from("restaurants")
-      .select("id,nom,quartier,adresse,repere,latitude,longitude,horaires,statut,ouvert")
-      .in("statut", ["actif", "ferme"])
-      .order("nom");
+      .select("id,nom,description,logo_url,quartier,adresse,repere,latitude,longitude,horaires,statut,ouvert")
+      .in("statut", ["actif", "ferme"]);
+    if (me && ["restaurateur", "restaurateur_equipe"].includes(me.role)) {
+      if (!me.restaurantId) return [];
+      restaurantsQuery = restaurantsQuery.eq("id", me.restaurantId);
+    }
+    const { data: rows, error } = await restaurantsQuery.order("nom");
     if (error) throw new Error("Impossible de charger les restaurants");
     return rows ?? [];
   });
@@ -96,6 +103,7 @@ export const createRestaurant = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     if (me.role !== "admin") throw new Error("Accès administrateur requis");
+    const initials = businessCodeInitials(data.name);
     const { data: restaurant, error } = await me.db
       .from("restaurants")
       .insert({
@@ -117,26 +125,29 @@ export const createRestaurant = createServerFn({ method: "POST" })
     if (error || !restaurant)
       throw new Error(error?.message ?? "Impossible de créer le restaurant");
 
-    const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const bytes = crypto.getRandomValues(new Uint8Array(8));
-      const accessCode =
-        "VV-" + Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("");
-      const { error: codeError } = await me.db.from("access_codes").insert({
-        code: accessCode,
+    try {
+      const code = await createRegisteredAccessCode(me.db, {
         role: "restaurateur",
         name: data.name,
-        restaurant_id: restaurant.id,
+        initials,
+        restaurantId: restaurant.id,
       });
-      if (!codeError) return { id: restaurant.id, code: accessCode };
-      if (!codeError.message.toLowerCase().includes("duplicate")) {
-        await me.db.from("restaurants").delete().eq("id", restaurant.id);
-        throw new Error("Restaurant créé, mais le code d'accès n'a pas pu être créé");
+      return { id: restaurant.id, code };
+    } catch (error) {
+      const { error: rollbackError } = await me.db
+        .from("restaurants")
+        .delete()
+        .eq("id", restaurant.id);
+      if (rollbackError) {
+        console.error("Could not roll back restaurant after access-code creation failure", rollbackError);
+        throw new Error("Le restaurant a été créé, mais son code n’a pas pu être créé ni annulé.");
       }
+      throw new Error(
+        error instanceof Error
+          ? error.message
+          : "Impossible de générer le code du restaurateur.",
+      );
     }
-
-    await me.db.from("restaurants").delete().eq("id", restaurant.id);
-    throw new Error("Impossible de générer un code unique");
   });
 
 export const updateRestaurantAdmin = createServerFn({ method: "POST" })
@@ -178,6 +189,15 @@ export const getRestaurantMenu = createServerFn({ method: "POST" })
     z.object({ code: codeSchema.optional(), restaurantId: z.string().uuid() }).parse(value),
   )
   .handler(async ({ data }) => {
+    if (data.code) {
+      const me = await identify(data.code);
+      if (
+        ["restaurateur", "restaurateur_equipe"].includes(me.role) &&
+        me.restaurantId !== data.restaurantId
+      ) {
+        throw new Error("Vous pouvez uniquement consulter le menu de votre restaurant");
+      }
+    }
     const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
     const [categories, plats, options] = await Promise.all([
       db
@@ -188,7 +208,7 @@ export const getRestaurantMenu = createServerFn({ method: "POST" })
         .order("ordre"),
       db
         .from("plats")
-        .select("id,categorie_id,nom,description,ingredients,portion,prix,photo_url,disponible,temps_preparation,archived_at")
+        .select("id,categorie_id,nom,description,ingredients,portion,prix,prix_promo,promotion_debut,promotion_fin,mis_en_avant,photo_url,disponible,temps_preparation,archived_at")
         .eq("restaurant_id", data.restaurantId)
         .is("archived_at", null)
         .eq("disponible", true)
@@ -224,6 +244,7 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
         lng: z.number().min(-180).max(180).nullable().default(null),
         deliveryContact: z.string().trim().min(5).max(80),
         paiementMode: z.literal("livraison"),
+        deliveryFee: z.number().int().min(0).max(100_000).optional(),
         lines: z
           .array(
             z.object({
@@ -240,7 +261,22 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const me = await identify(data.code);
-    if (!["client", "restaurant"].includes(me.role)) throw new Error("Réservé aux clients");
+    if (!["client", "restaurant", "restaurateur", "restaurateur_equipe"].includes(me.role)) {
+      throw new Error("Réservé aux clients et restaurateurs");
+    }
+    const managesRestaurant = ["restaurateur", "restaurateur_equipe"].includes(me.role);
+    let deliveryFeeForOrder: number | null = null;
+    if (managesRestaurant) {
+      if (me.restaurantId !== data.restaurantId) {
+        throw new Error("Vous pouvez uniquement commander le menu de votre restaurant");
+      }
+      if (data.deliveryFee === undefined) {
+        throw new Error("Choisissez les frais de livraison");
+      }
+      deliveryFeeForOrder = data.deliveryFee;
+    } else if (data.deliveryFee !== undefined) {
+      throw new Error("Les frais de livraison sont calculés automatiquement");
+    }
     const { data: order, error } = await me.db.rpc("creer_commande_restaurant", {
       _code: me.code,
       _restaurant_id: data.restaurantId,
@@ -248,6 +284,8 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
       _coordinates: { lat: data.lat, lng: data.lng },
       _delivery_contact: data.deliveryContact,
       _payment_mode: data.paiementMode,
+      // The RPC computes customer fees from its server-side tiers; this value is used only for restaurateurs.
+      _delivery_fee: deliveryFeeForOrder ?? 0,
       _lines: data.lines.map((line) => ({
         plat_id: line.platId,
         quantity: line.quantity,
@@ -269,6 +307,14 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
       typeof fee !== "number"
     ) {
       throw new Error("Réponse invalide lors de la création de la commande");
+    }
+    if (managesRestaurant) {
+      try {
+        const { deliverDriverPush } = await import("@/lib/driver-push");
+        await deliverDriverPush(ref);
+      } catch (error) {
+        console.error("Restaurateur order notification pending retry", error);
+      }
     }
     return { id, ref, goods, fee };
   });
@@ -347,17 +393,133 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
           .select("id,ref,client_name,status,statut_preparation,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
+          .neq("client_code", me.code)
           .order("created_at", { ascending: false })
           .limit(200)
       : ordersQuery
           .select("id,ref,client_name,status,statut_preparation,goods,fee,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
+          .neq("client_code", me.code)
           .order("created_at", { ascending: false })
           .limit(200));
     const { data: rows, error } = result;
     if (error) throw new Error("Impossible de charger les commandes");
     return rows ?? [];
+  });
+
+export const getRestaurantSettlements = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    if (me.role !== "restaurateur") throw new Error("Accès au portefeuille restaurant refusé");
+
+    let due = 0;
+    let disputed = 0;
+    for (let offset = 0; ; offset += 500) {
+      const { data: rows, error } = await me.db
+        .from("reversements_restaurants")
+        .select("net_a_verser,statut")
+        .eq("restaurant_id", me.restaurantId)
+        .order("periode_debut", { ascending: false })
+        .order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger le portefeuille restaurant");
+      for (const row of rows ?? []) {
+        if (row.statut === "a_payer" || row.statut === "programme") due += row.net_a_verser;
+        if (row.statut === "litige") disputed += row.net_a_verser;
+      }
+      if (!rows || rows.length < 500) break;
+    }
+    return { due, disputed };
+  });
+
+export const getRestaurantSales = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    if (me.role !== "restaurateur") throw new Error("Accès aux ventes restaurant refusé");
+
+    const now = Date.now();
+    const todayStart = new Date();
+    todayStart.setUTCHours(0, 0, 0, 0);
+    const weekStart = now - 7 * 86400000;
+    const monthStart = now - 30 * 86400000;
+    let today = 0;
+    let last7Days = 0;
+    let last30Days = 0;
+    for (let offset = 0; ; offset += 500) {
+      const { data: rows, error } = await me.db
+        .from("orders")
+        .select("id,goods,paid_at")
+        .eq("restaurant_id", me.restaurantId)
+        .eq("type_commande", "restaurant")
+        .eq("status", "payee")
+        .gte("paid_at", new Date(monthStart).toISOString())
+        .order("paid_at", { ascending: false })
+        .order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger les ventes restaurant");
+      for (const order of rows ?? []) {
+        if (!order.paid_at) continue;
+        const paidAt = new Date(order.paid_at).getTime();
+        if (paidAt >= todayStart.getTime()) today += order.goods;
+        if (paidAt >= weekStart) last7Days += order.goods;
+        if (paidAt >= monthStart) last30Days += order.goods;
+      }
+      if (!rows || rows.length < 500) break;
+    }
+    return { today, last7Days, last30Days };
+  });
+
+export const listRestaurantPlacedOrders = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    const rows: {
+      id: string;
+      ref: string;
+      status: string;
+      statut_preparation: string | null;
+      created_at: string;
+      goods: number;
+      fee: number;
+      address: string | null;
+      restaurant_id: string | null;
+    }[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: page, error } = await me.db
+        .from("orders")
+        .select("id,ref,status,statut_preparation,created_at,goods,fee,address,restaurant_id")
+        .eq("client_code", me.code)
+        .eq("type_commande", "restaurant")
+        .order("created_at", { ascending: false })
+        .order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger vos commandes restaurant");
+      rows.push(...(page ?? []));
+      if (!page || page.length < 500) break;
+    }
+
+    const restaurantIds = [
+      ...new Set(rows.flatMap((order) => (order.restaurant_id ? [order.restaurant_id] : []))),
+    ];
+    const restaurantNames = new Map<string, string>();
+    if (restaurantIds.length) {
+      const { data: restaurants, error } = await me.db
+        .from("restaurants")
+        .select("id,nom")
+        .in("id", restaurantIds);
+      if (error) throw new Error("Impossible de charger les restaurants commandés");
+      for (const restaurant of restaurants ?? []) restaurantNames.set(restaurant.id, restaurant.nom);
+    }
+
+    return rows.map((order) => ({
+      ...order,
+      restaurant_name: order.restaurant_id
+        ? restaurantNames.get(order.restaurant_id) ?? "Restaurant"
+        : "Restaurant",
+    }));
   });
 
 export const getRestaurantProfile = createServerFn({ method: "POST" })
@@ -366,10 +528,84 @@ export const getRestaurantProfile = createServerFn({ method: "POST" })
     const me = await restaurantFor(data.code);
     const { data: restaurant, error } = await me.db
       .from("restaurants")
-      .select("id,nom,quartier,adresse,repere,telephone,horaires,statut,ouvert")
+      .select("id,nom,description,logo_url,quartier,adresse,repere,telephone,horaires,statut,ouvert")
       .eq("id", me.restaurantId)
       .single();
     if (error) throw new Error("Impossible de charger le restaurant");
+    return restaurant;
+  });
+
+export const saveRestaurantProfile = createServerFn({ method: "POST" })
+  .inputValidator((value) =>
+    z
+      .object({
+        code: codeSchema,
+        name: z.string().trim().min(2).max(100),
+        description: z.string().trim().max(500).default(""),
+        quartier: z.string().trim().max(100).default(""),
+        address: z.string().trim().max(200).default(""),
+        landmark: z.string().trim().max(200).default(""),
+        phone: z.string().trim().max(30).default(""),
+        logoBase64: z.string().max(1_000_000).optional(),
+        logoMimeType: z.enum(["image/webp", "image/jpeg"]).default("image/webp"),
+      })
+      .parse(value),
+  )
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    if (me.role === "restaurateur_equipe") throw new Error("Modification réservée au restaurateur");
+
+    let logoPath: string | null = null;
+    let logoUrl: string | null = null;
+    if (data.logoBase64) {
+      const { Buffer } = await import("node:buffer");
+      const extension = data.logoMimeType === "image/webp" ? "webp" : "jpg";
+      logoPath = `${me.restaurantId}/logo-${crypto.randomUUID()}.${extension}`;
+      const { error: uploadError } = await me.db.storage
+        .from("restaurant_photos")
+        .upload(logoPath, Buffer.from(data.logoBase64, "base64"), {
+          contentType: data.logoMimeType,
+          upsert: false,
+        });
+      if (uploadError) throw new Error(`Impossible d'envoyer le logo : ${uploadError.message}`);
+      logoUrl = me.db.storage.from("restaurant_photos").getPublicUrl(logoPath).data.publicUrl;
+    }
+
+    const { data: restaurant, error } = await me.db
+      .from("restaurants")
+      .update({
+        nom: data.name,
+        description: data.description || null,
+        quartier: data.quartier || null,
+        adresse: data.address || null,
+        repere: data.landmark || null,
+        telephone: data.phone || null,
+        ...(logoUrl ? { logo_url: logoUrl } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", me.restaurantId)
+      .select("id,nom,description,logo_url,quartier,adresse,repere,telephone,horaires,statut,ouvert")
+      .single();
+    if (error || !restaurant) {
+      if (logoPath) await me.db.storage.from("restaurant_photos").remove([logoPath]);
+      if (error && ["42703", "PGRST204"].includes(error.code)) {
+        console.error("Restaurant profile schema is missing required columns", {
+          code: error.code,
+          message: error.message,
+        });
+        throw new Error(
+          "La base de données n'est pas à jour. Appliquez la migration 20261129120000_restaurant_profile_promotions.sql puis réessayez.",
+        );
+      }
+      if (error) {
+        console.error("Could not save restaurant profile", {
+          code: error.code,
+          message: error.message,
+        });
+      }
+      if (!restaurant) throw new Error("Aucun profil de restaurant correspondant à ce code.");
+      throw new Error("Impossible d'enregistrer le profil du restaurant");
+    }
     return restaurant;
   });
 
@@ -385,9 +621,40 @@ export const saveRestaurantDish = createServerFn({ method: "POST" })
         ingredients: z.string().trim().max(500).default(""),
         portion: z.string().trim().max(80).default(""),
         price: z.number().int().min(0).max(10_000_000),
+        promotionPrice: z.number().int().min(0).max(10_000_000).nullable().default(null),
+        promotionStartsAt: z.string().datetime().nullable().default(null),
+        promotionEndsAt: z.string().datetime().nullable().default(null),
+        featured: z.boolean().default(false),
         preparation: z.number().int().min(1).max(240).default(20),
         photoBase64: z.string().max(1_000_000).optional(),
         photoMimeType: z.enum(["image/webp", "image/jpeg"]).default("image/webp"),
+      })
+      .superRefine((dish, context) => {
+        if (dish.promotionPrice !== null && dish.promotionPrice >= dish.price) {
+          context.addIssue({
+            code: "custom",
+            path: ["promotionPrice"],
+            message: "Le prix promotionnel doit être inférieur au prix normal",
+          });
+        }
+        if (
+          dish.promotionStartsAt &&
+          dish.promotionEndsAt &&
+          new Date(dish.promotionStartsAt) >= new Date(dish.promotionEndsAt)
+        ) {
+          context.addIssue({
+            code: "custom",
+            path: ["promotionEndsAt"],
+            message: "La fin de promotion doit être après son début",
+          });
+        }
+        if (dish.promotionPrice === null && (dish.promotionStartsAt || dish.promotionEndsAt)) {
+          context.addIssue({
+            code: "custom",
+            path: ["promotionPrice"],
+            message: "Un prix promotionnel est requis pour définir une période",
+          });
+        }
       })
       .parse(value),
   )
@@ -430,6 +697,10 @@ export const saveRestaurantDish = createServerFn({ method: "POST" })
       ingredients: data.ingredients || null,
       portion: data.portion || null,
       prix: data.price,
+      prix_promo: data.promotionPrice,
+      promotion_debut: data.promotionStartsAt,
+      promotion_fin: data.promotionEndsAt,
+      mis_en_avant: data.featured,
       temps_preparation: data.preparation,
       updated_at: new Date().toISOString(),
       ...(data.category !== undefined ? { categorie_id: categoryId } : {}),
@@ -512,7 +783,7 @@ export const listRestaurantMenu = createServerFn({ method: "POST" })
         .order("ordre"),
       me.db
         .from("plats")
-        .select("id,categorie_id,nom,description,ingredients,portion,prix,photo_url,disponible,temps_preparation,archived_at")
+        .select("id,categorie_id,nom,description,ingredients,portion,prix,prix_promo,promotion_debut,promotion_fin,mis_en_avant,photo_url,disponible,temps_preparation,archived_at")
         .eq("restaurant_id", me.restaurantId)
         .order("nom"),
     ]);
@@ -605,10 +876,6 @@ export const confirmRestaurantDeliveryStep = createServerFn({ method: "POST" })
         code: codeSchema,
         orderId: z.string().uuid(),
         action: z.enum(["retiree", "livree"]),
-        confirmationCode: z
-          .string()
-          .regex(/^\d{4}$/)
-          .optional(),
       })
       .parse(value),
   )
@@ -619,7 +886,6 @@ export const confirmRestaurantDeliveryStep = createServerFn({ method: "POST" })
       _code: data.code,
       _order_id: data.orderId,
       _action: data.action,
-      ...(data.confirmationCode ? { _code_confirmation: data.confirmationCode } : {}),
     });
     if (error) throw new Error(error.message);
     return { ok: true };

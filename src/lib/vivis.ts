@@ -27,7 +27,7 @@ export const DEFAULT_TIERS: Tier[] = [
 export const deliveryFee = (amount: number, tiers: Tier[]) =>
   (tiers.find((t) => amount <= t.max) ?? tiers[tiers.length - 1]!).fee;
 
-/** Bons de commande : 10% distributeur, puis 90% répartis VIVIS / livreur. */
+/** Bons de commande : 10% distributeur, puis le reste suit le partage configuré. */
 export const splitFee = (fee: number, driverShare: number) => {
   const distributor = Math.round(fee * 0.1);
   const rest = fee - distributor;
@@ -35,10 +35,10 @@ export const splitFee = (fee: number, driverShare: number) => {
   return { distributor, vivis: rest - driver, driver };
 };
 
-/** Hors bon : 20% VIVIS et 80% livreur, sans part pour le distributeur. */
+/** Hors bon : les frais suivent le partage configuré entre VIVIS et le livreur. */
 export const splitOrderFee = (fee: number, driverShare: number, kind?: OrderKind) => {
   if (kind === "bon") return splitFee(fee, driverShare);
-  const driver = Math.round(fee * 0.8);
+  const driver = Math.round(fee * driverShare);
   return { distributor: 0, vivis: fee - driver, driver };
 };
 
@@ -55,6 +55,7 @@ export type Order = {
   paidAt?: string;
   createdAt?: string;
   acceptedAt?: string | null;
+  adminAssignedAt?: string | null;
   rating?: number | null;
   review?: string | null;
   refusals?: { driver: string; reason: string; at: string }[];
@@ -69,6 +70,12 @@ export type Order = {
   kind?: OrderKind;
   restaurantStatus?: string | null;
   deliveryConfirmationCode?: string | null;
+  restaurantCommission?: number;
+  restaurantNet?: number;
+  driverEarning?: number | null;
+  vivisDeliveryEarning?: number | null;
+  distributorEarning?: number | null;
+  driverSharePercent?: number | null;
   pickupAddress?: string | null;
   pickupContact?: string | null;
   deliveryContact?: string | null;
@@ -98,7 +105,9 @@ export const driverStats = (orders: Order[], driverShare: number, code: string, 
   const mine = orders.filter((o) => o.driverCode === code);
   const paid = mine.filter((o) => o.status === "payee");
   const ongoing = mine.filter((o) => o.status === "en_livraison");
-  const gain = (o: Order) => splitOrderFee(o.fee ?? 0, driverShare, o.kind).driver;
+  const gain = (o: Order) => o.status === "payee" && o.driverEarning != null
+    ? o.driverEarning
+    : splitOrderFee(o.fee ?? 0, driverShare, o.kind).driver;
   const earnings = paid.reduce((s, o) => s + gain(o), 0);
   const kinds = [...new Set(paid.map((o) => o.kind ?? "course"))];
   return {

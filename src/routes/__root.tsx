@@ -1,4 +1,5 @@
 import { Toaster } from "@/components/ui/sonner";
+import { AppThemeProvider, useAppTheme } from "@/components/app-theme";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   Outlet,
@@ -120,10 +121,17 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
   return (
-    <QueryClientProvider client={queryClient}>
-      {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-      <Outlet />
-      <Toaster />
-    </QueryClientProvider>
+    <AppThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+        <Outlet />
+        <ThemeAwareToaster />
+      </QueryClientProvider>
+    </AppThemeProvider>
   );
+}
+
+function ThemeAwareToaster() {
+  const { theme } = useAppTheme();
+  return <Toaster theme={theme === "night-delivery" ? "dark" : "light"} />;
 }

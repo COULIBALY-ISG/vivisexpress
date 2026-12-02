@@ -1,5 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { businessCodeInitials, personCodeInitials } from "@/lib/access-code-format";
+import { createRegisteredAccessCode } from "@/lib/access-code-generator";
 
 const ROLES = ["distributeur", "fournisseur", "livreur", "client", "restaurant", "restaurateur", "restaurateur_equipe", "particulier"] as const;
 
@@ -39,14 +41,46 @@ export const listCodes = createServerFn({ method: "POST" })
   });
 
 export const createCode = createServerFn({ method: "POST" })
-  .inputValidator((d) => z.object({ admin: z.string(), role: z.enum(ROLES).refine((role) => !["restaurateur", "restaurateur_equipe"].includes(role)), name: z.string().trim().min(1).max(80) }).parse(d))
+  .inputValidator((d) =>
+    z
+      .object({
+        admin: z.string(),
+        role: z
+          .enum(ROLES)
+          .refine((role) => !["restaurateur", "restaurateur_equipe"].includes(role)),
+        businessName: z.string().trim().max(80).optional(),
+        familyName: z.string().trim().max(40).optional(),
+        givenName: z.string().trim().max(40).optional(),
+      })
+      .parse(d),
+  )
   .handler(async ({ data }) => {
+    if (data.role === "restaurateur" || data.role === "restaurateur_equipe") {
+      throw new Error("Ce type de compte ne peut pas être créé depuis cet écran.");
+    }
     const db = await requireAdmin(data.admin);
-    const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    const bytes = crypto.getRandomValues(new Uint8Array(8));
-    const code = "VV-" + Array.from(bytes, (b) => alphabet[b % alphabet.length]).join("");
-    const { error } = await db.from("access_codes").insert({ code, role: data.role, name: data.name });
-    if (error) throw new Error(error.message);
+    const isBusiness = data.role === "restaurant";
+    if (!isBusiness && (!data.familyName?.trim() || !data.givenName?.trim())) {
+      throw new Error("Saisissez le nom et le prénom du bénéficiaire.");
+    }
+    const name = isBusiness
+      ? data.businessName?.trim()
+      : [data.familyName?.trim(), data.givenName?.trim()].filter(Boolean).join(" ");
+    if (!name) {
+      throw new Error(
+        isBusiness
+          ? "Saisissez le nom commercial."
+          : "Saisissez le nom et le prénom du bénéficiaire.",
+      );
+    }
+    const initials = isBusiness
+      ? businessCodeInitials(name)
+      : personCodeInitials(data.familyName ?? "", data.givenName ?? "");
+    const code = await createRegisteredAccessCode(db, {
+      role: data.role,
+      name,
+      initials,
+    });
     return { code };
   });
 

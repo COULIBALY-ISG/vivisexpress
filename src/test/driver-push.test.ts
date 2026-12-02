@@ -5,7 +5,16 @@ vi.mock("@tanstack/react-start", () => ({ createServerOnlyFn: (fn: unknown) => f
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
 import { deliverDriverPush } from "@/lib/driver-push";
 
-const job = { id: "job1", order_id: "order1", token: "test-device", ref: "CMD-TEST", client_name: "Restaurant", fee: 1000, attempts: 1 };
+const job = {
+  id: "job1",
+  order_id: "order1",
+  token: "test-device",
+  ref: "CMD-TEST",
+  client_name: "Restaurant",
+  fee: 1000,
+  attempts: 1,
+  target_driver_code: null,
+};
 const update = vi.fn();
 const remove = vi.fn();
 const transport = vi.fn();
@@ -18,11 +27,26 @@ beforeEach(() => {
   update.mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: null }) });
   remove.mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: null }) });
   db.from.mockImplementation((table: string) => ({
-    select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: table === "push_tokens" ? { owner: "DRIVER" } : table === "access_codes" ? { role: "livreur", active: true } : { status: "nouvelle" } }) }) }),
-    update, delete: remove,
+    select: () => ({
+      eq: () => ({
+        maybeSingle: async () => ({
+          data:
+            table === "push_tokens"
+              ? { owner: "DRIVER" }
+              : table === "access_codes"
+                ? { role: "livreur", active: true, available: true }
+                : { status: "nouvelle", driver_code: null },
+        }),
+      }),
+    }),
+    update,
+    delete: remove,
   }));
 });
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
 
 it("sends a high-priority notification without relying on an open browser", async () => {
   transport.mockResolvedValue({ ok: true });
@@ -50,7 +74,32 @@ it("removes unregistered devices rather than repeatedly retrying", async () => {
 });
 
 it("does not notify disabled drivers", async () => {
-  db.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { owner: "DRIVER", role: "livreur", active: false, status: "nouvelle" } }) }) }), delete: remove });
+  db.from.mockReturnValue({
+    select: () => ({
+      eq: () => ({
+        maybeSingle: async () => ({
+          data: { owner: "DRIVER", role: "livreur", active: false, status: "nouvelle" },
+        }),
+      }),
+    }),
+    delete: remove,
+  });
   await deliverDriverPush();
   expect(transport).not.toHaveBeenCalled();
+});
+
+it("does not notify drivers who have gone offline", async () => {
+  db.from.mockReturnValue({
+    select: () => ({
+      eq: () => ({
+        maybeSingle: async () => ({
+          data: { owner: "DRIVER", role: "livreur", active: true, available: false, status: "nouvelle" },
+        }),
+      }),
+    }),
+    delete: remove,
+  });
+  await deliverDriverPush();
+  expect(transport).not.toHaveBeenCalled();
+  expect(remove).toHaveBeenCalledOnce();
 });

@@ -6,8 +6,26 @@ export type Database = {
       access_codes: {
         Row: {
           active: boolean;
+          available: boolean;
           code: string;
           created_at: string;
+          driver_birth_date: string | null;
+          driver_emergency_name: string | null;
+          driver_emergency_phone: string | null;
+          driver_identity_document_path: string | null;
+          driver_identity_expires_at: string | null;
+          driver_identity_number: string | null;
+          driver_identity_type: string | null;
+          driver_legal_name: string | null;
+          driver_license_category: string | null;
+          driver_license_document_path: string | null;
+          driver_license_expires_at: string | null;
+          driver_license_number: string | null;
+          driver_nationality: string | null;
+          driver_phone: string | null;
+          driver_profile_photo_path: string | null;
+          driver_vehicle_registration: string | null;
+          driver_vehicle_type: string | null;
           name: string;
           restaurant_id: string | null;
           role: string;
@@ -15,16 +33,52 @@ export type Database = {
         ComputedFields: never;
         Insert: {
           active?: boolean;
+          available?: boolean;
           code: string;
           created_at?: string;
+          driver_birth_date?: string | null;
+          driver_emergency_name?: string | null;
+          driver_emergency_phone?: string | null;
+          driver_identity_document_path?: string | null;
+          driver_identity_expires_at?: string | null;
+          driver_identity_number?: string | null;
+          driver_identity_type?: string | null;
+          driver_legal_name?: string | null;
+          driver_license_category?: string | null;
+          driver_license_document_path?: string | null;
+          driver_license_expires_at?: string | null;
+          driver_license_number?: string | null;
+          driver_nationality?: string | null;
+          driver_phone?: string | null;
+          driver_profile_photo_path?: string | null;
+          driver_vehicle_registration?: string | null;
+          driver_vehicle_type?: string | null;
           name: string;
           restaurant_id?: string | null;
           role: string;
         };
         Update: {
           active?: boolean;
+          available?: boolean;
           code?: string;
           created_at?: string;
+          driver_birth_date?: string | null;
+          driver_emergency_name?: string | null;
+          driver_emergency_phone?: string | null;
+          driver_identity_document_path?: string | null;
+          driver_identity_expires_at?: string | null;
+          driver_identity_number?: string | null;
+          driver_identity_type?: string | null;
+          driver_legal_name?: string | null;
+          driver_license_category?: string | null;
+          driver_license_document_path?: string | null;
+          driver_license_expires_at?: string | null;
+          driver_license_number?: string | null;
+          driver_nationality?: string | null;
+          driver_phone?: string | null;
+          driver_profile_photo_path?: string | null;
+          driver_vehicle_registration?: string | null;
+          driver_vehicle_type?: string | null;
           name?: string;
           restaurant_id?: string | null;
           role?: string;
@@ -38,6 +92,21 @@ export type Database = {
             referencedColumns: ["id"];
           },
         ];
+      };
+      access_code_counters: {
+        Row: {
+          code_year: number;
+          last_number: number;
+        };
+        Insert: {
+          code_year: number;
+          last_number: number;
+        };
+        Update: {
+          code_year?: number;
+          last_number?: number;
+        };
+        Relationships: [];
       };
       catalog_products: {
         Row: {
@@ -141,6 +210,24 @@ export type Database = {
         };
         Relationships: [];
       };
+      delivery_settings: {
+        Row: {
+          driver_share_percent: number;
+          id: string;
+          updated_at: string;
+        };
+        Insert: {
+          driver_share_percent?: number;
+          id: string;
+          updated_at?: string;
+        };
+        Update: {
+          driver_share_percent?: number;
+          id?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
       driver_push_queue: {
         Row: {
           attempts: number;
@@ -151,6 +238,7 @@ export type Database = {
           next_attempt_at: string;
           order_id: string;
           ref: string;
+          target_driver_code: string | null;
           token: string;
         };
         ComputedFields: never;
@@ -163,6 +251,7 @@ export type Database = {
           next_attempt_at?: string;
           order_id: string;
           ref: string;
+          target_driver_code?: string | null;
           token: string;
         };
         Update: {
@@ -174,6 +263,7 @@ export type Database = {
           next_attempt_at?: string;
           order_id?: string;
           ref?: string;
+          target_driver_code?: string | null;
           token?: string;
         };
         Relationships: [
@@ -250,9 +340,75 @@ export type Database = {
         };
         Relationships: [];
       };
+      order_history_actions: {
+        Row: {
+          access_code: string;
+          action: string;
+          order_id: string;
+          updated_at: string;
+        };
+        Insert: {
+          access_code: string;
+          action: string;
+          order_id: string;
+          updated_at?: string;
+        };
+        Update: {
+          access_code?: string;
+          action?: string;
+          order_id?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "order_history_actions_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      order_history_action_events: {
+        Row: {
+          action: string;
+          actor_code: string;
+          created_at: string;
+          id: string;
+          order_id: string;
+          target_code: string;
+        };
+        Insert: {
+          action: string;
+          actor_code: string;
+          created_at?: string;
+          id?: string;
+          order_id: string;
+          target_code: string;
+        };
+        Update: {
+          action?: string;
+          actor_code?: string;
+          created_at?: string;
+          id?: string;
+          order_id?: string;
+          target_code?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "order_history_action_events_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       orders: {
         Row: {
           accepted_at: string | null;
+          admin_assigned_at: string | null;
+          admin_assigned_by: string | null;
           address: string | null;
           alerted_at: string | null;
           client_code: string;
@@ -262,6 +418,10 @@ export type Database = {
           created_at: string;
           delai_preparation_minutes: number | null;
           delivery_contact: string | null;
+          delivery_distributor_amount: number | null;
+          delivery_driver_amount: number | null;
+          delivery_driver_share_percent: number | null;
+          delivery_vivis_amount: number | null;
           description: string | null;
           driver_code: string | null;
           driver_name: string | null;
@@ -299,6 +459,8 @@ export type Database = {
         ComputedFields: never;
         Insert: {
           accepted_at?: string | null;
+          admin_assigned_at?: string | null;
+          admin_assigned_by?: string | null;
           address?: string | null;
           alerted_at?: string | null;
           client_code: string;
@@ -308,6 +470,10 @@ export type Database = {
           created_at?: string;
           delai_preparation_minutes?: number | null;
           delivery_contact?: string | null;
+          delivery_distributor_amount?: number | null;
+          delivery_driver_amount?: number | null;
+          delivery_driver_share_percent?: number | null;
+          delivery_vivis_amount?: number | null;
           description?: string | null;
           driver_code?: string | null;
           driver_name?: string | null;
@@ -344,6 +510,8 @@ export type Database = {
         };
         Update: {
           accepted_at?: string | null;
+          admin_assigned_at?: string | null;
+          admin_assigned_by?: string | null;
           address?: string | null;
           alerted_at?: string | null;
           client_code?: string;
@@ -353,6 +521,10 @@ export type Database = {
           created_at?: string;
           delai_preparation_minutes?: number | null;
           delivery_contact?: string | null;
+          delivery_distributor_amount?: number | null;
+          delivery_driver_amount?: number | null;
+          delivery_driver_share_percent?: number | null;
+          delivery_vivis_amount?: number | null;
           description?: string | null;
           driver_code?: string | null;
           driver_name?: string | null;
@@ -449,6 +621,10 @@ export type Database = {
           photo_url: string | null;
           portion: string | null;
           prix: number;
+          prix_promo: number | null;
+          promotion_debut: string | null;
+          promotion_fin: string | null;
+          mis_en_avant: boolean;
           restaurant_id: string;
           temps_preparation: number;
           updated_at: string;
@@ -466,6 +642,10 @@ export type Database = {
           photo_url?: string | null;
           portion?: string | null;
           prix: number;
+          prix_promo?: number | null;
+          promotion_debut?: string | null;
+          promotion_fin?: string | null;
+          mis_en_avant?: boolean;
           restaurant_id: string;
           temps_preparation?: number;
           updated_at?: string;
@@ -482,6 +662,10 @@ export type Database = {
           photo_url?: string | null;
           portion?: string | null;
           prix?: number;
+          prix_promo?: number | null;
+          promotion_debut?: string | null;
+          promotion_fin?: string | null;
+          mis_en_avant?: boolean;
           restaurant_id?: string;
           temps_preparation?: number;
           updated_at?: string;
@@ -522,13 +706,87 @@ export type Database = {
         };
         Relationships: [];
       };
+      wallet_accounts: {
+        Row: {
+          created_at: string;
+          owner_code: string;
+          owner_name: string;
+          owner_role: string;
+        };
+        Insert: {
+          created_at?: string;
+          owner_code: string;
+          owner_name: string;
+          owner_role: string;
+        };
+        Update: {
+          created_at?: string;
+          owner_code?: string;
+          owner_name?: string;
+          owner_role?: string;
+        };
+        Relationships: [];
+      };
+      wallet_adjustments: {
+        Row: {
+          action: string;
+          actor_code: string;
+          amount: number;
+          created_at: string;
+          id: string;
+          owner_code: string;
+          reason: string;
+          source_adjustment_id: string | null;
+          source_order_id: string | null;
+        };
+        Insert: {
+          action: string;
+          actor_code: string;
+          amount: number;
+          created_at?: string;
+          id?: string;
+          owner_code: string;
+          reason: string;
+          source_adjustment_id?: string | null;
+          source_order_id?: string | null;
+        };
+        Update: {
+          action?: string;
+          actor_code?: string;
+          amount?: number;
+          created_at?: string;
+          id?: string;
+          owner_code?: string;
+          reason?: string;
+          source_adjustment_id?: string | null;
+          source_order_id?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "wallet_adjustments_source_adjustment_id_fkey";
+            columns: ["source_adjustment_id"];
+            isOneToOne: false;
+            referencedRelation: "wallet_adjustments";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "wallet_adjustments_source_order_id_fkey";
+            columns: ["source_order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       restaurants: {
         Row: {
           adresse: string | null;
           created_at: string;
+          description: string | null;
           horaires: NonNullable<Json>;
           id: string;
           latitude: number | null;
+          logo_url: string | null;
           longitude: number | null;
           mobile_money_fournisseur: string | null;
           mobile_money_numero: string | null;
@@ -546,9 +804,11 @@ export type Database = {
         Insert: {
           adresse?: string | null;
           created_at?: string;
+          description?: string | null;
           horaires?: NonNullable<Json>;
           id?: string;
           latitude?: number | null;
+          logo_url?: string | null;
           longitude?: number | null;
           mobile_money_fournisseur?: string | null;
           mobile_money_numero?: string | null;
@@ -565,9 +825,11 @@ export type Database = {
         Update: {
           adresse?: string | null;
           created_at?: string;
+          description?: string | null;
           horaires?: NonNullable<Json>;
           id?: string;
           latitude?: number | null;
+          logo_url?: string | null;
           longitude?: number | null;
           mobile_money_fournisseur?: string | null;
           mobile_money_numero?: string | null;
@@ -639,6 +901,15 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      create_access_code: {
+        Args: {
+          _initials: string;
+          _name: string;
+          _restaurant_id: string | null;
+          _role: string;
+        };
+        Returns: string;
+      };
       claim_driver_push: {
         Args: { _ref?: string };
         Returns: {
@@ -650,6 +921,7 @@ export type Database = {
           next_attempt_at: string;
           order_id: string;
           ref: string;
+          target_driver_code: string | null;
           token: string;
         }[];
         SetofOptions: {
@@ -665,11 +937,39 @@ export type Database = {
           _code: string;
           _coordinates: Json;
           _delivery_contact: string;
+          _delivery_fee: number;
           _lines: Json;
           _payment_mode: string;
           _restaurant_id: string;
         };
         Returns: Json;
+      };
+      assign_order_to_driver: {
+        Args: { _driver_code: string; _order_id: string };
+        Returns: { driver_name: string; ref: string }[];
+      };
+      accept_order_as_driver: {
+        Args: { _driver_code: string; _order_id: string };
+        Returns: boolean;
+      };
+      set_driver_availability: {
+        Args: { _available: boolean; _driver_code: string };
+        Returns: boolean;
+      };
+      save_order_history_action: {
+        Args: { _action: string; _actor_code: string; _order_id: string; _target_code: string };
+        Returns: boolean;
+      };
+      admin_wallet_adjustment: {
+        Args: {
+          _action: string;
+          _amount?: number | null;
+          _owner_code: string;
+          _reason?: string | null;
+          _source_adjustment_id?: string | null;
+          _source_order_id?: string | null;
+        };
+        Returns: number;
       };
       expirer_commandes_restaurant: { Args: Record<PropertyKey, never>; Returns: number };
       restaurant_action: {

@@ -1,10 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import { summarizeWallets, type WalletOrder, type WalletDriver } from "@/lib/wallets";
+import { summarizeWallets, type WalletAdjustment, type WalletOrder, type WalletDriver } from "@/lib/wallets";
 import { DEFAULT_TIERS, PRODUCTS, deliveryFee } from "@/lib/vivis";
+import type { Database } from "@/integrations/supabase/types";
 
 const lineSchema = z.object({ productId: z.string().max(64), qty: z.number().int().min(0).max(10000) });
 const codeSchema = z.string().min(1).max(64);
+const ADMIN_HISTORY_OWNER = "__ADMIN__";
 const positionSchema = {
   address: z.string().trim().max(200).default(""),
   lat: z.number().min(-90).max(90).nullable().default(null),
@@ -16,11 +19,29 @@ async function identify(code: string) {
   const { createHash, timingSafeEqual } = await import("node:crypto");
   const expected = process.env["ADMIN_CODE"] ?? "";
   const h = (s: string) => createHash("sha256").update(s).digest();
-  if (expected && timingSafeEqual(h(code), h(expected))) return { db: supabaseAdmin, role: "admin", name: "Administrateur", code };
+  if (expected && timingSafeEqual(h(code), h(expected))) return { db: supabaseAdmin, role: "admin", name: "Administrateur", code, restaurantId: null, available: true };
   const c = code.toUpperCase();
-  const { data } = await supabaseAdmin.from("access_codes").select("role,name,active").eq("code", c).maybeSingle();
+  const { data } = await supabaseAdmin.from("access_codes").select("role,name,active,restaurant_id,available").eq("code", c).maybeSingle();
   if (!data || !data.active) throw new Error("Code invalide");
-  return { db: supabaseAdmin, role: data.role, name: data.name, code: c };
+  return { db: supabaseAdmin, role: data.role, name: data.name, code: c, restaurantId: data.restaurant_id, available: data.available };
+}
+
+async function verifyHistoryDriver(db: SupabaseClient<Database>, driverCode: string) {
+  const { data: driver, error } = await db.from("access_codes")
+    .select("code,role").eq("code", driverCode).maybeSingle();
+  if (error) throw new Error("Impossible de vérifier le livreur");
+  if (driver?.role === "livreur") return;
+  const { data: historicalOrder, error: historyError } = await db.from("orders")
+    .select("id").eq("driver_code", driverCode).limit(1).maybeSingle();
+  if (historyError) throw new Error("Impossible de vérifier l'historique du livreur");
+  if (!historicalOrder) throw new Error("Livreur introuvable");
+}
+
+async function readDeliveryDriverShare(db: SupabaseClient<Database>) {
+  const { data, error } = await db.from("delivery_settings")
+    .select("driver_share_percent").eq("id", "global").single();
+  if (error || !data) throw new Error("Impossible de charger la répartition des frais de livraison");
+  return data.driver_share_percent;
 }
 
 const isCustomer = (role: string) => ["client", "restaurant", "particulier"].includes(role);
@@ -41,9 +62,10 @@ export const getWallets = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     if (me.role !== "admin" && me.role !== "livreur") throw new Error("Accès aux portefeuilles refusé");
+    const driverSharePercent = await readDeliveryDriverShare(me.db);
     const orders: WalletOrder[] = [];
     for (let offset = 0; ; offset += 500) {
-      let q = me.db.from("orders").select("id,ref,driver_code,driver_name,status,fee,kind,paid_at")
+      let q = me.db.from("orders").select("id,ref,driver_code,driver_name,status,fee,kind,commission_vivis,paid_at,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount")
         .in("status", ["payee", "acceptee"]).order("paid_at", { ascending: false, nullsFirst: false }).order("id").range(offset, offset + 499);
       if (me.role === "livreur") q = q.eq("driver_code", me.code);
       const { data: rows, error } = await q;
@@ -61,38 +83,150 @@ export const getWallets = createServerFn({ method: "POST" })
         if (!rows || rows.length < 500) break;
       }
     }
-    return summarizeWallets(orders, drivers);
+    const adjustments: WalletAdjustment[] = [];
+    for (let offset = 0; ; offset += 500) {
+      let q = me.db.from("wallet_adjustments").select("*")
+        .order("created_at", { ascending: false }).order("id").range(offset, offset + 499);
+      if (me.role === "livreur") q = q.eq("owner_code", me.code);
+      const { data: rows, error } = await q;
+      if (error) throw new Error("Impossible de charger les corrections de portefeuille");
+      adjustments.push(...(rows ?? []));
+      if (!rows || rows.length < 500) break;
+    }
+    return summarizeWallets(orders, drivers, driverSharePercent / 100, adjustments);
   });
 
-export const listOrders = createServerFn({ method: "POST" })
+const walletAdjustmentSchema = z.object({
+  code: codeSchema,
+  ownerCode: z.string().min(1).max(64),
+  action: z.enum(["credit", "debit", "reset", "reversal"]),
+  amount: z.number().int().positive().optional(),
+  reason: z.string().trim().min(1).max(200),
+  orderId: z.string().uuid().optional(),
+  adjustmentId: z.string().uuid().optional(),
+});
+
+export const adjustWallet = createServerFn({ method: "POST" })
+  .inputValidator((d) => walletAdjustmentSchema.parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+    const ownerCode = data.ownerCode.toUpperCase();
+    if (ownerCode !== ADMIN_HISTORY_OWNER) await verifyHistoryDriver(me.db, ownerCode);
+    if ((data.action === "credit" || data.action === "debit") && !data.amount) {
+      throw new Error("Indiquez un montant positif");
+    }
+    if (data.action === "reversal" && Boolean(data.orderId) === Boolean(data.adjustmentId)) {
+      throw new Error("Sélectionnez une seule écriture à corriger");
+    }
+    if (data.action !== "reversal" && (data.orderId || data.adjustmentId)) {
+      throw new Error("La correction demandée n'est pas valide");
+    }
+    const { data: amount, error } = await me.db.rpc("admin_wallet_adjustment", {
+      _owner_code: ownerCode,
+      _action: data.action,
+      _amount: data.amount ?? null,
+      _reason: data.reason,
+      _source_order_id: data.orderId ?? null,
+      _source_adjustment_id: data.adjustmentId ?? null,
+    });
+    if (error) throw new Error(error.message || "Impossible d'enregistrer l'ajustement du portefeuille");
+    if (typeof amount !== "number") throw new Error("Le serveur n'a pas confirmé l'ajustement du portefeuille");
+    return { amount };
+  });
+
+export const getDeliverySettings = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ code: codeSchema }).parse(d))
   .handler(async ({ data }) => {
     const me = await identify(data.code);
-    let q = me.db.from("orders").select("*").order("created_at", { ascending: false }).limit(200);
-    if (isCustomer(me.role)) q = q.eq("client_code", me.code);
-    else if (me.role === "livreur") q = q.or(`status.eq.nouvelle,driver_code.eq.${me.code}`);
+    const driverSharePercent = await readDeliveryDriverShare(me.db);
+    return { driverSharePercent, driverShare: driverSharePercent / 100 };
+  });
+
+export const saveDeliverySettings = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({
+    code: codeSchema,
+    driverSharePercent: z.number().int().min(0).max(100),
+  }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+    const { data: updated, error } = await me.db.from("delivery_settings")
+      .update({ driver_share_percent: data.driverSharePercent, updated_at: new Date().toISOString() })
+      .eq("id", "global").select("driver_share_percent").maybeSingle();
+    if (error || !updated) throw new Error("Impossible d'enregistrer la répartition des frais de livraison");
+    return { driverSharePercent: updated.driver_share_percent, driverShare: updated.driver_share_percent / 100 };
+  });
+
+export const listOrders = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema, driverCode: z.string().min(1).max(64).optional() }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (data.driverCode && me.role !== "admin") throw new Error("Réservé à l'administrateur");
+    let q = me.db.from("orders").select("*").order("created_at", { ascending: false }).order("id");
+    if (data.driverCode && data.driverCode !== "__ALL__") {
+      const driverCode = data.driverCode.toUpperCase();
+      await verifyHistoryDriver(me.db, driverCode);
+      q = q.eq("driver_code", driverCode);
+    }
+    else if (isCustomer(me.role)) q = q.eq("client_code", me.code);
+    else if (me.role === "livreur") {
+      q = me.available ? q.or(`status.eq.nouvelle,driver_code.eq.${me.code}`) : q.eq("driver_code", me.code);
+    }
     else if (me.role === "distributeur") q = q.eq("kind", "bon");
+    else if (me.role === "restaurateur" || me.role === "restaurateur_equipe") {
+      if (!me.restaurantId) throw new Error("Restaurant non associé à ce code");
+      q = q.eq("restaurant_id", me.restaurantId).eq("type_commande", "restaurant");
+    }
     else if (me.role !== "admin") return [];
-    const { data: rows, error } = await q;
-    if (error) throw new Error("Impossible de charger les commandes");
+    let rows: Awaited<ReturnType<typeof q.range>>["data"];
+    if (data.driverCode) {
+      rows = [];
+      for (let offset = 0; ; offset += 500) {
+        const { data: page, error } = await q.range(offset, offset + 499);
+        if (error) throw new Error("Impossible de charger les commandes");
+        rows.push(...(page ?? []));
+        if (!page || page.length < 500) break;
+      }
+    } else {
+      const { data: page, error } = await q.limit(200);
+      if (error) throw new Error("Impossible de charger les commandes");
+      rows = page;
+    }
+    if (!rows) rows = [];
+    if (rows.some((row) => row.status === "payee" && (
+      row.delivery_driver_amount == null
+      || row.delivery_vivis_amount == null
+      || row.delivery_distributor_amount == null
+      || row.delivery_driver_share_percent == null
+    ))) {
+      throw new Error("Répartition financière manquante sur une commande payée");
+    }
     let refusals: { order_id: string; driver_name: string; reason: string; created_at: string }[] = [];
-    if (me.role === "admin" && rows.length) {
-      const { data: rf } = await me.db.from("order_refusals").select("order_id,driver_name,reason,created_at").in("order_id", rows.map((r) => r.id)).order("created_at");
-      refusals = rf ?? [];
+    if (me.role === "admin") {
+      for (let offset = 0; offset < rows.length; offset += 500) {
+        const ids = rows.slice(offset, offset + 500).map((r) => r.id);
+        const { data: rf, error: refusalError } = await me.db.from("order_refusals")
+          .select("order_id,driver_name,reason,created_at").in("order_id", ids).order("created_at");
+        if (refusalError) throw new Error("Impossible de charger les refus de livraison");
+        refusals.push(...(rf ?? []));
+      }
     }
     const restaurantIds = rows.filter((row) => row.type_commande === "restaurant").map((row) => row.id);
     let restaurantLines: { order_id: string; nom_plat: string; quantite: number }[] = [];
-    if (restaurantIds.length) {
+    for (let offset = 0; offset < restaurantIds.length; offset += 500) {
+      const ids = restaurantIds.slice(offset, offset + 500);
       const { data: lines, error: linesError } = await me.db.from("commande_lignes")
-        .select("order_id,nom_plat,quantite")
-        .in("order_id", restaurantIds)
-        .order("created_at");
+        .select("order_id,nom_plat,quantite").in("order_id", ids).order("created_at");
       if (linesError) throw new Error("Impossible de charger le détail des commandes restaurant");
-      restaurantLines = lines ?? [];
+      restaurantLines.push(...(lines ?? []));
     }
     const redact = me.role === "distributeur";
     return rows.map((r) => ({
       ...r,
+      ...(me.role === "restaurateur_equipe"
+        ? { goods: 0, fee: 0, commission_vivis: 0, part_restaurant: 0, payment_reference: null }
+        : {}),
       lines: r.lines as { productId: string; qty: number }[],
       description: r.type_commande === "restaurant"
         ? restaurantLines.filter((line) => line.order_id === r.id)
@@ -101,11 +235,153 @@ export const listOrders = createServerFn({ method: "POST" })
       ...(isCustomer(me.role) && r.type_commande === "restaurant"
         ? { deliveryConfirmationCode: r.code_confirmation_livraison }
         : {}),
-      ...(me.role === "livreur" ? { code_confirmation_livraison: null } : {}),
+      ...(me.role === "livreur" || me.role === "restaurateur" || me.role === "restaurateur_equipe"
+        ? { code_confirmation_livraison: null }
+        : {}),
+      ...(me.role === "restaurateur" || me.role === "restaurateur_equipe"
+        ? { client_code: "", driver_code: null, payment_reference: null }
+        : {}),
+      ...(!["admin", "livreur"].includes(me.role)
+        ? {
+            delivery_driver_amount: null,
+            delivery_vivis_amount: null,
+            delivery_distributor_amount: null,
+            delivery_driver_share_percent: null,
+          }
+        : {}),
       refusals: refusals.filter((x) => x.order_id === r.id).map((x) => ({ driver: x.driver_name, reason: x.reason, at: x.created_at })),
       // Distributors see the restaurant name and requested items, never codes, contacts or locations.
       ...(redact ? { client_code: "", driver_code: null, address: null, lat: null, lng: null, pickup_address: null, pickup_contact: null, delivery_contact: null } : {}),
     }));
+  });
+
+export const getDriverAvailability = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "livreur") throw new Error("Réservé aux livreurs");
+    return { available: me.available };
+  });
+
+export const setDriverAvailability = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema, available: z.boolean() }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "livreur") throw new Error("Réservé aux livreurs");
+    const { data: available, error } = await me.db.rpc("set_driver_availability", {
+      _driver_code: me.code,
+      _available: data.available,
+    });
+    if (error || typeof available !== "boolean") throw new Error("Impossible d'enregistrer votre disponibilité");
+    return { available };
+  });
+
+export const listActiveOrders = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+    const activeOrders: {
+      id: string;
+      ref: string;
+      client_name: string;
+      created_at: string;
+      status: string;
+      kind: string;
+      driver_code: string | null;
+      driver_name: string | null;
+    }[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: rows, error } = await me.db
+        .from("orders")
+        .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name")
+        .in("status", ["nouvelle", "acceptee", "en_preparation", "prete", "chauffeur_assigne", "retiree", "en_livraison"])
+        .order("created_at")
+        .order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger les commandes en cours");
+      activeOrders.push(...(rows ?? []));
+      if (!rows || rows.length < 500) break;
+    }
+    return activeOrders;
+  });
+
+const historyActionSchema = z.enum(["active", "archived", "deleted"]);
+
+export const listHistoryActions = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema, targetCode: z.string().min(1).max(64).optional() }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    let historyCode = me.code;
+    if (me.role === "admin") {
+      if (!data.targetCode) throw new Error("Sélectionnez un historique à consulter");
+      historyCode = data.targetCode === ADMIN_HISTORY_OWNER
+        ? ADMIN_HISTORY_OWNER
+        : data.targetCode.toUpperCase();
+      if (historyCode !== ADMIN_HISTORY_OWNER) await verifyHistoryDriver(me.db, historyCode);
+    } else if (me.role === "fournisseur" || data.targetCode) {
+      throw new Error("Historique personnel indisponible");
+    }
+    const actions: { order_id: string; action: string }[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: rows, error } = await me.db.from("order_history_actions")
+        .select("order_id,action").eq("access_code", historyCode).order("updated_at", { ascending: false }).range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger les préférences d'historique");
+      actions.push(...(rows ?? []));
+      if (!rows || rows.length < 500) break;
+    }
+    return actions;
+  });
+
+export const setHistoryAction = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({
+    code: codeSchema,
+    orderId: z.string().uuid(),
+    action: historyActionSchema,
+    targetCode: z.string().min(1).max(64).optional(),
+  }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role === "fournisseur") throw new Error("Action non autorisée");
+
+    let orderQuery = me.db.from("orders").select("id").eq("id", data.orderId);
+    let historyCode = me.code;
+    let actorCode = me.code;
+    if (me.role === "admin") {
+      if (!data.targetCode) throw new Error("Sélectionnez un historique à modifier");
+      historyCode = data.targetCode === ADMIN_HISTORY_OWNER
+        ? ADMIN_HISTORY_OWNER
+        : data.targetCode.toUpperCase();
+      actorCode = "ADMIN";
+      if (historyCode === ADMIN_HISTORY_OWNER) {
+        if (me.role !== "admin") throw new Error("Action non autorisée");
+      } else {
+        await verifyHistoryDriver(me.db, historyCode);
+        orderQuery = orderQuery.eq("driver_code", historyCode);
+      }
+    } else if (data.targetCode) {
+      throw new Error("Action non autorisée");
+    }
+    else if (isCustomer(me.role)) orderQuery = orderQuery.eq("client_code", me.code);
+    else if (me.role === "livreur") orderQuery = orderQuery.eq("driver_code", me.code);
+    else if (me.role === "distributeur") orderQuery = orderQuery.eq("kind", "bon");
+    else if (me.role === "restaurateur" || me.role === "restaurateur_equipe") {
+      if (!me.restaurantId) throw new Error("Restaurant non associé à ce code");
+      orderQuery = orderQuery.eq("restaurant_id", me.restaurantId).eq("type_commande", "restaurant");
+    } else throw new Error("Action non autorisée");
+
+    const { data: owned, error: ownerError } = await orderQuery.maybeSingle();
+    if (ownerError) throw new Error("Impossible de vérifier cette commande");
+    if (!owned) throw new Error("Cette commande ne fait pas partie de votre historique");
+
+    const { data: saved, error } = await me.db.rpc("save_order_history_action", {
+      _order_id: data.orderId,
+      _target_code: historyCode,
+      _actor_code: actorCode,
+      _action: data.action,
+    });
+    if (error || saved !== true) throw new Error(error?.message ?? "Impossible de modifier l'historique");
+    return { ok: true };
   });
 
 export const createPurchaseOrder = createServerFn({ method: "POST" })
@@ -228,15 +504,33 @@ export const acceptOrder = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     if (me.role !== "livreur") throw new Error("Réservé aux livreurs");
-    const { data: current } = await me.db.from("orders").select("kind").eq("id", data.id).eq("status", "nouvelle").maybeSingle();
-    const restaurantOrder = current?.kind === "restaurant";
-    const { data: rows, error } = await me.db.from("orders")
-      .update(restaurantOrder
-        ? { status: "chauffeur_assigne", statut_preparation: "chauffeur_assigne", driver_code: me.code, driver_name: me.name, accepted_at: new Date().toISOString() }
-        : { status: "acceptee", driver_code: me.code, driver_name: me.name, accepted_at: new Date().toISOString() })
-      .eq("id", data.id).eq("status", "nouvelle").select("id");
+    if (!me.available) throw new Error("Passez disponible pour accepter une course");
+    const { data: accepted, error } = await me.db.rpc("accept_order_as_driver", {
+      _order_id: data.id,
+      _driver_code: me.code,
+    });
     if (error) throw new Error(error.message);
-    return { ok: rows.length > 0 };
+    return { ok: accepted };
+  });
+
+export const assignOrderToDriver = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({
+    code: codeSchema,
+    orderId: z.string().uuid(),
+    driverCode: z.string().trim().min(1).max(64),
+  }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+    const { data: rows, error } = await me.db.rpc("assign_order_to_driver", {
+      _order_id: data.orderId,
+      _driver_code: data.driverCode.toUpperCase(),
+    });
+    if (error) throw new Error(error.message);
+    const assignment = rows[0];
+    if (!assignment) throw new Error("La course n'a pas été attribuée");
+    await notifyDrivers(assignment.ref);
+    return { ok: true, driverName: assignment.driver_name };
   });
 
 export const markPaid = createServerFn({ method: "POST" })
@@ -255,7 +549,7 @@ export const markPaid = createServerFn({ method: "POST" })
     if (readError || !order) throw new Error("Commande introuvable");
     if (order.kind === "restaurant") {
       if (order.status !== "livree" || order.statut_preparation !== "livree") {
-        throw new Error("Confirmez d'abord le code de livraison");
+        throw new Error("Confirmez d'abord la livraison");
       }
       if (!data.paymentReference) throw new Error("Saisissez la référence du paiement reçu");
       const { data: rows, error } = await me.db.from("orders")
@@ -265,15 +559,39 @@ export const markPaid = createServerFn({ method: "POST" })
           payment_reference: data.paymentReference,
           paid_at: new Date().toISOString(),
         })
-        .eq("id", data.id).eq("driver_code", me.code).eq("status", "livree").select("id");
+        .eq("id", data.id).eq("driver_code", me.code).eq("status", "livree")
+        .select("id,commission_vivis,part_restaurant,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
       if (error) throw new Error("Impossible de confirmer le paiement");
-      return { ok: rows.length > 0 };
+      const paidOrder = rows[0];
+      return {
+        ok: !!paidOrder,
+        ...(paidOrder
+          ? {
+              restaurantCommission: paidOrder.commission_vivis,
+              restaurantNet: paidOrder.part_restaurant,
+              driverEarning: paidOrder.delivery_driver_amount,
+              vivisDeliveryEarning: paidOrder.delivery_vivis_amount,
+              distributorEarning: paidOrder.delivery_distributor_amount,
+              driverSharePercent: paidOrder.delivery_driver_share_percent,
+            }
+          : {}),
+      };
     }
     const { data: rows, error } = await me.db.from("orders")
       .update({ status: "payee", paid_at: new Date().toISOString() })
-      .eq("id", data.id).eq("driver_code", me.code).eq("status", "acceptee").select("id");
+      .eq("id", data.id).eq("driver_code", me.code).eq("status", "acceptee")
+      .select("id,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
     if (error) throw new Error("Impossible de confirmer le paiement");
-    return { ok: rows.length > 0 };
+    const paidOrder = rows[0];
+    return {
+      ok: !!paidOrder,
+      ...(paidOrder ? {
+        driverEarning: paidOrder.delivery_driver_amount,
+        vivisDeliveryEarning: paidOrder.delivery_vivis_amount,
+        distributorEarning: paidOrder.delivery_distributor_amount,
+        driverSharePercent: paidOrder.delivery_driver_share_percent,
+      } : {}),
+    };
   });
 
 export const REFUSAL_REASONS = ["Distance trop éloignée", "Prix trop bas", "Indisponible / fin de service", "Souci technique / carburant", "Autre motif"] as const;

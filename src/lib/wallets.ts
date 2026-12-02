@@ -1,13 +1,81 @@
 import { splitOrderFee, type OrderKind } from "@/lib/vivis";
 
-export const WALLET_DRIVER_SHARE = 0.7;
-export type WalletOrder = { id: string; ref: string; driver_code: string | null; driver_name: string | null; status: string; fee: number; kind: string; paid_at: string | null };
+export type WalletOrder = {
+  id: string;
+  ref: string;
+  driver_code: string | null;
+  driver_name: string | null;
+  status: string;
+  fee: number;
+  kind: string;
+  commission_vivis?: number | null;
+  delivery_driver_amount?: number | null;
+  delivery_driver_share_percent?: number | null;
+  delivery_vivis_amount?: number | null;
+  delivery_distributor_amount?: number | null;
+  paid_at: string | null;
+};
 export type WalletDriver = { code: string; name: string; active: boolean };
+export type WalletAdjustmentAction = "credit" | "debit" | "reset" | "reversal";
+export type WalletAdjustment = {
+  id: string;
+  owner_code: string;
+  actor_code: string;
+  action: string;
+  amount: number;
+  source_order_id: string | null;
+  source_adjustment_id: string | null;
+  reason: string;
+  created_at: string;
+};
+export type WalletTransaction = {
+  id: string;
+  ref: string;
+  date: string | null;
+  driver: number;
+  vivis: number;
+  action: "order" | WalletAdjustmentAction;
+  reason?: string;
+  sourceOrderId?: string;
+  adjustmentId?: string;
+  reversed: boolean;
+  neutralized: boolean;
+};
 
-export function summarizeWallets(orders: WalletOrder[], drivers: WalletDriver[]) {
-  const wallets = new Map(drivers.map((d) => [d.code, { ...d, earnings: 0, pending: 0, vivis: 0, vivisPending: 0, paid: 0, transactions: [] as { id: string; ref: string; date: string | null; driver: number; vivis: number }[] }]));
+function isWalletAdjustmentAction(action: string): action is WalletAdjustmentAction {
+  return ["credit", "debit", "reset", "reversal"].includes(action);
+}
+
+export function summarizeWallets(
+  orders: WalletOrder[],
+  drivers: WalletDriver[],
+  driverShare = 0.7,
+  adjustments: WalletAdjustment[] = [],
+) {
+  const wallets = new Map(drivers.map((d) => [d.code, {
+    ...d, earnings: 0, pending: 0, vivis: 0, vivisPending: 0, paid: 0,
+    transactions: [] as WalletTransaction[],
+  }]));
   const seen = new Set<string>();
   let distributor = 0;
+  let restaurantCommission = 0;
+  const orderCorrectionBalance = new Map<string, number>();
+  const adjustmentOrder = new Map<string, string>();
+  for (const adjustment of adjustments) {
+    const sourceOrder = adjustment.source_order_id
+      ?? (adjustment.source_adjustment_id ? adjustmentOrder.get(adjustment.source_adjustment_id) : undefined);
+    if (!sourceOrder) continue;
+    adjustmentOrder.set(adjustment.id, sourceOrder);
+    orderCorrectionBalance.set(sourceOrder, (orderCorrectionBalance.get(sourceOrder) ?? 0) + adjustment.amount);
+  }
+  const reversedAdjustments = new Set(adjustments.flatMap((a) => a.source_adjustment_id ? [a.source_adjustment_id] : []));
+  const resetAt = new Map<string, number>();
+  const chronologicalAdjustments = [...adjustments].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  for (const adjustment of chronologicalAdjustments) {
+    if (adjustment.action !== "reset") continue;
+    const time = new Date(adjustment.created_at).getTime();
+    resetAt.set(adjustment.owner_code, Math.max(time, resetAt.get(adjustment.owner_code) ?? -Infinity));
+  }
   for (const o of orders) {
     if (!o.driver_code || seen.has(o.id) || !["payee", "acceptee"].includes(o.status)) continue;
     seen.add(o.id);
@@ -16,12 +84,76 @@ export function summarizeWallets(orders: WalletOrder[], drivers: WalletDriver[])
       w = { code: o.driver_code, name: o.driver_name ?? "Ancien livreur", active: false, earnings: 0, pending: 0, vivis: 0, vivisPending: 0, paid: 0, transactions: [] };
       wallets.set(o.driver_code, w);
     }
-    const s = splitOrderFee(o.fee, WALLET_DRIVER_SHARE, o.kind as OrderKind);
-    if (o.status === "acceptee") { w.pending += s.driver; w.vivisPending += s.vivis; continue; }
+    const currentSplit = splitOrderFee(o.fee, driverShare, o.kind as OrderKind);
+    if (o.status === "acceptee") { w.pending += currentSplit.driver; w.vivisPending += currentSplit.vivis; continue; }
+    if (o.delivery_driver_amount == null || o.delivery_vivis_amount == null || o.delivery_distributor_amount == null) {
+      throw new Error(`Répartition financière absente pour la commande ${o.ref}`);
+    }
+    const s = {
+      driver: o.delivery_driver_amount,
+      vivis: o.delivery_vivis_amount,
+      distributor: o.delivery_distributor_amount,
+    };
     w.earnings += s.driver; w.vivis += s.vivis; w.paid += 1; distributor += s.distributor;
-    w.transactions.push({ id: o.id, ref: o.ref, date: o.paid_at, driver: s.driver, vivis: s.vivis });
+    const commission = o.kind === "restaurant" ? o.commission_vivis ?? 0 : 0;
+    w.vivis += commission;
+    restaurantCommission += commission;
+    w.transactions.push({
+      id: o.id, ref: o.ref, date: o.paid_at, driver: s.driver, vivis: s.vivis + commission,
+      action: "order", sourceOrderId: o.id, reversed: (orderCorrectionBalance.get(o.id) ?? 0) !== 0,
+      neutralized: !o.paid_at
+        ? resetAt.has(o.driver_code)
+        : new Date(o.paid_at).getTime() <= (resetAt.get(o.driver_code) ?? -Infinity),
+    });
+  }
+  const adminPersonal = { balance: 0, transactions: [] as WalletTransaction[] };
+  for (const adjustment of chronologicalAdjustments) {
+    if (!isWalletAdjustmentAction(adjustment.action)) throw new Error("Action de portefeuille invalide");
+    const transaction: WalletTransaction = {
+      id: `adjustment:${adjustment.id}`,
+      ref: adjustment.source_order_id
+        ? `Correction ${orders.find((o) => o.id === adjustment.source_order_id)?.ref ?? "commande"}`
+        : adjustment.action === "reset" ? "Réinitialisation du portefeuille" : "Ajustement manuel",
+      date: adjustment.created_at,
+      driver: adjustment.amount,
+      vivis: 0,
+      action: adjustment.action,
+      reason: adjustment.reason,
+      ...(adjustment.source_order_id ? { sourceOrderId: adjustment.source_order_id } : {}),
+      adjustmentId: adjustment.id,
+      reversed: reversedAdjustments.has(adjustment.id),
+      neutralized: new Date(adjustment.created_at).getTime() < (resetAt.get(adjustment.owner_code) ?? -Infinity),
+    };
+    if (adjustment.owner_code === "__ADMIN__") {
+      adminPersonal.balance += adjustment.amount;
+      adminPersonal.transactions.push(transaction);
+      continue;
+    }
+    let wallet = wallets.get(adjustment.owner_code);
+    if (!wallet) {
+      wallet = {
+        code: adjustment.owner_code, name: "Ancien livreur", active: false,
+        earnings: 0, pending: 0, vivis: 0, vivisPending: 0, paid: 0, transactions: [],
+      };
+      wallets.set(adjustment.owner_code, wallet);
+    }
+    wallet.earnings += adjustment.amount;
+    wallet.transactions.push(transaction);
+  }
+  adminPersonal.transactions.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  for (const wallet of wallets.values()) {
+    wallet.transactions.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
   }
   const rows = [...wallets.values()].sort((a, b) => b.vivis - a.vivis || a.name.localeCompare(b.name, "fr"));
-  return { drivers: rows, vivis: rows.reduce((s, w) => s + w.vivis, 0), vivisPending: rows.reduce((s, w) => s + w.vivisPending, 0), driver: rows.reduce((s, w) => s + w.earnings, 0), paid: rows.reduce((s, w) => s + w.paid, 0), distributor };
+  return {
+    drivers: rows,
+    vivis: rows.reduce((s, w) => s + w.vivis, 0),
+    restaurantCommission,
+    vivisPending: rows.reduce((s, w) => s + w.vivisPending, 0),
+    driver: rows.reduce((s, w) => s + w.earnings, 0),
+    paid: rows.reduce((s, w) => s + w.paid, 0),
+    distributor,
+    adminPersonal,
+  };
 }
 export type WalletSummary = ReturnType<typeof summarizeWallets>;
