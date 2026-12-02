@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { metric } from "@vercel/functions";
 import { z } from "zod";
 import { businessCodeInitials, personCodeInitials } from "@/lib/access-code-format";
 import { createRegisteredAccessCode } from "@/lib/access-code-generator";
@@ -29,6 +30,47 @@ export const loginWithCode = createServerFn({ method: "POST" })
     const { data: row } = await supabaseAdmin.from("access_codes").select("role,name,active").eq("code", code).maybeSingle();
     if (!row || !row.active) return { ok: false as const };
     return { ok: true as const, role: row.role as (typeof ROLES)[number], name: row.name };
+  });
+
+export const ensureCustomerAccount = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ accessToken: z.string().min(1).max(8192) }).parse(d))
+  .handler(async ({ data }) => {
+    const startedAt = performance.now();
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(data.accessToken);
+      if (authError || !authData.user) throw new Error("Session client invalide. Reconnectez-vous.");
+
+      const metadata = authData.user.user_metadata;
+      const familyName =
+        typeof metadata["family_name"] === "string" ? metadata["family_name"].trim() : "";
+      const givenName =
+        typeof metadata["given_name"] === "string" ? metadata["given_name"].trim() : "";
+      const phone =
+        authData.user.phone ??
+        (typeof metadata["phone"] === "string" ? metadata["phone"].trim() : "");
+      const name = [familyName, givenName].filter(Boolean).join(" ");
+      if (!familyName || !givenName || !phone) {
+        throw new Error("Le nom, le prénom et le téléphone sont nécessaires pour votre compte client.");
+      }
+
+      const { data: code, error } = await supabaseAdmin.rpc("create_customer_access_code", {
+        _auth_user_id: authData.user.id,
+        _email: authData.user.email ?? "",
+        _initials: personCodeInitials(familyName, givenName),
+        _name: name,
+        _phone: phone,
+      });
+      if (error || !code) throw new Error(error?.message ?? "Impossible de préparer votre compte client.");
+
+      metric("customer.account_identity.resolved", 1, { outcome: "success" });
+      return { role: "client" as const, name, code };
+    } catch (error) {
+      metric("customer.account_identity.resolved", 1, { outcome: "error" });
+      throw error;
+    } finally {
+      metric("customer.account_identity.duration_ms", performance.now() - startedAt);
+    }
   });
 
 export const listCodes = createServerFn({ method: "POST" })

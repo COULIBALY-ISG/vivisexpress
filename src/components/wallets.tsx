@@ -172,7 +172,7 @@ export function Wallets({ summary, admin, adminCode, loading, error, refresh }: 
         <h3 className="font-bold">Livreurs ({summary.drivers.length})</h3>
         {summary.drivers.length === 0 && <p className="text-sm text-muted-foreground">Aucun livreur pour l’instant.</p>}
         {summary.drivers.map((d) => <Button key={d.code} variant="outline" className="h-auto w-full justify-between gap-2 whitespace-normal p-3 text-left" onClick={() => setSelected(d.code)}>
-          <span className="min-w-0 flex-1"><span className="block break-words font-bold">{d.name}</span><span className="block text-xs text-muted-foreground">{d.paid} payée(s){!d.active ? " · Inactif / ancien" : ""}</span><span className="mt-2 block text-xs">Portefeuille livreur : <b>{fcfa(d.earnings)}</b></span><span className="block text-xs text-primary">Part VIVIS : <b>{fcfa(d.vivis)}</b></span></span><ChevronRight className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1"><span className="heading-gradient block break-words font-bold">{d.name}</span><span className="block text-xs text-muted-foreground">{d.paid} payée(s){!d.active ? " · Inactif / ancien" : ""}</span><span className="mt-2 block text-xs">Portefeuille livreur : <b>{fcfa(d.earnings)}</b></span><span className="block text-xs text-primary">Part VIVIS : <b>{fcfa(d.vivis)}</b></span></span><ChevronRight className="size-4 shrink-0" />
         </Button>)}
       </div>}
       {w && <>

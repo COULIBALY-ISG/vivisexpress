@@ -6,17 +6,27 @@ vi.mock("@/lib/driver-push", () => ({ deliverDriverPush: deliver }));
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => ({
     inputValidator: (validate: (input: unknown) => unknown) => ({
-      handler: (handler: (args: { data: unknown }) => unknown) => (args: { data: unknown }) => handler({ data: validate(args.data) }),
+      handler: (handler: (args: { data: unknown }) => unknown) => (args: { data: unknown }) =>
+        handler({ data: validate(args.data) }),
     }),
   }),
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
 
-import { createCourse, createOrder, createParcel, createPurchaseOrder } from "@/lib/orders.functions";
+import {
+  createCourse,
+  createOrder,
+  createParcel,
+  createPurchaseOrder,
+} from "@/lib/orders.functions";
 
 function identifyAs(role: string) {
   db.from.mockReturnValueOnce({
-    select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role, name: "Client test", active: true } }) }) }),
+    select: () => ({
+      eq: () => ({
+        maybeSingle: async () => ({ data: { role, name: "Client test", active: true } }),
+      }),
+    }),
   });
 }
 
@@ -39,8 +49,12 @@ describe("Customer delivery types", () => {
     identifyAs("restaurant");
     const insert = vi.fn().mockResolvedValue({ error: null });
     db.from.mockReturnValueOnce({ insert });
-    await createCourse({ data: { code: "TEST", description: "2 repas", goods: 4000, fee: 1000, address: "Koko" } });
-    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ kind: "repas", goods: 4000, fee: 1000 }));
+    await createCourse({
+      data: { code: "TEST", description: "2 repas", goods: 4000, fee: 1000, address: "Koko" },
+    });
+    expect(insert).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "repas", goods: 4000, fee: 1000 }),
+    );
     expect(deliver).toHaveBeenCalledWith(expect.stringMatching(/^CMD-/));
   });
 
@@ -48,54 +62,90 @@ describe("Customer delivery types", () => {
     identifyAs("restaurant");
     const insert = vi.fn().mockResolvedValue({ error: null });
     db.from.mockReturnValueOnce({ insert });
-    await createOrder({ data: { code: "TEST", lines: [{ productId: "p1", qty: 2 }], goods: 18000, fee: 1000 } });
-    expect(insert).toHaveBeenCalledWith(expect.objectContaining({
-      kind: "catalogue",
-      lines: [{ productId: "p1", qty: 2 }],
-      goods: 18000,
-      fee: 1000,
-    }));
+    await createOrder({
+      data: { code: "TEST", lines: [{ productId: "p1", qty: 2 }], goods: 18000, fee: 1000 },
+    });
+    expect(insert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "catalogue",
+        lines: [{ productId: "p1", qty: 2 }],
+        goods: 18000,
+        fee: 1000,
+      }),
+    );
   });
 
   it("rejects catalogue totals altered by the client", async () => {
     identifyAs("restaurant");
-    await expect(createOrder({ data: {
-      code: "TEST",
-      lines: [{ productId: "p1", qty: 2 }],
-      goods: 1,
-      fee: 1,
-    } })).rejects.toThrow("Montant de la commande invalide");
+    await expect(
+      createOrder({
+        data: {
+          code: "TEST",
+          lines: [{ productId: "p1", qty: 2 }],
+          goods: 1,
+          fee: 1,
+        },
+      }),
+    ).rejects.toThrow("Montant de la commande invalide");
   });
 
-  it("stores parcel pickup, delivery and both contacts for an individual", async () => {
-    identifyAs("particulier");
-    const insert = vi.fn().mockResolvedValue({ error: null });
-    db.from.mockReturnValueOnce({ insert });
-    await createParcel({ data: {
-      code: "TEST", description: "Un carton", fee: 1000,
-      pickupAddress: "Soba", pickupContact: "Awa 0101010101",
-      deliveryAddress: "Koko", deliveryContact: "Moussa 0202020202",
-    } });
-    expect(insert).toHaveBeenCalledWith(expect.objectContaining({
-      kind: "colis", goods: 0, fee: 1000,
-      pickup_address: "Soba", pickup_contact: "Awa 0101010101",
-      address: "Koko", delivery_contact: "Moussa 0202020202",
-    }));
-    expect(deliver).toHaveBeenCalledWith(expect.stringMatching(/^COLIS-/));
-  });
+  it.each(["particulier", "client"])(
+    "stores parcel pickup, delivery and both contacts for a %s",
+    async (role) => {
+      identifyAs(role);
+      const insert = vi.fn().mockResolvedValue({ error: null });
+      db.from.mockReturnValueOnce({ insert });
+      await createParcel({
+        data: {
+          code: "TEST",
+          description: "Un carton",
+          fee: 1000,
+          pickupAddress: "Soba",
+          pickupContact: "Awa 0101010101",
+          deliveryAddress: "Koko",
+          deliveryContact: "Moussa 0202020202",
+        },
+      });
+      expect(insert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: "colis",
+          goods: 0,
+          fee: 1000,
+          pickup_address: "Soba",
+          pickup_contact: "Awa 0101010101",
+          address: "Koko",
+          delivery_contact: "Moussa 0202020202",
+        }),
+      );
+      expect(deliver).toHaveBeenCalledWith(expect.stringMatching(/^COLIS-/));
+    },
+  );
 
   it("prevents an individual from sending a restaurant purchase order", async () => {
     identifyAs("particulier");
-    await expect(createPurchaseOrder({ data: { code: "TEST", items: [{ name: "Riz", qty: "1 sac" }], address: "Koko" } })).rejects.toThrow("Réservé aux restaurants");
+    await expect(
+      createPurchaseOrder({
+        data: { code: "TEST", items: [{ name: "Riz", qty: "1 sac" }], address: "Koko" },
+      }),
+    ).rejects.toThrow("Réservé aux restaurants");
     expect(db.from).toHaveBeenCalledTimes(1);
   });
 
-  it("prevents a restaurant from creating an individual parcel", async () => {
+  it("prevents a restaurant from creating a customer parcel", async () => {
     identifyAs("restaurant");
-    await expect(createParcel({ data: {
-      code: "TEST", description: "Un carton", fee: 1000,
-      pickupAddress: "Soba", pickupContact: "Awa", deliveryAddress: "Koko", deliveryContact: "Moussa",
-    } })).rejects.toThrow("Réservé aux particuliers");
+    await expect(
+      createParcel({
+        data: {
+          code: "TEST",
+          description: "Un carton",
+          fee: 1000,
+          pickupAddress: "Soba",
+          pickupContact: "Awa",
+          deliveryAddress: "Koko",
+          deliveryContact: "Moussa",
+        },
+      }),
+    ).rejects.toThrow("Réservé aux clients");
     expect(db.from).toHaveBeenCalledTimes(1);
   });
 });

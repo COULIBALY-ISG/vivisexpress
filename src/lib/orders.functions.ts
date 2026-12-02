@@ -487,7 +487,9 @@ export const createParcel = createServerFn({ method: "POST" })
   }).parse(d))
   .handler(async ({ data }) => {
     const me = await identify(data.code);
-    if (me.role !== "particulier") throw new Error("Réservé aux particuliers");
+    if (me.role !== "particulier" && me.role !== "client") {
+      throw new Error("Réservé aux clients");
+    }
     const ref = "COLIS-" + Date.now().toString(36).toUpperCase().slice(-6);
     const { error } = await me.db.from("orders").insert({
       ref, client_code: me.code, client_name: me.name, lines: [], goods: 0, fee: data.fee, kind: "colis",

@@ -96,6 +96,7 @@
   --chart-4: oklch(0.45 0.1 155);
   --chart-5: oklch(0.6 0.22 25);
   --gradient-hero: linear-gradient(150deg, oklch(0.74 0.14 155), oklch(0.6 0.15 155));
+  --gradient-heading: linear-gradient(105deg, oklch(0.56 0.15 86), oklch(0.52 0.16 150));
   --shadow-soft: 0 10px 30px -12px oklch(0.5 0.12 230 / 0.35);
   --font-display: "Sora", sans-serif;
   --font-body: "Manrope", sans-serif;
@@ -138,6 +139,7 @@
   --chart-4: oklch(0.71 0.18 150);
   --chart-5: oklch(0.67 0.19 25);
   --gradient-hero: linear-gradient(150deg, oklch(0.24 0.025 265), oklch(0.16 0.02 265));
+  --gradient-heading: linear-gradient(105deg, oklch(0.8 0.16 88), oklch(0.72 0.17 150));
   --shadow-soft: 0 12px 32px -12px oklch(0.08 0.02 265 / 0.7);
   --sidebar: oklch(0.2 0.018 265);
   --sidebar-foreground: oklch(0.96 0.012 150);
@@ -159,7 +161,37 @@
     color: var(--color-foreground);
     font-family: var(--font-body);
   }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]),
+  textarea,
+  select {
+    color: var(--foreground);
+    caret-color: var(--primary);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted-foreground);
+    opacity: 1;
+  }
+
+  select option {
+    color: var(--foreground);
+    background-color: var(--background);
+  }
+
   h1, h2, h3 { font-family: var(--font-display); letter-spacing: -0.02em; }
+}
+
+.heading-gradient,
+h1:not(.sr-only),
+h2,
+h3 {
+  background-image: var(--gradient-heading);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
 }
 
 @utility bg-hero { background-image: var(--gradient-hero); color: var(--hero-foreground); }
@@ -210,6 +242,16 @@
   border-radius: 50%;
   box-shadow: 0 16px 34px -12px rgb(0 60 35 / 55%);
   transform: translateY(-50%) rotate(5deg);
+}
+.hero-food-image {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 700ms ease-in-out;
+}
+.hero-food-image[data-active="true"] { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .hero-food-image { transition: none; }
 }
 .public-home-decoration-layer {
   position: absolute;

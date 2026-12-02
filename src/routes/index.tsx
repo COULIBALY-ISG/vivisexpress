@@ -24,7 +24,14 @@ import {
   refuseOrder,
   REFUSAL_REASONS,
 } from "@/lib/orders.functions";
-import { createCode, deleteCode, listCodes, loginWithCode, setCodeActive } from "@/lib/access.functions";
+import {
+  createCode,
+  deleteCode,
+  ensureCustomerAccount,
+  listCodes,
+  loginWithCode,
+  setCodeActive,
+} from "@/lib/access.functions";
 import {
   getDriverProfile,
   listDriverCodes,
@@ -38,6 +45,8 @@ import { ThemeToggle, useAppTheme } from "@/components/app-theme";
 import { PublicHomeDecorations } from "@/components/public-home-decorations";
 import { PublicHeroSlogan } from "@/components/public-hero-slogan";
 import { PublicServices } from "@/components/public-services";
+import { RotatingFoodImage } from "@/components/rotating-food-image";
+import { ClientAccountAuth } from "@/components/client-account-auth";
 import { Inventory } from "@/components/inventory";
 import { Wallets } from "@/components/wallets";
 import type { WalletSummary } from "@/lib/wallets";
@@ -69,6 +78,7 @@ import {
   updateRestaurantAdmin,
 } from "@/lib/restaurant.functions";
 import { registerPushToken } from "@/lib/push.functions";
+import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil } from "lucide-react";
 import {
@@ -91,6 +101,9 @@ export const Route = createFileRoute("/")({
 });
 
 type Store = ReturnType<typeof useStore>;
+type AppUser = { role: Role; name: string; code: string; accountAuthenticated?: true };
+type LoginStartMode = "account-login" | "account-signup" | "code";
+
 function useStore() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [depots, setDepots] = useState<Depot[]>(DEPOTS);
@@ -138,35 +151,82 @@ function useStore() {
 
 function App() {
   const store = useStore();
-  const [user, setUser] = useState<{ role: Role; name: string; code: string } | null>(null);
+  const [user, setUser] = useState<AppUser | null>(null);
   const [checking, setChecking] = useState(true);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [loginStartMode, setLoginStartMode] = useState<LoginStartMode>("account-login");
+  const [startupError, setStartupError] = useState("");
   const login = useServerFn(loginWithCode);
+  const resolveAccount = useServerFn(ensureCustomerAccount);
+
   useEffect(() => {
-    const saved = localStorage.getItem("vivis_code");
-    if (!saved) {
-      setChecking(false);
-      return;
-    }
-    login({ data: { code: saved } })
-      .then((r) => {
-        if (r.ok) setUser({ role: r.role, name: r.name, code: saved });
-        else localStorage.removeItem("vivis_code");
+    let active = true;
+    const restoreSession = async () => {
+      const { data, error } = await supabase.auth.getSession();
+      if (error) throw error;
+
+      if (data.session) {
+        const account = await resolveAccount({ data: { accessToken: data.session.access_token } });
+        if (active) {
+          localStorage.removeItem("vivis_code");
+          setUser({ ...account, accountAuthenticated: true });
+        }
+        return;
+      }
+
+      const saved = localStorage.getItem("vivis_code");
+      if (!saved) return;
+      const result = await login({ data: { code: saved } });
+      if (!active) return;
+      if (result.ok) setUser({ role: result.role, name: result.name, code: saved });
+      else localStorage.removeItem("vivis_code");
+    };
+
+    void restoreSession()
+      .catch((reason) => {
+        if (!active) return;
+        const message = reason instanceof Error ? reason.message : "Impossible de vérifier la session.";
+        setStartupError(message);
+        setLoginStartMode("account-login");
+        setLoginOpen(true);
+        toast.error(message);
       })
-      .catch(() => {})
-      .finally(() => setChecking(false));
-  }, []);
+      .finally(() => {
+        if (active) setChecking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [login, resolveAccount]);
+
   if (checking) return <div className="min-h-screen bg-hero" />;
   if (!user) {
-    const onLogin = () => setLoginOpen(true);
-    if (!loginOpen) return <PublicHome onLogin={onLogin} />;
+    const openLogin = (mode: LoginStartMode) => {
+      setStartupError("");
+      setLoginStartMode(mode);
+      setLoginOpen(true);
+    };
+    if (!loginOpen) {
+      return (
+        <PublicHome
+          onLogin={() => openLogin("account-login")}
+          onSignup={() => openLogin("account-signup")}
+          onCodeLogin={() => openLogin("code")}
+        />
+      );
+    }
     return (
       <Login
+        initialMode={loginStartMode}
+        initialError={startupError}
         onBack={() => setLoginOpen(false)}
         onLogin={(u) => {
-          localStorage.setItem("vivis_code", u.code);
+          if (u.accountAuthenticated) localStorage.removeItem("vivis_code");
+          else localStorage.setItem("vivis_code", u.code);
           setUser(u);
           setLoginOpen(false);
+          setStartupError("");
           toast.success(`Bienvenue ${u.name} !`, { description: WELCOME[u.role] });
         }}
       />
@@ -176,7 +236,14 @@ function App() {
     <Shell
       user={user}
       store={store}
-      onLogout={() => {
+      onLogout={async () => {
+        if (user.accountAuthenticated) {
+          const { error } = await supabase.auth.signOut();
+          if (error) {
+            toast.error(error.message);
+            return;
+          }
+        }
         localStorage.removeItem("vivis_code");
         setUser(null);
       }}
@@ -184,7 +251,15 @@ function App() {
   );
 }
 
-function PublicHome({ onLogin }: { onLogin: () => void }) {
+function PublicHome({
+  onLogin,
+  onSignup,
+  onCodeLogin,
+}: {
+  onLogin: () => void;
+  onSignup: () => void;
+  onCodeLogin: () => void;
+}) {
   const { theme } = useAppTheme();
   const browseRestaurants = () =>
     document.getElementById("restaurants")?.scrollIntoView({ behavior: "smooth" });
@@ -232,23 +307,25 @@ function PublicHome({ onLogin }: { onLogin: () => void }) {
                 Découvrez les restaurants et les services VIVIS à Korhogo. Explorez librement, sans
                 créer de compte ni vous connecter.
               </p>
+              <p className="mt-3 text-sm font-bold text-primary">
+                Service tout-en-un disponible 7 jours sur 7, jusqu’à 23 h.
+              </p>
               <div className="mt-7 flex flex-wrap gap-3">
                 <Button variant="secondary" onClick={browseRestaurants}>
                   Découvrir les restaurants
                 </Button>
+                <Button onClick={onSignup}>Créer mon compte</Button>
                 <Button
                   variant="outline"
                   className="border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100"
-                  onClick={onLogin}
+                  onClick={onCodeLogin}
                 >
                   J’ai un code VIVIS
                 </Button>
               </div>
             </div>
             <div className="hero-burger-panel relative isolate min-h-[15rem] overflow-hidden rounded-3xl p-5 text-white shadow-sm sm:min-h-[17rem]">
-              <div className="hero-burger-image-frame" aria-hidden="true">
-                <img src="/burger.jpeg" alt="" className="size-full object-cover" />
-              </div>
+              <RotatingFoodImage />
               <div className="relative z-10">
                 <p className="inline-flex rounded-full bg-emerald-950/35 px-3 py-1 text-xs font-extrabold uppercase tracking-[0.15em] text-white shadow-sm backdrop-blur-sm">
                   Pause gourmande
@@ -609,7 +686,7 @@ function RestaurantBrowse({
                 </span>
               )}
               <div className="min-w-0">
-                <p className="truncate font-semibold">{restaurant.nom}</p>
+                <p className="heading-gradient truncate font-semibold">{restaurant.nom}</p>
                 <p className="truncate text-xs text-muted-foreground">
                   {restaurant.quartier} · {restaurant.repere || restaurant.adresse}
                 </p>
@@ -642,7 +719,7 @@ function RestaurantBrowse({
                 </span>
               )}
               <div className="min-w-0">
-                <p className="truncate font-bold">{selected.nom}</p>
+                <p className="heading-gradient truncate font-bold">{selected.nom}</p>
                 <p className="truncate text-xs text-muted-foreground">
                   {selected.quartier || selected.repere || selected.adresse}
                 </p>
@@ -1810,21 +1887,38 @@ function RestaurantDesk({
 function Login({
   onLogin,
   onBack,
+  initialMode,
+  initialError,
 }: {
-  onLogin: (u: { role: Role; name: string; code: string }) => void;
+  onLogin: (u: AppUser) => void;
   onBack?: () => void;
+  initialMode: LoginStartMode;
+  initialError: string;
 }) {
   const login = useServerFn(loginWithCode);
+  const [accessMode, setAccessMode] = useState(initialMode === "code" ? "code" : "account");
   const [code, setCode] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const submit = async () => {
     if (!code.trim()) return;
-    setBusy(true); setErr("");
+    setBusy(true);
+    setErr("");
     try {
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError) throw sessionError;
+      if (sessionData.session) {
+        const { error: signOutError } = await supabase.auth.signOut();
+        if (signOutError) throw signOutError;
+      }
       const r = await login({ data: { code: code.trim() } });
-      if (r.ok) onLogin({ role: r.role, name: r.name, code: code.trim() }); else setErr("Code invalide ou désactivé.");
-    } catch { setErr("Connexion impossible, réessayez."); } finally { setBusy(false); }
+      if (r.ok) onLogin({ role: r.role, name: r.name, code: code.trim() });
+      else setErr("Code invalide ou désactivé.");
+    } catch (reason) {
+      setErr(reason instanceof Error ? reason.message : "Connexion impossible, réessayez.");
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <div className="relative min-h-screen bg-hero flex items-center justify-center p-5">
@@ -1837,20 +1931,82 @@ function Login({
             ← Revenir à l'accueil
           </button>
         )}
-        <div className="inline-flex rounded-3xl bg-card p-3 shadow-soft"><img src={vivisLogo} alt="VIVIS" width={1024} height={1024} className="h-20 w-auto" /></div>
+        <div className="inline-flex rounded-3xl bg-card p-3 shadow-soft">
+          <img
+            src={vivisLogo}
+            alt="VIVIS"
+            width={1024}
+            height={1024}
+            className="h-20 w-auto"
+          />
+        </div>
         <h1 className="sr-only">VIVIS</h1>
         <p className="mt-2 text-hero-foreground/85">La logistique de Korhogo, payée par Wave.</p>
-        <div className="mt-8 rounded-3xl bg-card p-6 shadow-soft">
-          <label className="text-sm font-semibold text-muted-foreground">Code d'accès</label>
-          <div className="mt-2 flex items-center gap-2 rounded-2xl border bg-muted px-4 py-3">
-            <KeyRound className="size-5 text-muted-foreground" />
-            <input value={code} onChange={(e) => { setCode(e.target.value); setErr(""); }} onKeyDown={(e) => e.key === "Enter" && submit()}
-              placeholder="VV-LVDV26JA01" autoCapitalize="characters" className="flex-1 bg-transparent outline-none text-lg tracking-wider" />
-          </div>
-          {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
-          <button onClick={submit} disabled={busy} className="mt-4 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60">{busy ? "Vérification…" : "Entrer"}</button>
-          <p className="mt-4 text-center text-xs text-muted-foreground">Votre code vous est remis par l'administrateur VIVIS.</p>
+        <div className="mb-3 mt-6 grid grid-cols-2 gap-2 rounded-2xl bg-card p-1.5">
+          <button
+            type="button"
+            aria-pressed={accessMode === "account"}
+            onClick={() => setAccessMode("account")}
+            className={`min-h-10 rounded-xl px-2 text-sm font-semibold ${accessMode === "account" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+          >
+            Compte client
+          </button>
+          <button
+            type="button"
+            aria-pressed={accessMode === "code"}
+            onClick={() => setAccessMode("code")}
+            className={`min-h-10 rounded-xl px-2 text-sm font-semibold ${accessMode === "code" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+          >
+            Code VIVIS
+          </button>
         </div>
+        {accessMode === "account" ? (
+          <ClientAccountAuth
+            initialView={initialMode === "account-signup" ? "signup" : "login"}
+            initialError={initialError}
+            onAuthenticated={onLogin}
+          />
+        ) : (
+          <div className="rounded-3xl bg-card p-6 shadow-soft">
+            <label
+              htmlFor="vivis-access-code"
+              className="text-sm font-semibold text-muted-foreground"
+            >
+              Code d’accès remis par l’administrateur
+            </label>
+            <div className="mt-2 flex items-center gap-2 rounded-2xl border bg-muted px-4 py-3">
+              <KeyRound className="size-5 text-muted-foreground" />
+              <input
+                id="vivis-access-code"
+                value={code}
+                onChange={(event) => {
+                  setCode(event.target.value);
+                  setErr("");
+                }}
+                onKeyDown={(event) => event.key === "Enter" && void submit()}
+                placeholder="VV-LVDV26JA01"
+                autoCapitalize="characters"
+                className="min-w-0 flex-1 bg-transparent text-lg tracking-wider outline-none"
+              />
+            </div>
+            {err && (
+              <p role="alert" className="mt-2 text-sm text-destructive">
+                {err}
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={() => void submit()}
+              disabled={busy || !code.trim()}
+              className="mt-4 min-h-11 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60"
+            >
+              {busy ? "Vérification…" : "Entrer"}
+            </button>
+            <p className="mt-4 text-center text-xs text-muted-foreground">
+              Cette connexion est réservée aux comptes créés par VIVIS.
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -2024,7 +2180,7 @@ function AdminCodes({ admin }: { admin: string }) {
               <div id={`access-code-category-${category.id}`} hidden={collapsedCategories[category.id] ?? false}>
                 {categoryRows.map((r) => (
                   <div key={r.code} className="flex flex-col items-stretch gap-2 border-b py-2.5 text-sm last:border-0 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 break-words"><p className="font-semibold">{r.name}</p><p className="text-xs text-muted-foreground">{CODE_ROLE_LABELS[r.role] ?? r.role} · {r.code}</p></div>
+                    <div className="min-w-0 break-words"><p className="heading-gradient font-semibold">{r.name}</p><p className="text-xs text-muted-foreground">{CODE_ROLE_LABELS[r.role] ?? r.role} · {r.code}</p></div>
                     <div className="flex w-full shrink-0 items-center justify-end gap-1 sm:w-auto">
                       <Button size="icon" variant="ghost" title="Copier le code" aria-label={`Copier le code de ${r.name}`} onClick={() => navigator.clipboard.writeText(r.code).then(() => toast.success("Code copié"))}>
                         <Copy />
@@ -2246,7 +2402,7 @@ function AdminDrivers({ admin }: { admin: string }) {
               className={`flex w-full items-center justify-between gap-3 rounded-xl border p-3 text-left ${selectedCode === driver.code ? "border-primary bg-primary/5" : "bg-card"}`}
             >
               <span className="min-w-0">
-                <span className="block truncate text-sm font-bold">{driver.name}</span>
+                <span className="heading-gradient block truncate text-sm font-bold">{driver.name}</span>
                 <span className="block text-xs text-muted-foreground">
                   {driver.code} · {driver.active ? "Actif" : "Désactivé"}
                 </span>
@@ -2271,7 +2427,7 @@ function AdminDrivers({ admin }: { admin: string }) {
               </span>
             )}
             <div className="min-w-0">
-              <p className="font-semibold">{profile.legalName || profile.name}</p>
+              <p className="heading-gradient font-semibold">{profile.legalName || profile.name}</p>
               <p className="text-xs text-muted-foreground">
                 {profile.phone || "Téléphone non renseigné"} · {profile.code}
               </p>
@@ -2422,7 +2578,7 @@ function DriverProfilePage({ code }: { code: string }) {
                 <UserRound className="size-12" />
               </span>
             )}
-            <p className="mt-3 text-lg font-bold">{profile.legalName || profile.name}</p>
+            <p className="heading-gradient mt-3 text-lg font-bold">{profile.legalName || profile.name}</p>
             <p className="text-xs text-muted-foreground">Code livreur : {profile.code}</p>
             <label className="mt-3 inline-flex cursor-pointer items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-primary-foreground">
               {busy ? "Envoi…" : "Ajouter / modifier ma photo"}
@@ -2599,7 +2755,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
         {rows.map((restaurant) => (
           <div key={restaurant.id} className="border-b py-3 last:border-0">
             <div className="flex items-start justify-between gap-2">
-              <div><p className="font-bold">{restaurant.nom}</p><p className="text-xs text-muted-foreground">{restaurant.quartier || "Quartier non renseigné"} · {restaurant.telephone || "Téléphone non renseigné"}</p></div>
+              <div><p className="heading-gradient font-bold">{restaurant.nom}</p><p className="text-xs text-muted-foreground">{restaurant.quartier || "Quartier non renseigné"} · {restaurant.telephone || "Téléphone non renseigné"}</p></div>
               <span className="rounded-full bg-muted px-2 py-1 text-xs">{restaurant.statut}</span>
             </div>
             {restaurant.access.map((access) => (
@@ -2642,7 +2798,7 @@ const WELCOME: Record<Role, string> = {
   distributeur: "Suivez vos bons de commande, vos factures et l'état de vos stocks.",
   fournisseur: "Gérez les stocks de votre dépôt et vos approvisionnements.",
   livreur: "Prêt pour vos tournées ? Consultez vos courses disponibles et vos gains.",
-  client: "Parcourez le catalogue et suivez vos commandes en temps réel.",
+  client: "Commandez repas, courses et colis, puis suivez chaque livraison.",
   restaurant: "Lancez vos livraisons de repas et commandez vos provisions en toute simplicité.",
   restaurateur: "Gérez les commandes entrantes, le menu et l'activité de votre restaurant.",
   restaurateur_equipe: "Accédez aux commandes et au menu de votre restaurant, sans les données financières.",
@@ -2657,7 +2813,14 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
   ],
   fournisseur: [{ id: "stocks", label: "Stocks", icon: Boxes }, { id: "api", label: "API", icon: Plug }],
   livreur: [{ id: "courses", label: "Courses", icon: Truck }, { id: "wallet", label: "Wallet", icon: Wallet }, { id: "profile", label: "Profil", icon: UserRound }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "carte", label: "Itinéraire", icon: MapPin }, { id: "historique", label: "Historique", icon: History }],
-  client: [{ id: "bon", label: "Bon", icon: ClipboardList }, { id: "lancer", label: "Repas", icon: Send }, { id: "commander", label: "Restaurants", icon: ShoppingBag }, { id: "suivi", label: "Suivi", icon: Package }, { id: "historique", label: "Historique", icon: History }],
+  client: [
+    { id: "bon", label: "Bon", icon: ClipboardList },
+    { id: "lancer", label: "Repas", icon: Send },
+    { id: "commander", label: "Restaurants", icon: ShoppingBag },
+    { id: "colis", label: "Colis", icon: Package },
+    { id: "suivi", label: "Suivi", icon: Truck },
+    { id: "historique", label: "Historique", icon: History },
+  ],
   restaurant: [{ id: "lancer", label: "Repas", icon: UtensilsCrossed }, { id: "bon", label: "Provisions", icon: ClipboardList }, { id: "commander", label: "Catalogue", icon: ShoppingBag }, { id: "suivi", label: "Suivi", icon: Package }, { id: "historique", label: "Historique", icon: History }],
   restaurateur: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-profile", label: "Profil", icon: Settings }, { id: "restaurant-sales", label: "Ventes", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
   restaurateur_equipe: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "historique", label: "Historique", icon: History }],
@@ -2912,7 +3075,7 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
       )}
       <main className="space-y-4 p-4">
         <div className="rounded-2xl border bg-card p-4 shadow-sm">
-          <p className="font-bold">Bienvenue {user.name} 👋</p>
+          <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
           <p className="mt-1 text-sm text-muted-foreground">{WELCOME[user.role]}</p>
         </div>
         {tab === "codes" && <AdminCodes admin={user.code} />}

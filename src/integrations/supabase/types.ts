@@ -5,7 +5,10 @@ export type Database = {
     Tables: {
       access_codes: {
         Row: {
+          account_email: string | null;
+          account_phone: string | null;
           active: boolean;
+          auth_user_id: string | null;
           available: boolean;
           code: string;
           created_at: string;
@@ -32,7 +35,10 @@ export type Database = {
         };
         ComputedFields: never;
         Insert: {
+          account_email?: string | null;
+          account_phone?: string | null;
           active?: boolean;
+          auth_user_id?: string | null;
           available?: boolean;
           code: string;
           created_at?: string;
@@ -58,7 +64,10 @@ export type Database = {
           role: string;
         };
         Update: {
+          account_email?: string | null;
+          account_phone?: string | null;
           active?: boolean;
+          auth_user_id?: string | null;
           available?: boolean;
           code?: string;
           created_at?: string;
@@ -901,6 +910,16 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      create_customer_access_code: {
+        Args: {
+          _auth_user_id: string;
+          _email: string;
+          _initials: string;
+          _name: string;
+          _phone: string;
+        };
+        Returns: string;
+      };
       create_access_code: {
         Args: {
           _initials: string;
