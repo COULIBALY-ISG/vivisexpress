@@ -1,4 +1,6 @@
-# Welcome to your Lovable project
+# VIVIS Express
+
+Livraison et mobilité urbaine
 
 This project was built with [Lovable](https://lovable.dev).
 
