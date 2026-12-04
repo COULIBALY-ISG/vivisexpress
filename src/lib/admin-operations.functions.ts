@@ -1,0 +1,266 @@
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+import { calculateDeliveryRate, normalizeNeighborhood } from "@/lib/delivery-pricing";
+
+async function getDb() {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  return supabaseAdmin;
+}
+
+const codeSchema = z.string().trim().min(1).max(64);
+const rateSchema = z.object({
+  id: z.string().uuid().optional(),
+  quartier: z.string().trim().min(1).max(100),
+  zone: z.string().trim().min(1).max(100),
+  baseFee: z.number().int().min(0).max(1_000_000),
+  includedDistanceKm: z.number().min(0).max(500),
+  perKmFee: z.number().int().min(0).max(1_000_000),
+  nightSurcharge: z.number().int().min(0).max(1_000_000),
+  accessibilitySurcharge: z.number().int().min(0).max(1_000_000),
+  active: z.boolean(),
+});
+
+async function isAdmin(code: string) {
+  const { createHash, timingSafeEqual } = await import("node:crypto");
+  const expected = process.env["ADMIN_CODE"] ?? "";
+  if (!expected) return false;
+  const hash = (value: string) => createHash("sha256").update(value).digest();
+  return timingSafeEqual(hash(code), hash(expected));
+}
+
+async function requireCode(code: string) {
+  const db = await getDb();
+  if (await isAdmin(code)) return { role: "admin", code: "ADMIN", restaurantId: null as string | null, db };
+  const { data, error } = await db.from("access_codes")
+    .select("code,role,active,restaurant_id").eq("code", code.toUpperCase()).maybeSingle();
+  if (error || !data?.active) throw new Error("Code invalide ou désactivé");
+  return { role: data.role, code: data.code, restaurantId: data.restaurant_id, db };
+}
+
+export const listDeliveryZoneRates = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const db = await getDb();
+    const { data: rows, error } = await db.from("delivery_zone_rates").select("*").order("zone").order("quartier");
+    if (error) throw new Error("Impossible de charger les tarifs par quartier");
+    return rows ?? [];
+  });
+
+export const listActiveDeliveryNeighborhoods = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema }).parse(input))
+  .handler(async ({ data }) => {
+    const { db } = await requireCode(data.code);
+    const { data: rows, error } = await db.from("delivery_zone_rates").select("quartier,zone")
+      .eq("active", true).order("zone").order("quartier");
+    if (error) throw new Error("Impossible de charger les quartiers avec tarif");
+    return rows ?? [];
+  });
+
+export const saveDeliveryZoneRate = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema, rate: rateSchema }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const db = await getDb();
+    const { id, quartier, zone, baseFee, includedDistanceKm, perKmFee, nightSurcharge, accessibilitySurcharge, active } = data.rate;
+    const values = {
+      quartier: quartier.trim(), zone: zone.trim(), base_fee: baseFee,
+      included_distance_km: includedDistanceKm, per_km_fee: perKmFee,
+      night_surcharge: nightSurcharge, accessibility_surcharge: accessibilitySurcharge,
+      active, updated_at: new Date().toISOString(),
+    };
+    const query = id
+      ? db.from("delivery_zone_rates").update(values).eq("id", id)
+      : db.from("delivery_zone_rates").insert(values);
+    const { error } = await query;
+    if (error) throw new Error(error.code === "23505" ? "Ce quartier possède déjà un tarif." : "Impossible d'enregistrer ce tarif.");
+    return { ok: true };
+  });
+
+export const quoteDeliveryZoneRate = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({
+    code: codeSchema,
+    quartier: z.string().trim().min(1).max(100),
+    distanceKm: z.number().min(0).max(500),
+    night: z.boolean(),
+    difficultAccess: z.boolean(),
+  }).parse(input))
+  .handler(async ({ data }) => {
+    const { db } = await requireCode(data.code);
+    const { data: rows, error } = await db.from("delivery_zone_rates")
+      .select("quartier,zone,base_fee,included_distance_km,per_km_fee,night_surcharge,accessibility_surcharge")
+      .eq("active", true);
+    if (error) throw new Error("Impossible de calculer le tarif de livraison");
+    const rule = (rows ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.quartier));
+    if (!rule) throw new Error("Aucun tarif n'est configuré pour ce quartier.");
+    return calculateDeliveryRate(rule, data);
+  });
+
+export type DriverPaymentProfile = {
+  code: string;
+  name: string;
+  active: boolean;
+  affiliation: "independant" | "vivis";
+  vehicleType: string | null;
+  paymentMethod: "wave" | "especes";
+  paymentFrequency: "jour" | "semaine" | "mois" | "autre";
+  paymentOtherLabel: string | null;
+};
+
+export const listDriverPaymentProfiles = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const db = await getDb();
+    const { data: rows, error } = await db.from("access_codes")
+      .select("code,name,active,driver_affiliation,driver_vehicle_type,driver_payment_method,driver_payment_frequency,driver_payment_other_label")
+      .eq("role", "livreur").order("name");
+    if (error) throw new Error("Impossible de charger les livreurs");
+    return (rows ?? []).map((row) => ({
+      code: row.code,
+      name: row.name,
+      active: row.active,
+      affiliation: row.driver_affiliation as DriverPaymentProfile["affiliation"],
+      vehicleType: row.driver_vehicle_type,
+      paymentMethod: row.driver_payment_method as DriverPaymentProfile["paymentMethod"],
+      paymentFrequency: row.driver_payment_frequency as DriverPaymentProfile["paymentFrequency"],
+      paymentOtherLabel: row.driver_payment_other_label,
+    }));
+  });
+
+export const saveDriverPaymentPreferences = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({
+    code: codeSchema,
+    driverCode: codeSchema,
+    paymentMethod: z.enum(["wave", "especes"]),
+    paymentFrequency: z.enum(["jour", "semaine", "mois", "autre"]),
+    paymentOtherLabel: z.string().trim().max(80).nullable(),
+  }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const db = await getDb();
+    if (data.paymentFrequency === "autre" && !data.paymentOtherLabel?.trim()) throw new Error("Précisez la fréquence de paiement personnalisée");
+    const { data: row, error } = await db.from("access_codes").update({
+      driver_payment_method: data.paymentMethod,
+      driver_payment_frequency: data.paymentFrequency,
+      driver_payment_other_label: data.paymentFrequency === "autre" ? data.paymentOtherLabel?.trim() ?? null : null,
+    }).eq("code", data.driverCode.toUpperCase()).eq("role", "livreur").select("code").maybeSingle();
+    if (error || !row) throw new Error("Impossible d'enregistrer les préférences de paiement");
+    return { ok: true };
+  });
+
+export const listDriverPayouts = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema, driverCode: codeSchema }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const db = await getDb();
+    const { data: rows, error } = await db.from("driver_payouts").select("*")
+      .eq("driver_code", data.driverCode.toUpperCase()).order("paid_at", { ascending: false }).limit(100);
+    if (error) throw new Error("Impossible de charger les paiements enregistrés");
+    return rows ?? [];
+  });
+
+export const recordDriverPayout = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({
+    code: codeSchema,
+    driverCode: codeSchema,
+    amount: z.number().int().positive().max(1_000_000_000),
+    paymentMethod: z.enum(["wave", "especes"]),
+    frequency: z.enum(["jour", "semaine", "mois", "autre"]),
+    periodLabel: z.string().trim().max(80).nullable(),
+    periodStart: z.string().date(),
+    periodEnd: z.string().date(),
+    reference: z.string().trim().max(120).nullable(),
+    note: z.string().trim().max(200).nullable(),
+  }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const db = await getDb();
+    const { data: payoutId, error } = await db.rpc("admin_record_driver_payout", {
+      _driver_code: data.driverCode.toUpperCase(),
+      _amount: data.amount,
+      _payment_method: data.paymentMethod,
+      _frequency: data.frequency,
+      _period_label: data.periodLabel,
+      _period_start: data.periodStart,
+      _period_end: data.periodEnd,
+      _reference: data.reference,
+      _note: data.note,
+    });
+    if (error || !payoutId) throw new Error(error?.message ?? "Impossible d'enregistrer le paiement");
+    return { payoutId };
+  });
+
+export type FrequentCustomer = {
+  phone: string;
+  name: string;
+  orderCount: number;
+  lastOrderAt: string;
+  addresses: string[];
+};
+
+function normalizePhone(value: string) {
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 8) return "";
+  if (digits.startsWith("225")) return `+${digits}`;
+  return digits.length <= 10 ? `+225${digits}` : `+${digits}`;
+}
+
+function findPhone(value: string | null) {
+  if (!value) return "";
+  const matches = value.match(/\+?\d[\d\s().-]{6,}\d/g) ?? [];
+  for (const match of matches) {
+    const normalized = normalizePhone(match);
+    if (normalized) return normalized;
+  }
+  return "";
+}
+
+export const listFrequentCustomers = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema }).parse(input))
+  .handler(async ({ data }) => {
+    const viewer = await requireCode(data.code);
+    if (viewer.role !== "admin" && !["restaurateur", "restaurateur_equipe"].includes(viewer.role)) {
+      throw new Error("Carnet réservé à l'administration et aux restaurants");
+    }
+    if (viewer.role !== "admin" && !viewer.restaurantId) throw new Error("Restaurant non associé à ce profil");
+    const { db } = viewer;
+    const orders: { id: string; client_code: string; client_name: string; delivery_contact: string | null; address: string | null; created_at: string }[] = [];
+    for (let offset = 0; ; offset += 500) {
+      let query = db.from("orders").select("id,client_code,client_name,delivery_contact,address,created_at")
+        .order("created_at", { ascending: false }).range(offset, offset + 499);
+      if (viewer.role !== "admin") query = query.eq("restaurant_id", viewer.restaurantId!);
+      const { data: page, error } = await query;
+      if (error) throw new Error("Impossible de charger les contacts des clients");
+      orders.push(...(page ?? []));
+      if (!page || page.length < 500) break;
+    }
+
+    const codes = [...new Set(orders.map((order) => order.client_code))];
+    const phoneByCode = new Map<string, string>();
+    for (let offset = 0; offset < codes.length; offset += 500) {
+      const { data: rows, error } = await db.from("access_codes").select("code,account_phone")
+        .in("code", codes.slice(offset, offset + 500));
+      if (error) throw new Error("Impossible de charger les numéros des clients");
+      for (const row of rows ?? []) if (row.account_phone) phoneByCode.set(row.code, row.account_phone);
+    }
+
+    const groups = new Map<string, { name: string; orders: Set<string>; lastOrderAt: string; addresses: string[] }>();
+    for (const order of orders) {
+      const phone = findPhone(order.delivery_contact) || normalizePhone(phoneByCode.get(order.client_code) ?? "");
+      if (!phone) continue;
+      const group = groups.get(phone) ?? { name: order.client_name, orders: new Set<string>(), lastOrderAt: order.created_at, addresses: [] };
+      group.orders.add(order.id);
+      if (!group.name && order.client_name) group.name = order.client_name;
+      if (order.address && !group.addresses.includes(order.address)) group.addresses.push(order.address);
+      if (order.created_at > group.lastOrderAt) group.lastOrderAt = order.created_at;
+      groups.set(phone, group);
+    }
+    return [...groups].filter(([, group]) => group.orders.size > 1).map(([phone, group]) => ({
+      phone,
+      name: group.name,
+      orderCount: group.orders.size,
+      lastOrderAt: group.lastOrderAt,
+      addresses: group.addresses.slice(0, 5),
+    })).sort((left, right) => right.orderCount - left.orderCount || right.lastOrderAt.localeCompare(left.lastOrderAt));
+  });

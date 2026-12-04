@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { auth, rpc } = vi.hoisted(() => ({
+const { auth, updateUserById, rpc } = vi.hoisted(() => ({
   auth: { getUser: vi.fn() },
+  updateUserById: vi.fn(),
   rpc: vi.fn(),
 }));
 
@@ -15,7 +16,7 @@ vi.mock("@tanstack/react-start", () => ({
 }));
 vi.mock("@vercel/functions", () => ({ metric: vi.fn() }));
 vi.mock("@/integrations/supabase/client.server", () => ({
-  supabaseAdmin: { auth, rpc },
+  supabaseAdmin: { auth: { ...auth, admin: { updateUserById } }, rpc },
 }));
 
 import { ensureCustomerAccount } from "@/lib/access.functions";
@@ -32,12 +33,14 @@ describe("Customer account identity", () => {
           user_metadata: {
             family_name: "Diallo",
             given_name: "Awa",
+            full_name: "Diallo Awa",
             phone: "+2250700000000",
           },
         },
       },
       error: null,
     });
+    updateUserById.mockResolvedValue({ data: { user: {} }, error: null });
     rpc.mockResolvedValue({ data: "VV-CLDA26JA01", error: null });
   });
 
@@ -51,6 +54,7 @@ describe("Customer account identity", () => {
     });
 
     expect(auth.getUser).toHaveBeenCalledWith("verified-token");
+    expect(updateUserById).not.toHaveBeenCalled();
     expect(rpc).toHaveBeenCalledWith("create_customer_access_code", {
       _auth_user_id: "user-uuid",
       _email: "awa@example.com",
@@ -58,6 +62,76 @@ describe("Customer account identity", () => {
       _name: "Diallo Awa",
       _phone: "+2250700000000",
     });
+  });
+
+  it("uses signup details to repair missing auth metadata before resolving the client account", async () => {
+    auth.getUser.mockResolvedValue({
+      data: {
+        user: {
+          id: "user-uuid",
+          email: "awa@example.com",
+          phone: null,
+          user_metadata: { avatar_url: "https://example.com/avatar.png" },
+        },
+      },
+      error: null,
+    });
+
+    await expect(
+      ensureCustomerAccount({
+        data: {
+          accessToken: "verified-token",
+          profile: {
+            familyName: "Diallo",
+            givenName: "Awa",
+            phone: "+2250700000000",
+          },
+        },
+      }),
+    ).resolves.toEqual({
+      role: "client",
+      name: "Diallo Awa",
+      code: "VV-CLDA26JA01",
+    });
+
+    expect(updateUserById).toHaveBeenCalledWith("user-uuid", {
+      user_metadata: {
+        avatar_url: "https://example.com/avatar.png",
+        family_name: "Diallo",
+        given_name: "Awa",
+        full_name: "Diallo Awa",
+        phone: "+2250700000000",
+      },
+    });
+  });
+
+  it("does not create a VIVIS code when profile metadata cannot be saved", async () => {
+    auth.getUser.mockResolvedValue({
+      data: {
+        user: {
+          id: "user-uuid",
+          email: "awa@example.com",
+          phone: null,
+          user_metadata: {},
+        },
+      },
+      error: null,
+    });
+    updateUserById.mockResolvedValue({ error: new Error("metadata update failed") });
+
+    await expect(
+      ensureCustomerAccount({
+        data: {
+          accessToken: "verified-token",
+          profile: {
+            familyName: "Diallo",
+            givenName: "Awa",
+            phone: "+2250700000000",
+          },
+        },
+      }),
+    ).rejects.toThrow("Impossible d’enregistrer les informations du compte client.");
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("does not create a VIVIS code when the Supabase session is invalid", async () => {

@@ -44,6 +44,26 @@ export const splitOrderFee = (fee: number, driverShare: number, kind?: OrderKind
 
 export type Line = { productId: string; qty: number };
 export type OrderKind = "course" | "catalogue" | "bon" | "repas" | "restaurant" | "colis";
+export type PaymentMethod = "especes" | "wave" | "orange_money" | "mtn_momo" | "moov_money";
+export type PaymentTiming = "prepayes" | "livraison";
+export type CustomerDeliveryLocation = { address: string; lat: number | null; lng: number | null };
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  especes: "Espèces",
+  wave: "Wave",
+  orange_money: "Orange Money",
+  mtn_momo: "MTN MoMo",
+  moov_money: "Moov Money",
+};
+
+export const paymentDescription = (
+  timing?: PaymentTiming | null,
+  method?: PaymentMethod | null,
+) => {
+  if (!method) return null;
+  const label = PAYMENT_METHOD_LABELS[method];
+  return timing === "prepayes" ? `Direct au restaurant · ${label}` : `À la livraison · ${label}`;
+};
+
 export type Order = {
   id: string;
   client: string;
@@ -54,6 +74,7 @@ export type Order = {
   fee?: number;
   paidAt?: string;
   createdAt?: string;
+  archivedAt?: string | null;
   acceptedAt?: string | null;
   adminAssignedAt?: string | null;
   rating?: number | null;
@@ -79,6 +100,15 @@ export type Order = {
   pickupAddress?: string | null;
   pickupContact?: string | null;
   deliveryContact?: string | null;
+  paymentMode?: PaymentTiming | null;
+  paymentMethod?: PaymentMethod | null;
+  paymentStatus?: string | null;
+  paymentReference?: string | null;
+  gpsTrackingEnabled?: boolean;
+  driverLat?: number | null;
+  driverLng?: number | null;
+  driverLocationUpdatedAt?: string | null;
+  gpsTrack?: { lat: number; lng: number; capturedAt: string }[];
 };
 
 export const fcfa = (n: number) => new Intl.NumberFormat("fr-FR").format(Math.round(n)) + " F";
@@ -87,6 +117,77 @@ export const orderTotal = (lines: Line[], products: Product[] = PRODUCTS) =>
 
 export const KIND_LABELS: Record<OrderKind, string> = {
   bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course",
+};
+
+export type CustomerSpendingOrder = {
+  status: Order["status"];
+  goods?: number | null;
+  fee?: number | null;
+  kind?: string | null;
+  createdAt?: string | null;
+  paidAt?: string | null;
+};
+
+export type CustomerSpendingStats = {
+  paid: number;
+  total: number;
+  average: number;
+  last7Days: number;
+  byKind: { kind: OrderKind; label: string; count: number; amount: number }[];
+  byDay: { day: string; amount: number }[];
+};
+
+const isOrderKind = (kind: string | null | undefined): kind is OrderKind =>
+  typeof kind === "string" && Object.prototype.hasOwnProperty.call(KIND_LABELS, kind);
+
+const spendingDateKey = (value: string | null | undefined) => {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
+};
+
+export const customerSpendingStats = (
+  orders: CustomerSpendingOrder[],
+  now = new Date(),
+): CustomerSpendingStats => {
+  const paidOrders = orders.filter((order) => order.status === "payee");
+  const byKind = new Map<OrderKind, { count: number; amount: number }>();
+  const byDay = new Map<string, number>();
+  const total = paidOrders.reduce((sum, order) => sum + (order.goods ?? 0) + (order.fee ?? 0), 0);
+
+  for (const order of paidOrders) {
+    const kind = isOrderKind(order.kind) ? order.kind : "course";
+    const kindSummary = byKind.get(kind) ?? { count: 0, amount: 0 };
+    kindSummary.count += 1;
+    kindSummary.amount += (order.goods ?? 0) + (order.fee ?? 0);
+    byKind.set(kind, kindSummary);
+
+    const dateKey = spendingDateKey(order.paidAt ?? order.createdAt);
+    if (dateKey) byDay.set(dateKey, (byDay.get(dateKey) ?? 0) + (order.goods ?? 0) + (order.fee ?? 0));
+  }
+
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(today);
+    date.setUTCDate(today.getUTCDate() - (6 - index));
+    return {
+      day: date.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", timeZone: "UTC" }),
+      amount: byDay.get(date.toISOString().slice(0, 10)) ?? 0,
+    };
+  });
+
+  return {
+    paid: paidOrders.length,
+    total,
+    average: paidOrders.length ? Math.round(total / paidOrders.length) : 0,
+    last7Days: days.reduce((sum, day) => sum + day.amount, 0),
+    byKind: [...byKind].map(([kind, summary]) => ({
+      kind,
+      label: KIND_LABELS[kind],
+      ...summary,
+    })).sort((a, b) => b.amount - a.amount),
+    byDay: days,
+  };
 };
 
 export type DriverStats = {

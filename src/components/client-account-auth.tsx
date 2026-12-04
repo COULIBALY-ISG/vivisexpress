@@ -64,8 +64,13 @@ export function ClientAccountAuth({
     setMessage("");
   };
 
-  const completeSignIn = async (accessToken: string) => {
-    const account = await resolveAccount({ data: { accessToken } });
+  const completeSignIn = async (
+    accessToken: string,
+    profile?: { familyName: string; givenName: string; phone: string },
+  ) => {
+    const account = await resolveAccount({
+      data: profile ? { accessToken, profile } : { accessToken },
+    });
     onAuthenticated({ ...account, accountAuthenticated: true });
   };
 
@@ -81,6 +86,24 @@ export function ClientAccountAuth({
     setBusy(true);
     try {
       if (view === "signup") {
+        const profile = {
+          familyName: familyName.trim(),
+          givenName: givenName.trim(),
+          phone: normalizedPhone(phone),
+        };
+        const {
+          data: { session: currentSession },
+          error: sessionError,
+        } = await supabase.auth.getSession();
+        if (sessionError) throw sessionError;
+        if (
+          currentSession &&
+          currentSession.user.email?.trim().toLowerCase() === email.trim().toLowerCase()
+        ) {
+          await completeSignIn(currentSession.access_token, profile);
+          return;
+        }
+
         const { data, error: authError } = await supabase.auth.signUp({
           email: email.trim(),
           password,
@@ -95,7 +118,7 @@ export function ClientAccountAuth({
         });
         if (authError) throw authError;
         if (data.session) {
-          await completeSignIn(data.session.access_token);
+          await completeSignIn(data.session.access_token, profile);
         } else {
           setMessage(
             "Vérifiez votre adresse e-mail pour confirmer votre compte, puis connectez-vous.",
@@ -160,7 +183,16 @@ export function ClientAccountAuth({
       });
       if (authError) throw authError;
       if (!data.session) throw new Error("Aucune session n’a été créée. Vérifiez le code reçu.");
-      await completeSignIn(data.session.access_token);
+      await completeSignIn(
+        data.session.access_token,
+        view === "signup"
+          ? {
+              familyName: familyName.trim(),
+              givenName: givenName.trim(),
+              phone: normalizedPhone(phone),
+            }
+          : undefined,
+      );
     } catch (reason) {
       const delay = getRateLimitSeconds(reason);
       if (delay > 0) setCooldownSeconds(delay);

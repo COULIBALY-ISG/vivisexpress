@@ -13,6 +13,7 @@ export type Database = {
           code: string;
           created_at: string;
           driver_birth_date: string | null;
+          driver_affiliation: string;
           driver_emergency_name: string | null;
           driver_emergency_phone: string | null;
           driver_identity_document_path: string | null;
@@ -27,6 +28,9 @@ export type Database = {
           driver_nationality: string | null;
           driver_phone: string | null;
           driver_profile_photo_path: string | null;
+          driver_payment_frequency: string;
+          driver_payment_method: string;
+          driver_payment_other_label: string | null;
           driver_vehicle_registration: string | null;
           driver_vehicle_type: string | null;
           name: string;
@@ -43,6 +47,7 @@ export type Database = {
           code: string;
           created_at?: string;
           driver_birth_date?: string | null;
+          driver_affiliation?: string;
           driver_emergency_name?: string | null;
           driver_emergency_phone?: string | null;
           driver_identity_document_path?: string | null;
@@ -57,6 +62,9 @@ export type Database = {
           driver_nationality?: string | null;
           driver_phone?: string | null;
           driver_profile_photo_path?: string | null;
+          driver_payment_frequency?: string;
+          driver_payment_method?: string;
+          driver_payment_other_label?: string | null;
           driver_vehicle_registration?: string | null;
           driver_vehicle_type?: string | null;
           name: string;
@@ -72,6 +80,7 @@ export type Database = {
           code?: string;
           created_at?: string;
           driver_birth_date?: string | null;
+          driver_affiliation?: string;
           driver_emergency_name?: string | null;
           driver_emergency_phone?: string | null;
           driver_identity_document_path?: string | null;
@@ -86,6 +95,9 @@ export type Database = {
           driver_nationality?: string | null;
           driver_phone?: string | null;
           driver_profile_photo_path?: string | null;
+          driver_payment_frequency?: string;
+          driver_payment_method?: string;
+          driver_payment_other_label?: string | null;
           driver_vehicle_registration?: string | null;
           driver_vehicle_type?: string | null;
           name?: string;
@@ -101,6 +113,165 @@ export type Database = {
             referencedColumns: ["id"];
           },
         ];
+      };
+      customer_delivery_locations: {
+        Row: {
+          address: string;
+          client_code: string;
+          lat: number | null;
+          lng: number | null;
+          updated_at: string;
+        };
+        Insert: {
+          address?: string;
+          client_code: string;
+          lat?: number | null;
+          lng?: number | null;
+          updated_at?: string;
+        };
+        Update: {
+          address?: string;
+          client_code?: string;
+          lat?: number | null;
+          lng?: number | null;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "customer_delivery_locations_client_code_fkey";
+            columns: ["client_code"];
+            isOneToOne: true;
+            referencedRelation: "access_codes";
+            referencedColumns: ["code"];
+          },
+        ];
+      };
+      order_driver_locations: {
+        Row: {
+          captured_at: string;
+          id: number;
+          lat: number;
+          lng: number;
+          order_id: string;
+        };
+        Insert: {
+          captured_at?: string;
+          id?: number;
+          lat: number;
+          lng: number;
+          order_id: string;
+        };
+        Update: {
+          captured_at?: string;
+          id?: number;
+          lat?: number;
+          lng?: number;
+          order_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "order_driver_locations_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      admin_order_events: {
+        Row: {
+          client_name: string;
+          client_code: string | null;
+          created_at: string;
+          driver_code: string | null;
+          event_type: string;
+          id: number;
+          kind: string;
+          order_id: string;
+          order_ref: string;
+          payment_status: string | null;
+          previous_payment_status: string | null;
+          previous_restaurant_status: string | null;
+          previous_status: string | null;
+          restaurant_id: string | null;
+          restaurant_status: string | null;
+          status: string;
+        };
+        Insert: {
+          client_name: string;
+          client_code?: string | null;
+          created_at?: string;
+          driver_code?: string | null;
+          event_type: string;
+          id?: number;
+          kind: string;
+          order_id: string;
+          order_ref: string;
+          payment_status?: string | null;
+          previous_payment_status?: string | null;
+          previous_restaurant_status?: string | null;
+          previous_status?: string | null;
+          restaurant_id?: string | null;
+          restaurant_status?: string | null;
+          status: string;
+        };
+        Update: {
+          client_name?: string;
+          client_code?: string | null;
+          created_at?: string;
+          driver_code?: string | null;
+          event_type?: string;
+          id?: number;
+          kind?: string;
+          order_id?: string;
+          order_ref?: string;
+          payment_status?: string | null;
+          previous_payment_status?: string | null;
+          previous_restaurant_status?: string | null;
+          previous_status?: string | null;
+          restaurant_id?: string | null;
+          restaurant_status?: string | null;
+          status?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "admin_order_events_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      supplier_stock_events: {
+        Row: {
+          created_at: string;
+          depot_id: string;
+          event_type: string;
+          id: number;
+          previous_quantity: number | null;
+          product_id: string;
+          quantity: number;
+        };
+        Insert: {
+          created_at?: string;
+          depot_id: string;
+          event_type: string;
+          id?: number;
+          previous_quantity?: number | null;
+          product_id: string;
+          quantity: number;
+        };
+        Update: {
+          created_at?: string;
+          depot_id?: string;
+          event_type?: string;
+          id?: number;
+          previous_quantity?: number | null;
+          product_id?: string;
+          quantity?: number;
+        };
+        Relationships: [];
       };
       access_code_counters: {
         Row: {
@@ -234,6 +405,96 @@ export type Database = {
           driver_share_percent?: number;
           id?: string;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
+      delivery_zone_rates: {
+        Row: {
+          accessibility_surcharge: number;
+          active: boolean;
+          base_fee: number;
+          created_at: string;
+          id: string;
+          included_distance_km: number;
+          night_surcharge: number;
+          per_km_fee: number;
+          quartier: string;
+          updated_at: string;
+          zone: string;
+        };
+        Insert: {
+          accessibility_surcharge?: number;
+          active?: boolean;
+          base_fee?: number;
+          created_at?: string;
+          id?: string;
+          included_distance_km?: number;
+          night_surcharge?: number;
+          per_km_fee?: number;
+          quartier: string;
+          updated_at?: string;
+          zone: string;
+        };
+        Update: {
+          accessibility_surcharge?: number;
+          active?: boolean;
+          base_fee?: number;
+          created_at?: string;
+          id?: string;
+          included_distance_km?: number;
+          night_surcharge?: number;
+          per_km_fee?: number;
+          quartier?: string;
+          updated_at?: string;
+          zone?: string;
+        };
+        Relationships: [];
+      };
+      driver_payouts: {
+        Row: {
+          amount: number;
+          driver_code: string;
+          frequency: string;
+          id: string;
+          note: string | null;
+          paid_at: string;
+          paid_by: string;
+          payment_method: string;
+          period_end: string;
+          period_label: string | null;
+          period_start: string;
+          reference: string | null;
+          wallet_adjustment_id: string;
+        };
+        Insert: {
+          amount: number;
+          driver_code: string;
+          frequency: string;
+          id?: string;
+          note?: string | null;
+          paid_at?: string;
+          paid_by?: string;
+          payment_method: string;
+          period_end: string;
+          period_label?: string | null;
+          period_start: string;
+          reference?: string | null;
+          wallet_adjustment_id: string;
+        };
+        Update: {
+          amount?: number;
+          driver_code?: string;
+          frequency?: string;
+          id?: string;
+          note?: string | null;
+          paid_at?: string;
+          paid_by?: string;
+          payment_method?: string;
+          period_end?: string;
+          period_label?: string | null;
+          period_start?: string;
+          reference?: string | null;
+          wallet_adjustment_id?: string;
         };
         Relationships: [];
       };
@@ -420,22 +681,32 @@ export type Database = {
           admin_assigned_by: string | null;
           address: string | null;
           alerted_at: string | null;
+          archived_at: string | null;
           client_code: string;
           client_name: string;
           code_confirmation_livraison: string | null;
           commission_vivis: number;
           created_at: string;
           delai_preparation_minutes: number | null;
+          delivery_difficult_access: boolean;
           delivery_contact: string | null;
+          delivery_distance_km: number | null;
           delivery_distributor_amount: number | null;
           delivery_driver_amount: number | null;
           delivery_driver_share_percent: number | null;
+          delivery_night: boolean;
+          delivery_quartier: string | null;
+          delivery_zone: string | null;
           delivery_vivis_amount: number | null;
+          driver_lat: number | null;
           description: string | null;
           driver_code: string | null;
+          driver_location_updated_at: string | null;
+          driver_lng: number | null;
           driver_name: string | null;
           estimation_preparation_minutes: number | null;
           fee: number;
+          gps_tracking_enabled: boolean;
           goods: number;
           heure_acceptation: string | null;
           heure_cloture: string | null;
@@ -452,6 +723,7 @@ export type Database = {
           paid_at: string | null;
           paiement_mode: string;
           paiement_statut: string;
+          payment_method: string | null;
           part_restaurant: number;
           payment_reference: string | null;
           pickup_address: string | null;
@@ -472,22 +744,32 @@ export type Database = {
           admin_assigned_by?: string | null;
           address?: string | null;
           alerted_at?: string | null;
+          archived_at?: string | null;
           client_code: string;
           client_name: string;
           code_confirmation_livraison?: string | null;
           commission_vivis?: number;
           created_at?: string;
           delai_preparation_minutes?: number | null;
+          delivery_difficult_access?: boolean;
           delivery_contact?: string | null;
+          delivery_distance_km?: number | null;
           delivery_distributor_amount?: number | null;
           delivery_driver_amount?: number | null;
           delivery_driver_share_percent?: number | null;
+          delivery_night?: boolean;
+          delivery_quartier?: string | null;
+          delivery_zone?: string | null;
           delivery_vivis_amount?: number | null;
+          driver_lat?: number | null;
           description?: string | null;
           driver_code?: string | null;
+          driver_location_updated_at?: string | null;
+          driver_lng?: number | null;
           driver_name?: string | null;
           estimation_preparation_minutes?: number | null;
           fee?: number;
+          gps_tracking_enabled?: boolean;
           goods?: number;
           heure_acceptation?: string | null;
           heure_cloture?: string | null;
@@ -504,6 +786,7 @@ export type Database = {
           paid_at?: string | null;
           paiement_mode?: string;
           paiement_statut?: string;
+          payment_method?: string | null;
           part_restaurant?: number;
           payment_reference?: string | null;
           pickup_address?: string | null;
@@ -523,22 +806,32 @@ export type Database = {
           admin_assigned_by?: string | null;
           address?: string | null;
           alerted_at?: string | null;
+          archived_at?: string | null;
           client_code?: string;
           client_name?: string;
           code_confirmation_livraison?: string | null;
           commission_vivis?: number;
           created_at?: string;
           delai_preparation_minutes?: number | null;
+          delivery_difficult_access?: boolean;
           delivery_contact?: string | null;
+          delivery_distance_km?: number | null;
           delivery_distributor_amount?: number | null;
           delivery_driver_amount?: number | null;
           delivery_driver_share_percent?: number | null;
+          delivery_night?: boolean;
+          delivery_quartier?: string | null;
+          delivery_zone?: string | null;
           delivery_vivis_amount?: number | null;
+          driver_lat?: number | null;
           description?: string | null;
           driver_code?: string | null;
+          driver_location_updated_at?: string | null;
+          driver_lng?: number | null;
           driver_name?: string | null;
           estimation_preparation_minutes?: number | null;
           fee?: number;
+          gps_tracking_enabled?: boolean;
           goods?: number;
           heure_acceptation?: string | null;
           heure_cloture?: string | null;
@@ -555,6 +848,7 @@ export type Database = {
           paid_at?: string | null;
           paiement_mode?: string;
           paiement_statut?: string;
+          payment_method?: string | null;
           part_restaurant?: number;
           payment_reference?: string | null;
           pickup_address?: string | null;
@@ -963,6 +1257,42 @@ export type Database = {
         };
         Returns: Json;
       };
+      creer_commande_restaurant_avec_paiement: {
+        Args: {
+          _address: string;
+          _code: string;
+          _coordinates: Json;
+          _delivery_contact: string;
+          _delivery_fee: number;
+          _lines: Json;
+          _payment_method: string;
+          _payment_mode: string;
+          _payment_reference: string | null;
+          _restaurant_id: string;
+        };
+        Returns: Json;
+      };
+      creer_commande_restaurant_tarife_avec_paiement: {
+        Args: {
+          _address: string;
+          _calculated_delivery_fee: number;
+          _code: string;
+          _coordinates: Json;
+          _delivery_contact: string;
+          _delivery_difficult_access: boolean;
+          _delivery_distance_km: number;
+          _delivery_fee: number;
+          _delivery_night: boolean;
+          _delivery_quartier: string;
+          _delivery_zone: string;
+          _lines: Json;
+          _payment_method: string;
+          _payment_mode: string;
+          _payment_reference: string | null;
+          _restaurant_id: string;
+        };
+        Returns: Json;
+      };
       assign_order_to_driver: {
         Args: { _driver_code: string; _order_id: string };
         Returns: { driver_name: string; ref: string }[];
@@ -990,6 +1320,21 @@ export type Database = {
         };
         Returns: number;
       };
+      admin_record_driver_payout: {
+        Args: {
+          _amount: number;
+          _driver_code: string;
+          _frequency: string;
+          _note?: string | null;
+          _payment_method: string;
+          _period_end: string;
+          _period_label: string | null;
+          _period_start: string;
+          _reference?: string | null;
+        };
+        Returns: string;
+      };
+      archive_daily_orders: { Args: Record<PropertyKey, never>; Returns: number };
       expirer_commandes_restaurant: { Args: Record<PropertyKey, never>; Returns: number };
       restaurant_action: {
         Args: { _action: string; _code: string; _minutes?: number; _order_id: string };
@@ -997,6 +1342,10 @@ export type Database = {
       };
       transition_livraison_restaurant: {
         Args: { _action: string; _code: string; _code_confirmation?: string; _order_id: string };
+        Returns: boolean;
+      };
+      record_driver_order_location: {
+        Args: { _driver_code: string; _lat: number; _lng: number; _order_id: string };
         Returns: boolean;
       };
     };

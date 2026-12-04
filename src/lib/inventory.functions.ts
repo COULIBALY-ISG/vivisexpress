@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { DEPOTS, PRODUCTS } from "@/lib/vivis";
+import type { Database } from "@/integrations/supabase/types";
 
 const codeSchema = z.string().trim().min(1).max(64);
 async function identify(code: string) {
@@ -55,4 +56,27 @@ export const saveStock = createServerFn({ method: "POST" })
     const { error } = await db.from("depot_stock").upsert({ depot_id: data.depotId, product_id: data.productId, quantity: data.quantity, updated_at: new Date().toISOString() }, { onConflict: "depot_id,product_id" });
     if (error) throw new Error("Impossible d'enregistrer le stock");
     return { ok: true };
+  });
+
+export type SupplierStockEvent = Database["public"]["Tables"]["supplier_stock_events"]["Row"];
+
+export const listSupplierStockNotifications = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema, afterId: z.number().int().min(0).default(0) }).parse(input))
+  .handler(async ({ data }) => {
+    const { db, role } = await identify(data.code);
+    if (role !== "fournisseur") throw new Error("Réservé au fournisseur");
+
+    const events: SupplierStockEvent[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: rows, error } = await db.from("supplier_stock_events")
+        .select("id,depot_id,product_id,previous_quantity,quantity,event_type,created_at")
+        .eq("depot_id", "d2")
+        .gt("id", data.afterId)
+        .order("id", { ascending: true })
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger les alertes de stock");
+      events.push(...(rows ?? []));
+      if (!rows || rows.length < 500) break;
+    }
+    return events;
   });

@@ -15,15 +15,22 @@ export const Route = createFileRoute("/api/public/jobs/unaccepted-orders")({
         const cutoff = new Date(Date.now() - 3 * 60 * 1000).toISOString();
         // Claim orders atomically so each one alerts only once.
         const { data: orders, error } = await db.from("orders").update({ alerted_at: new Date().toISOString() })
-          .eq("status", "nouvelle").is("alerted_at", null).lt("created_at", cutoff).select("ref,client_code,client_name");
+          .eq("status", "nouvelle").is("alerted_at", null).lt("created_at", cutoff).select("ref,client_name,restaurant_id");
         if (error) return Response.json({ error: error.message }, { status: 500 });
         const lovableKey = process.env["LOVABLE_API_KEY"], fcmKey = process.env["FIREBASE_MESSAGING_API_KEY"];
         if (!orders?.length || !lovableKey || !fcmKey) return Response.json({ alerted: orders?.length ?? 0 });
         let sent = 0;
         for (const o of orders) {
-          const { data: tokens } = await db.from("push_tokens").select("token,owner").in("owner", [o.client_code, "ADMIN"]);
+          const recipientCodes = ["ADMIN"];
+          if (o.restaurant_id) {
+            const { data: restaurantUsers } = await db.from("access_codes").select("code")
+              .eq("restaurant_id", o.restaurant_id).eq("active", true)
+              .in("role", ["restaurant", "restaurateur", "restaurateur_equipe"]);
+            recipientCodes.push(...(restaurantUsers ?? []).map((user) => user.code));
+          }
+          const { data: tokens } = await db.from("push_tokens").select("token,owner").in("owner", recipientCodes);
           for (const t of tokens ?? []) {
-            const body = t.owner === "ADMIN" ? `La commande ${o.ref} de ${o.client_name} n'a été acceptée par aucun livreur depuis 3 minutes.` : `Votre commande ${o.ref} n'a été acceptée par aucun livreur depuis 3 minutes.`;
+            const body = `La commande ${o.ref} de ${o.client_name} n'a été acceptée par aucun livreur depuis 3 minutes.`;
             const res = await fetch(`${GATEWAY_URL}/v1/projects/_/messages:send`, {
               method: "POST",
               headers: { Authorization: `Bearer ${lovableKey}`, "X-Connection-Api-Key": fcmKey, "Content-Type": "application/json" },

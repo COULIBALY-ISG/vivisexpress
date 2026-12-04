@@ -2,9 +2,25 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { Json } from "@/integrations/supabase/types";
 import { createRegisteredAccessCode } from "@/lib/access-code-generator";
+import { calculateDeliveryRate, normalizeNeighborhood } from "@/lib/delivery-pricing";
 import { businessCodeInitials } from "@/lib/access-code-format";
+import type { PaymentMethod, PaymentTiming } from "@/lib/vivis";
 
 const codeSchema = z.string().trim().min(1).max(64);
+const commissionPercentSchema = z
+  .number()
+  .min(0, "La commission doit être comprise entre 0 % et 15 %.")
+  .max(15, "La commission doit être comprise entre 0 % et 15 %.");
+
+const paymentMethodForProvider = (provider: string | null | undefined): PaymentMethod | null => {
+  switch (provider) {
+    case "Wave": return "wave";
+    case "Orange Money": return "orange_money";
+    case "MTN MoMo": return "mtn_momo";
+    case "Moov Money": return "moov_money";
+    default: return null;
+  }
+};
 
 async function identify(code: string) {
   const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
@@ -47,7 +63,7 @@ export const listRestaurants = createServerFn({ method: "POST" })
     const me = data.code ? await identify(data.code) : null;
     let restaurantsQuery = db
       .from("restaurants")
-      .select("id,nom,description,logo_url,quartier,adresse,repere,latitude,longitude,horaires,statut,ouvert")
+      .select("id,nom,description,logo_url,quartier,adresse,repere,latitude,longitude,horaires,statut,ouvert,mobile_money_fournisseur,mobile_money_numero")
       .in("statut", ["actif", "ferme"]);
     if (me && ["restaurateur", "restaurateur_equipe"].includes(me.role)) {
       if (!me.restaurantId) return [];
@@ -55,7 +71,11 @@ export const listRestaurants = createServerFn({ method: "POST" })
     }
     const { data: rows, error } = await restaurantsQuery.order("nom");
     if (error) throw new Error("Impossible de charger les restaurants");
-    return rows ?? [];
+    return (rows ?? []).map((restaurant) =>
+      me?.role === "client"
+        ? restaurant
+        : { ...restaurant, mobile_money_fournisseur: null, mobile_money_numero: null },
+    );
   });
 
 export const listAdminRestaurants = createServerFn({ method: "POST" })
@@ -95,7 +115,7 @@ export const createRestaurant = createServerFn({ method: "POST" })
         longitude: z.number().min(-180).max(180).nullable().default(null),
         moneyProvider: z.enum(["Orange Money", "MTN MoMo", "Moov Money", "Wave"]).optional(),
         moneyNumber: z.string().trim().max(30).default(""),
-        commissionPercent: z.number().min(10).max(15).default(12),
+        commissionPercent: commissionPercentSchema.default(12),
         payoutMode: z.enum(["quotidien", "hebdomadaire"]).default("hebdomadaire"),
       })
       .parse(value),
@@ -157,7 +177,7 @@ export const updateRestaurantAdmin = createServerFn({ method: "POST" })
         code: codeSchema,
         restaurantId: z.string().uuid(),
         status: z.enum(["en_attente", "actif", "ferme", "suspendu"]),
-        commissionPercent: z.number().min(10).max(15),
+        commissionPercent: commissionPercentSchema,
         payoutMode: z.enum(["quotidien", "hebdomadaire"]),
       })
       .parse(value),
@@ -243,8 +263,16 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
         lat: z.number().min(-90).max(90).nullable().default(null),
         lng: z.number().min(-180).max(180).nullable().default(null),
         deliveryContact: z.string().trim().min(5).max(80),
-        paiementMode: z.literal("livraison"),
+        paiementMode: z.enum(["prepayes", "livraison"]),
+        paymentMethod: z.enum(["especes", "wave", "orange_money", "mtn_momo", "moov_money"]).default("especes"),
+        paymentReference: z.string().trim().min(2).max(100).optional(),
         deliveryFee: z.number().int().min(0).max(100_000).optional(),
+        deliveryPricing: z.object({
+          quartier: z.string().trim().min(1).max(100),
+          distanceKm: z.number().min(0).max(500),
+          night: z.boolean(),
+          difficultAccess: z.boolean(),
+        }).optional(),
         lines: z
           .array(
             z.object({
@@ -266,18 +294,66 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
     }
     const managesRestaurant = ["restaurateur", "restaurateur_equipe"].includes(me.role);
     let deliveryFeeForOrder: number | null = null;
+    let deliveryQuote: ReturnType<typeof calculateDeliveryRate> | null = null;
+    if (data.paiementMode === "prepayes" && me.role !== "client") {
+      throw new Error("Le paiement direct au restaurant est réservé aux clients");
+    }
+    if (data.paiementMode === "prepayes") {
+      const { data: paymentAccount, error: paymentAccountError } = await me.db
+        .from("restaurants")
+        .select("mobile_money_fournisseur,mobile_money_numero")
+        .eq("id", data.restaurantId)
+        .maybeSingle();
+      if (paymentAccountError || !paymentAccount) throw new Error("Impossible de vérifier le moyen de paiement du restaurant");
+      const configuredMethod = paymentMethodForProvider(paymentAccount.mobile_money_fournisseur);
+      if (!configuredMethod || !paymentAccount.mobile_money_numero?.trim()) {
+        throw new Error("Ce restaurant n'a pas configuré de paiement mobile direct");
+      }
+      if (data.paymentMethod !== configuredMethod) {
+        throw new Error("Choisissez le moyen de paiement configuré par le restaurant");
+      }
+      if (!data.paymentReference) throw new Error("Saisissez la référence du transfert effectué au restaurant");
+    }
+    if (!managesRestaurant && data.paiementMode === "livraison" && !["especes", "wave"].includes(data.paymentMethod)) {
+      throw new Error("À la livraison, choisissez les espèces ou Wave");
+    }
+    if (data.paiementMode === "livraison" && data.paymentReference) {
+      throw new Error("La référence du paiement à la livraison sera saisie par le livreur");
+    }
     if (managesRestaurant) {
       if (me.restaurantId !== data.restaurantId) {
         throw new Error("Vous pouvez uniquement commander le menu de votre restaurant");
       }
-      if (data.deliveryFee === undefined) {
+      if (data.deliveryFee === undefined && !data.deliveryPricing) {
         throw new Error("Choisissez les frais de livraison");
       }
-      deliveryFeeForOrder = data.deliveryFee;
+      if (data.deliveryFee !== undefined && data.deliveryPricing) {
+        throw new Error("Choisissez un seul mode de calcul des frais de livraison");
+      }
+      deliveryFeeForOrder = data.deliveryFee ?? null;
     } else if (data.deliveryFee !== undefined) {
       throw new Error("Les frais de livraison sont calculés automatiquement");
     }
-    const { data: order, error } = await me.db.rpc("creer_commande_restaurant", {
+    if (!data.deliveryPricing) {
+      const { data: activeRate, error: activeRateError } = await me.db.from("delivery_zone_rates")
+        .select("id").eq("active", true).limit(1).maybeSingle();
+      if (activeRateError) throw new Error("Impossible de vérifier les tarifs de livraison");
+      if (activeRate) throw new Error("Sélectionnez le quartier et le tarif de livraison configurés par l’administration");
+    }
+    if (data.deliveryPricing) {
+      if (!data.address.toLocaleLowerCase("fr").includes(data.deliveryPricing.quartier.toLocaleLowerCase("fr"))) {
+        throw new Error("Le quartier du tarif doit correspondre à l’adresse de livraison");
+      }
+      const { data: rates, error: rateError } = await me.db.from("delivery_zone_rates")
+        .select("quartier,zone,base_fee,included_distance_km,per_km_fee,night_surcharge,accessibility_surcharge")
+        .eq("active", true);
+      if (rateError) throw new Error("Impossible de vérifier le tarif de livraison");
+      const rule = (rates ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.deliveryPricing!.quartier));
+      if (!rule) throw new Error("Aucun tarif actif n’est configuré pour ce quartier");
+      deliveryQuote = calculateDeliveryRate(rule, data.deliveryPricing);
+      if (deliveryQuote.fee > 100_000) throw new Error("Le tarif calculé dépasse la limite autorisée");
+    }
+    const rpcArgs = {
       _code: me.code,
       _restaurant_id: data.restaurantId,
       _address: data.address,
@@ -286,13 +362,26 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
       _payment_mode: data.paiementMode,
       // The RPC computes customer fees from its server-side tiers; this value is used only for restaurateurs.
       _delivery_fee: deliveryFeeForOrder ?? 0,
+      _payment_method: data.paymentMethod,
+      _payment_reference: data.paymentReference ?? null,
       _lines: data.lines.map((line) => ({
         plat_id: line.platId,
         quantity: line.quantity,
         option_ids: line.optionIds,
         note: line.note,
       })),
-    });
+    };
+    const { data: order, error } = deliveryQuote
+      ? await me.db.rpc("creer_commande_restaurant_tarife_avec_paiement", {
+          ...rpcArgs,
+          _calculated_delivery_fee: deliveryQuote.fee,
+          _delivery_quartier: deliveryQuote.quartier,
+          _delivery_zone: deliveryQuote.zone,
+          _delivery_distance_km: deliveryQuote.distanceKm,
+          _delivery_night: Boolean(data.deliveryPricing?.night),
+          _delivery_difficult_access: Boolean(data.deliveryPricing?.difficultAccess),
+        })
+      : await me.db.rpc("creer_commande_restaurant_avec_paiement", rpcArgs);
     if (error || !order || typeof order !== "object" || Array.isArray(order)) {
       throw new Error(error?.message ?? "Impossible de créer la commande restaurant");
     }
@@ -317,6 +406,28 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
       }
     }
     return { id, ref, goods, fee };
+  });
+
+export const confirmRestaurantPayment = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ code: codeSchema, orderId: z.string().uuid() }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    if (me.role !== "restaurateur") {
+      throw new Error("La confirmation du paiement est réservée au responsable du restaurant");
+    }
+    const { data: rows, error } = await me.db.from("orders")
+      .update({ paiement_statut: "payes" })
+      .eq("id", data.orderId)
+      .eq("restaurant_id", me.restaurantId)
+      .eq("type_commande", "restaurant")
+      .eq("paiement_mode", "prepayes")
+      .eq("paiement_statut", "en_attente")
+      .in("payment_method", ["wave", "orange_money", "mtn_momo", "moov_money"])
+      .not("payment_reference", "is", null)
+      .select("id");
+    if (error) throw new Error("Impossible de confirmer ce paiement");
+    if (!rows?.length) throw new Error("Référence absente ou paiement déjà confirmé");
+    return { ok: true };
   });
 
 export const restaurantAction = createServerFn({ method: "POST" })
@@ -390,14 +501,14 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
     const ordersQuery = me.db.from("orders");
     const result = await (me.role === "restaurateur_equipe"
       ? ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
+          .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
           .neq("client_code", me.code)
           .order("created_at", { ascending: false })
           .limit(200)
       : ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,goods,fee,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
+          .select("id,ref,client_name,status,statut_preparation,goods,fee,paiement_mode,payment_method,paiement_statut,payment_reference,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
           .neq("client_code", me.code)
@@ -405,7 +516,11 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
           .limit(200));
     const { data: rows, error } = result;
     if (error) throw new Error("Impossible de charger les commandes");
-    return rows ?? [];
+    return (rows ?? []).map((row) => ({
+      ...row,
+      paiement_mode: row.paiement_mode as PaymentTiming,
+      payment_method: row.payment_method as PaymentMethod | null,
+    }));
   });
 
 export const getRestaurantSettlements = createServerFn({ method: "POST" })

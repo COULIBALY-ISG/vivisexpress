@@ -3,7 +3,7 @@ import { orderTotal } from "@/lib/vivis";
 const { db } = vi.hoisted(() => ({ db: { from: vi.fn() } }));
 vi.mock("@tanstack/react-start", () => ({ createServerFn: () => ({ inputValidator: (validate: (input: unknown) => unknown) => ({ handler: (handler: (args: { data: unknown }) => unknown) => (args: { data: unknown }) => handler({ data: validate(args.data) }) }) }) }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
-import { addProduct, saveStock, getInventory } from "@/lib/inventory.functions";
+import { addProduct, saveStock, getInventory, listSupplierStockNotifications } from "@/lib/inventory.functions";
 
 function identifyAs(role: string, active = true) {
   db.from.mockReturnValueOnce({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { role, active }, error: null }) }) }) });
@@ -38,6 +38,37 @@ describe("Persistent inventory", () => {
     identifyAs("fournisseur"); const upsert = vi.fn().mockResolvedValue({ error: null }); db.from.mockReturnValueOnce({ upsert });
     await saveStock({ data: { code: "TEST", depotId: "d2", productId: "p1", quantity: 0 } });
     expect(upsert).toHaveBeenCalledWith(expect.objectContaining({ depot_id: "d2", quantity: 0 }), expect.anything());
+  });
+  it("lets a supplier read only the stock alerts for their depot", async () => {
+    const eventsQuery = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      gt: vi.fn(),
+      order: vi.fn(),
+      range: vi.fn().mockResolvedValue({
+        data: [{ id: 8, depot_id: "d2", product_id: "p1", previous_quantity: 16, quantity: 12, event_type: "low_stock", created_at: "2026-12-04T14:30:00.000Z" }],
+        error: null,
+      }),
+    };
+    for (const method of [eventsQuery.select, eventsQuery.eq, eventsQuery.gt, eventsQuery.order]) method.mockReturnValue(eventsQuery);
+    identifyAs("fournisseur");
+    db.from.mockReturnValueOnce(eventsQuery);
+
+    await expect(listSupplierStockNotifications({ data: { code: "TEST", afterId: 7 } }))
+      .resolves.toEqual([expect.objectContaining({ id: 8, product_id: "p1", event_type: "low_stock" })]);
+
+    expect(db.from).toHaveBeenCalledWith("supplier_stock_events");
+    expect(eventsQuery.eq).toHaveBeenCalledWith("depot_id", "d2");
+    expect(eventsQuery.gt).toHaveBeenCalledWith("id", 7);
+  });
+  it("does not expose supplier stock alerts to other profiles", async () => {
+    identifyAs("client");
+
+    await expect(listSupplierStockNotifications({ data: { code: "TEST", afterId: 0 } }))
+      .rejects.toThrow("Réservé au fournisseur");
+
+    expect(db.from).toHaveBeenCalledTimes(1);
+    expect(db.from).not.toHaveBeenCalledWith("supplier_stock_events");
   });
   it.each([-1, 1.5])("rejects invalid stock %s without database writes", async (quantity) => {
     expect(() => saveStock({ data: { code: "TEST", depotId: "d1", productId: "p1", quantity } })).toThrow();

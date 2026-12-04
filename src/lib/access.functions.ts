@@ -6,6 +6,15 @@ import { createRegisteredAccessCode } from "@/lib/access-code-generator";
 
 const ROLES = ["distributeur", "fournisseur", "livreur", "client", "restaurant", "restaurateur", "restaurateur_equipe", "particulier"] as const;
 
+function metadataText(metadata: Record<string, unknown>, key: string) {
+  const value = metadata[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function normalizedPhone(phone: string) {
+  return phone.replace(/[\s()-]/g, "");
+}
+
 async function isAdmin(code: string) {
   const { createHash, timingSafeEqual } = await import("node:crypto");
   const expected = process.env["ADMIN_CODE"];
@@ -33,7 +42,20 @@ export const loginWithCode = createServerFn({ method: "POST" })
   });
 
 export const ensureCustomerAccount = createServerFn({ method: "POST" })
-  .inputValidator((d) => z.object({ accessToken: z.string().min(1).max(8192) }).parse(d))
+  .inputValidator((d) =>
+    z
+      .object({
+        accessToken: z.string().min(1).max(8192),
+        profile: z
+          .object({
+            familyName: z.string().trim().min(1).max(40),
+            givenName: z.string().trim().min(1).max(40),
+            phone: z.string().regex(/^\+[1-9]\d{7,14}$/),
+          })
+          .optional(),
+      })
+      .parse(d),
+  )
   .handler(async ({ data }) => {
     const startedAt = performance.now();
     try {
@@ -41,17 +63,43 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
       const { data: authData, error: authError } = await supabaseAdmin.auth.getUser(data.accessToken);
       if (authError || !authData.user) throw new Error("Session client invalide. Reconnectez-vous.");
 
-      const metadata = authData.user.user_metadata;
-      const familyName =
-        typeof metadata["family_name"] === "string" ? metadata["family_name"].trim() : "";
-      const givenName =
-        typeof metadata["given_name"] === "string" ? metadata["given_name"].trim() : "";
+      const metadata = authData.user.user_metadata ?? {};
+      const familyName = metadataText(metadata, "family_name") || data.profile?.familyName || "";
+      const givenName = metadataText(metadata, "given_name") || data.profile?.givenName || "";
       const phone =
-        authData.user.phone ??
-        (typeof metadata["phone"] === "string" ? metadata["phone"].trim() : "");
+        normalizedPhone(authData.user.phone ?? "") ||
+        normalizedPhone(metadataText(metadata, "phone")) ||
+        data.profile?.phone ||
+        "";
       const name = [familyName, givenName].filter(Boolean).join(" ");
       if (!familyName || !givenName || !phone) {
-        throw new Error("Le nom, le prénom et le téléphone sont nécessaires pour votre compte client.");
+        throw new Error(
+          "Le nom, le prénom et le téléphone sont nécessaires pour votre compte client.",
+        );
+      }
+
+      const updatedMetadata = {
+        ...metadata,
+        family_name: familyName,
+        given_name: givenName,
+        full_name: name,
+        phone,
+      };
+      if (
+        metadataText(metadata, "family_name") !== familyName ||
+        metadataText(metadata, "given_name") !== givenName ||
+        metadataText(metadata, "full_name") !== name ||
+        normalizedPhone(metadataText(metadata, "phone")) !== phone
+      ) {
+        const { error: metadataError } = await supabaseAdmin.auth.admin.updateUserById(
+          authData.user.id,
+          { user_metadata: updatedMetadata },
+        );
+        if (metadataError) {
+          throw new Error(
+            "Impossible d’enregistrer les informations du compte client.",
+          );
+        }
       }
 
       const { data: code, error } = await supabaseAdmin.rpc("create_customer_access_code", {

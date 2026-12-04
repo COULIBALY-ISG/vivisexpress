@@ -7,11 +7,13 @@ import {
   assignOrderToDriver,
   listActiveOrders,
   createCourse,
+  getClientSpending,
   createOrder,
   createParcel,
   createPurchaseOrder,
   issueInvoice,
   listOrders,
+  listOrderNotifications,
   listHistoryActions,
   markPaid,
   getWallets,
@@ -23,7 +25,14 @@ import {
   rateOrder,
   refuseOrder,
   REFUSAL_REASONS,
+  type OrderNotificationEvent,
 } from "@/lib/orders.functions";
+import {
+  getCustomerDeliveryLocation,
+  saveCustomerDeliveryLocation,
+  setOrderGpsTracking,
+  updateDriverOrderLocation,
+} from "@/lib/location.functions";
 import {
   createCode,
   deleteCode,
@@ -49,8 +58,15 @@ import { RotatingFoodImage } from "@/components/rotating-food-image";
 import { ClientAccountAuth } from "@/components/client-account-auth";
 import { Inventory } from "@/components/inventory";
 import { Wallets } from "@/components/wallets";
+import { AddressBook } from "@/components/address-book";
+import { DeliveryPricingAdmin } from "@/components/delivery-pricing-admin";
+import { DriverPayments } from "@/components/driver-payments";
+import { OrderGpsMap } from "@/components/order-gps-map";
+import { listActiveDeliveryNeighborhoods, quoteDeliveryZoneRate } from "@/lib/admin-operations.functions";
+import { normalizeNeighborhood, type DeliveryRateQuote } from "@/lib/delivery-pricing";
 import type { WalletSummary } from "@/lib/wallets";
-import { getInventory } from "@/lib/inventory.functions";
+import { composeDeliveryAddress, splitDeliveryAddress } from "@/lib/delivery-address";
+import { getInventory, listSupplierStockNotifications, type SupplierStockEvent } from "@/lib/inventory.functions";
 import { History, KeyRound, Copy, Send, Navigation, ClipboardList, Plus, Trash2, FileText, UserRound } from "lucide-react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { enablePush } from "@/lib/push-client";
@@ -58,6 +74,7 @@ import {
   createRestaurant,
   createRestaurantOrder,
   confirmRestaurantDeliveryStep,
+  confirmRestaurantPayment,
   getRestaurantSales,
   getRestaurantSettlements,
   getRestaurantMenu,
@@ -82,8 +99,9 @@ import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil } from "lucide-react";
 import {
-  DEFAULT_TIERS, DEPOTS, PRODUCTS, deliveryFee, driverStats, fcfa, orderTotal, splitFee, splitOrderFee,
-  type Depot, type Order, type Product, type Role, type Tier,
+  DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
+  orderTotal, paymentDescription, splitFee, splitOrderFee,
+  type CustomerDeliveryLocation, type Depot, type Order, type PaymentMethod, type PaymentTiming, type Product, type Role, type Tier,
 } from "@/lib/vivis";
 
 export const Route = createFileRoute("/")({
@@ -295,7 +313,7 @@ function PublicHome({
       </header>
 
       <main className="relative z-10 mx-auto max-w-6xl space-y-12 px-4 py-6 sm:px-6 sm:py-10">
-        <section className="overflow-hidden rounded-[2rem] border border-slate-200 bg-white px-6 py-10 text-slate-950 shadow-soft sm:px-10 sm:py-14">
+        <section className="public-home-hero overflow-hidden rounded-[2rem] border border-slate-200 bg-white px-6 py-10 text-slate-950 shadow-soft sm:px-10 sm:py-14">
           <p className="flex items-center gap-2 text-sm font-bold uppercase tracking-[0.18em] opacity-90">
             <span aria-hidden className="public-hero-dot size-2 rounded-full bg-amber-300" />
             VIVIS · Korhogo
@@ -336,14 +354,7 @@ function PublicHome({
         </section>
 
         <section id="services" className="scroll-mt-6">
-          <div className="mb-5">
-            <p className="text-sm font-bold uppercase tracking-widest text-primary">
-              À votre service
-            </p>
-            <h2 className="mt-1 text-2xl font-extrabold sm:text-3xl">
-              Tout VIVIS, au même endroit
-            </h2>
-          </div>
+          <h2 className="sr-only">Tout VIVIS, au même endroit</h2>
           <PublicServices onBrowseRestaurants={browseRestaurants} onLogin={onLogin} />
         </section>
 
@@ -378,7 +389,20 @@ type RestaurantSummary = {
   adresse: string | null;
   repere: string | null;
   ouvert: boolean;
+  mobile_money_fournisseur: string | null;
+  mobile_money_numero: string | null;
 };
+
+const restaurantPaymentMethod = (provider: string | null | undefined): PaymentMethod | null => {
+  switch (provider) {
+    case "Wave": return "wave";
+    case "Orange Money": return "orange_money";
+    case "MTN MoMo": return "mtn_momo";
+    case "Moov Money": return "moov_money";
+    default: return null;
+  }
+};
+
 type RestaurantOption = {
   id: string;
   plat_id: string;
@@ -437,6 +461,10 @@ type RestaurantOrderRow = {
   client_name: string;
   status: string;
   statut_preparation: string | null;
+  paiement_mode: PaymentTiming;
+  payment_method: PaymentMethod | null;
+  paiement_statut: string;
+  payment_reference?: string | null;
   goods?: number;
   fee?: number;
   created_at: string;
@@ -510,24 +538,43 @@ function RestaurantBrowse({
   done,
   onLogin,
   ownRestaurant,
+  defaultLocation,
 }: {
   code?: string;
   done: () => void;
   onLogin?: () => void;
   ownRestaurant?: RestaurantProfile | null;
+  defaultLocation?: CustomerDeliveryLocation | null;
 }) {
   const loadRestaurants = useServerFn(listRestaurants);
   const loadMenu = useServerFn(getRestaurantMenu);
   const create = useServerFn(createRestaurantOrder);
+  const loadDeliveryNeighborhoods = useServerFn(listActiveDeliveryNeighborhoods);
+  const quoteDelivery = useServerFn(quoteDeliveryZoneRate);
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [selected, setSelected] = useState<RestaurantSummary | null>(null);
   const [menu, setMenu] = useState<RestaurantMenu>({ categories: [], dishes: [] });
   const [cart, setCart] = useState<Record<string, number>>({});
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
   const [address, setAddress] = useState("");
+  const [neighborhood, setNeighborhood] = useState("");
   const [phone, setPhone] = useState("");
+  const [position, setPosition] = useState<{ lat: number; lng: number } | null>(null);
+  const [positionMessage, setPositionMessage] = useState("");
+  const [paymentTiming, setPaymentTiming] = useState<PaymentTiming>("livraison");
+  const [deliveryPaymentMethod, setDeliveryPaymentMethod] = useState<PaymentMethod>("especes");
+  const [paymentReference, setPaymentReference] = useState("");
   const [deliveryFeeChoice, setDeliveryFeeChoice] = useState(1000);
   const [customDeliveryFee, setCustomDeliveryFee] = useState("");
+  const [deliveryNeighborhoods, setDeliveryNeighborhoods] = useState<{ quartier: string; zone: string }[]>([]);
+  const [deliveryNeighborhoodsLoaded, setDeliveryNeighborhoodsLoaded] = useState(false);
+  const [deliveryNeighborhoodLoadError, setDeliveryNeighborhoodLoadError] = useState("");
+  const [deliveryDistanceKm, setDeliveryDistanceKm] = useState("");
+  const [deliveryAtNight, setDeliveryAtNight] = useState(false);
+  const [deliveryDifficultAccess, setDeliveryDifficultAccess] = useState(false);
+  const [deliveryQuote, setDeliveryQuote] = useState<DeliveryRateQuote | null>(null);
+  const [deliveryQuoteBusy, setDeliveryQuoteBusy] = useState(false);
+  const [deliveryQuoteError, setDeliveryQuoteError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [menuError, setMenuError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -541,6 +588,36 @@ function RestaurantBrowse({
   const ownRestaurantAddress = ownRestaurant?.adresse;
   const ownRestaurantLandmark = ownRestaurant?.repere;
   const ownRestaurantOpen = ownRestaurant?.ouvert;
+  const appliedDefaultLocation = useRef(false);
+
+  useEffect(() => {
+    if (!code) { setDeliveryNeighborhoods([]); setDeliveryNeighborhoodsLoaded(true); return; }
+    let active = true;
+    setDeliveryNeighborhoodsLoaded(false);
+    setDeliveryNeighborhoodLoadError("");
+    void loadDeliveryNeighborhoods({ data: { code } })
+      .then((rows) => { if (active) setDeliveryNeighborhoods(rows); })
+      .catch((reason) => {
+        if (active) {
+          setDeliveryNeighborhoods([]);
+          setDeliveryNeighborhoodLoadError(reason instanceof Error ? reason.message : "Impossible de charger les tarifs.");
+        }
+      })
+      .finally(() => { if (active) setDeliveryNeighborhoodsLoaded(true); });
+    return () => { active = false; };
+  }, [code, loadDeliveryNeighborhoods]);
+
+  useEffect(() => {
+    if (!defaultLocation || appliedDefaultLocation.current) return;
+    appliedDefaultLocation.current = true;
+    if (address.trim() || neighborhood.trim() || position) return;
+    const parts = splitDeliveryAddress(defaultLocation.address);
+    setNeighborhood(parts.neighborhood);
+    setAddress(parts.details);
+    if (defaultLocation.lat !== null && defaultLocation.lng !== null) {
+      setPosition({ lat: defaultLocation.lat, lng: defaultLocation.lng });
+    }
+  }, [defaultLocation, address, position]);
 
   useEffect(() => {
     if (ownRestaurantMode) {
@@ -559,6 +636,8 @@ function RestaurantBrowse({
         adresse: ownRestaurantAddress ?? null,
         repere: ownRestaurantLandmark ?? null,
         ouvert: ownRestaurantOpen ?? false,
+        mobile_money_fournisseur: null,
+        mobile_money_numero: null,
       });
       setMenuError("");
       void loadMenu({ data: { code, restaurantId: ownRestaurantId } })
@@ -588,6 +667,8 @@ function RestaurantBrowse({
   ]);
   const choose = async (restaurant: RestaurantSummary) => {
     setSelected(restaurant);
+    setPaymentTiming("livraison");
+    setPaymentReference("");
     setMenuError("");
     try { setMenu(await loadMenu({ data: { code, restaurantId: restaurant.id } })); }
     catch (error) {
@@ -601,15 +682,52 @@ function RestaurantBrowse({
       .reduce((price, option) => price + option.prix_additionnel, 0);
     return sum + (getRestaurantDishPrice(dish) + optionTotal) * (cart[dish.id] || 0);
   }, 0);
+  const matchingDeliveryNeighborhood = deliveryNeighborhoods.find(
+    (entry) => normalizeNeighborhood(entry.quartier) === normalizeNeighborhood(neighborhood),
+  ) ?? null;
+  const parsedDistanceKm = Number(deliveryDistanceKm);
+  const deliveryQuoteMatches = Boolean(deliveryQuote && matchingDeliveryNeighborhood
+    && normalizeNeighborhood(deliveryQuote.quartier) === normalizeNeighborhood(matchingDeliveryNeighborhood.quartier)
+    && deliveryQuote.distanceKm === parsedDistanceKm
+    && deliveryQuote.night === deliveryAtNight
+    && deliveryQuote.difficultAccess === deliveryDifficultAccess);
+  useEffect(() => {
+    setDeliveryQuote(null);
+    setDeliveryQuoteError("");
+    if (!code || !matchingDeliveryNeighborhood || deliveryDistanceKm === ""
+      || !Number.isFinite(parsedDistanceKm) || parsedDistanceKm < 0 || parsedDistanceKm > 500) {
+      setDeliveryQuoteBusy(false);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setDeliveryQuoteBusy(true);
+      void quoteDelivery({ data: {
+        code,
+        quartier: matchingDeliveryNeighborhood.quartier,
+        distanceKm: parsedDistanceKm,
+        night: deliveryAtNight,
+        difficultAccess: deliveryDifficultAccess,
+      } }).then((quote) => {
+        if (active) setDeliveryQuote(quote);
+      }).catch((reason) => {
+        if (active) setDeliveryQuoteError(reason instanceof Error ? reason.message : "Calcul du tarif impossible.");
+      }).finally(() => { if (active) setDeliveryQuoteBusy(false); });
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [code, matchingDeliveryNeighborhood, deliveryDistanceKm, parsedDistanceKm, deliveryAtNight, deliveryDifficultAccess, quoteDelivery]);
   const delivery = ownRestaurantMode
-    ? customDeliveryFee === ""
+    ? deliveryQuoteMatches ? deliveryQuote!.fee : customDeliveryFee === ""
       ? deliveryFeeChoice
       : Number(customDeliveryFee)
-    : deliveryFee(total, DEFAULT_TIERS);
+    : deliveryQuoteMatches ? deliveryQuote!.fee : deliveryFee(total, DEFAULT_TIERS);
   const deliveryFeeInvalid =
     ownRestaurantMode &&
+    !deliveryQuoteMatches &&
     customDeliveryFee !== "" &&
     (!Number.isInteger(delivery) || delivery < 0 || delivery > 100_000);
+  const directPaymentMethod = restaurantPaymentMethod(selected?.mobile_money_fournisseur);
+  const directPaymentAvailable = Boolean(directPaymentMethod && selected?.mobile_money_numero?.trim());
   const featuredDishes = menu.dishes.filter((dish) => dish.mis_en_avant);
   const regularDishes = menu.dishes.filter((dish) => !dish.mis_en_avant);
   const menuSections = [
@@ -631,8 +749,38 @@ function RestaurantBrowse({
         }]
       : []),
   ];
+  const locateDeliveryAddress = () => {
+    if (!navigator.geolocation) {
+      setPositionMessage("Le GPS n'est pas disponible sur ce téléphone.");
+      return;
+    }
+    setPositionMessage("Recherche de votre position…");
+    navigator.geolocation.getCurrentPosition(
+      (result) => {
+        const coordinates = { lat: result.coords.latitude, lng: result.coords.longitude };
+        setPosition(coordinates);
+        setNeighborhood("");
+        setPositionMessage("Position GPS récupérée. Indiquez le nom du quartier pour l’ajouter à l’adresse.");
+      },
+      () => setPositionMessage("Position refusée. Autorisez le GPS ou saisissez l'adresse."),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 },
+    );
+  };
   const submit = async () => {
-    if (!selected || !address.trim() || !phone.trim() || total <= 0) return;
+    if (!neighborhood.trim()) {
+      toast.error("Saisissez le nom du quartier pour compléter l’adresse de livraison.");
+      return;
+    }
+    const deliveryAddress = composeDeliveryAddress(neighborhood, address);
+    if (!selected || !deliveryAddress || !phone.trim() || total <= 0) return;
+    if (deliveryNeighborhoods.length > 0 && !matchingDeliveryNeighborhood) {
+      toast.error("Aucun tarif actif n’est configuré pour ce quartier.");
+      return;
+    }
+    if (matchingDeliveryNeighborhood && (!deliveryQuoteMatches || deliveryQuoteBusy || deliveryQuoteError)) {
+      toast.error(deliveryQuoteError || "Attendez le calcul du tarif de livraison.");
+      return;
+    }
     if (deliveryFeeInvalid) {
       toast.error("Les frais de livraison doivent être compris entre 0 et 100 000 F.");
       return;
@@ -641,18 +789,48 @@ function RestaurantBrowse({
       toast.error("Ce restaurant est fermé");
       return;
     }
+    if (!ownRestaurantMode && paymentTiming === "prepayes") {
+      if (!directPaymentAvailable || !directPaymentMethod) {
+        toast.error("Le restaurant n'a pas configuré de paiement mobile direct");
+        return;
+      }
+      if (paymentReference.trim().length < 2) {
+        toast.error("Saisissez la référence du transfert effectué au restaurant");
+        return;
+      }
+    }
     setBusy(true);
     try {
       await create({ data: {
-        code, restaurantId: selected.id, address, deliveryContact: phone, paiementMode: "livraison",
-        ...(ownRestaurantMode ? { deliveryFee: delivery } : {}),
-        lat: null, lng: null,
+        code,
+        restaurantId: selected.id,
+        address: deliveryAddress,
+        deliveryContact: phone,
+        paiementMode: ownRestaurantMode ? "livraison" : paymentTiming,
+        paymentMethod: ownRestaurantMode
+          ? "especes"
+          : paymentTiming === "prepayes"
+            ? directPaymentMethod ?? "wave"
+            : deliveryPaymentMethod,
+        ...(paymentTiming === "prepayes" && !ownRestaurantMode
+          ? { paymentReference: paymentReference.trim() }
+          : {}),
+        ...(matchingDeliveryNeighborhood && deliveryQuoteMatches ? {
+          deliveryPricing: {
+            quartier: matchingDeliveryNeighborhood.quartier,
+            distanceKm: parsedDistanceKm,
+            night: deliveryAtNight,
+            difficultAccess: deliveryDifficultAccess,
+          },
+        } : ownRestaurantMode ? { deliveryFee: delivery } : {}),
+        lat: position?.lat ?? null, lng: position?.lng ?? null,
         lines: menu.dishes.filter((dish) => cart[dish.id]).map((dish) => ({
           platId: dish.id, quantity: cart[dish.id], optionIds: selectedOptions[dish.id] ?? [], note: "",
         })),
       } });
       setCart({});
       setSelectedOptions({});
+      setPaymentReference("");
       toast.success("Commande restaurant envoyée");
       done();
     } catch (error) { toast.error(error instanceof Error ? error.message : "Commande impossible"); }
@@ -766,12 +944,12 @@ function RestaurantBrowse({
                         ? Math.round(((dish.prix - currentPrice) / dish.prix) * 100)
                         : 0;
                       return (
-                        <article key={dish.id} className="w-[78%] min-w-[235px] max-w-[280px] shrink-0 snap-start overflow-hidden rounded-2xl border bg-card shadow-sm">
+                        <article key={dish.id} className="w-[72%] min-w-[205px] max-w-[250px] shrink-0 snap-start overflow-hidden rounded-2xl border bg-card shadow-sm">
                           <div className="relative">
                             {dish.photo_url ? (
-                              <img src={dish.photo_url} alt={dish.nom} loading="lazy" className="aspect-[16/10] w-full object-cover" />
+                              <img src={dish.photo_url} alt={dish.nom} loading="lazy" className="aspect-[16/9] w-full object-cover" />
                             ) : (
-                              <div className="flex aspect-[16/10] items-center justify-center bg-secondary text-secondary-foreground">
+                              <div className="flex aspect-[16/9] items-center justify-center bg-secondary text-secondary-foreground">
                                 <UtensilsCrossed size={32} aria-hidden="true" />
                               </div>
                             )}
@@ -790,7 +968,7 @@ function RestaurantBrowse({
                               </div>
                             )}
                           </div>
-                          <div className="space-y-3 p-3">
+                          <div className="space-y-2.5 p-2.5">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <h4 className="truncate font-bold">{dish.nom}</h4>
@@ -838,7 +1016,7 @@ function RestaurantBrowse({
                               </div>
                             </details>
                           )}
-                          <div className="flex items-center justify-between border-t pt-3">
+                          <div className="flex items-center justify-between border-t pt-2.5">
                             <span className="flex items-center gap-1 text-xs text-muted-foreground">
                               <Clock3 size={14} aria-hidden="true" />
                               {dish.temps_preparation} min
@@ -899,9 +1077,109 @@ function RestaurantBrowse({
           )}
           {code && total > 0 && (
             <div className="mt-3 space-y-2">
-              <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Adresse ou repère de livraison" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+              <label className="block text-xs font-semibold text-muted-foreground">Nom du quartier</label>
+              <input value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} list="delivery-neighborhood-options" maxLength={80} placeholder="ex. Soba, Koko" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+              <datalist id="delivery-neighborhood-options">{deliveryNeighborhoods.map((entry) => <option key={entry.quartier} value={entry.quartier}>{entry.zone}</option>)}</datalist>
+              {deliveryNeighborhoodLoadError && <p role="alert" className="text-xs text-destructive">{deliveryNeighborhoodLoadError}</p>}
+              {deliveryNeighborhoods.length > 0 && (
+                <div className="space-y-2 rounded-xl border bg-card p-3">
+                  {matchingDeliveryNeighborhood ? <>
+                    <p className="text-xs font-semibold text-muted-foreground">Zone de livraison : {matchingDeliveryNeighborhood.zone}</p>
+                    <label className="block text-xs font-semibold text-muted-foreground">Distance estimée en kilomètres
+                      <input aria-label="Distance estimée de livraison en kilomètres" type="number" min="0" max="500" step="0.1" value={deliveryDistanceKm} onChange={(event) => setDeliveryDistanceKm(event.target.value)} placeholder="Ex. 3.5" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5" />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <label className="flex items-center gap-2 rounded-lg bg-muted p-2"><input type="checkbox" checked={deliveryAtNight} onChange={(event) => setDeliveryAtNight(event.target.checked)} />Livraison de nuit</label>
+                      <label className="flex items-center gap-2 rounded-lg bg-muted p-2"><input type="checkbox" checked={deliveryDifficultAccess} onChange={(event) => setDeliveryDifficultAccess(event.target.checked)} />Accès difficile</label>
+                    </div>
+                    {deliveryQuoteBusy && <p className="text-xs text-muted-foreground">Calcul du tarif…</p>}
+                    {deliveryQuoteError && <p role="alert" className="text-xs text-destructive">{deliveryQuoteError}</p>}
+                    {deliveryQuoteMatches && <p className="text-xs font-semibold text-primary">Livraison : {fcfa(deliveryQuote!.fee)} · {deliveryQuote!.distanceFee ? `distance ${fcfa(deliveryQuote!.distanceFee)}` : "distance incluse"}{deliveryAtNight ? ` · nuit ${fcfa(deliveryQuote!.nightFee)}` : ""}{deliveryDifficultAccess ? ` · accès ${fcfa(deliveryQuote!.accessibilityFee)}` : ""}</p>}
+                  </> : <p className="text-xs text-amber-700">Aucun tarif actif n’est configuré pour ce quartier. Choisissez un quartier tarifé ou contactez l’administration.</p>}
+                </div>
+              )}
+              <label className="block text-xs font-semibold text-muted-foreground">Adresse ou repère</label>
+              <input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={180} placeholder="ex. face à la pharmacie" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+              <button type="button" onClick={locateDeliveryAddress} className="flex w-full items-center justify-center gap-2 rounded-xl bg-secondary py-2.5 text-sm font-semibold text-secondary-foreground">
+                <Navigation className="size-4" />{position ? "Actualiser la position GPS" : "Partager ma position GPS"}
+              </button>
+              {positionMessage && <p className="text-xs text-muted-foreground">{positionMessage}</p>}
               <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Téléphone du client" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              {ownRestaurantMode && (
+              {!ownRestaurantMode && (
+                <fieldset className="space-y-2 rounded-2xl border p-3">
+                  <legend className="px-1 text-sm font-bold">Mode de paiement</legend>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={paymentTiming === "prepayes"}
+                      disabled={!directPaymentAvailable}
+                      onClick={() => {
+                        setPaymentTiming("prepayes");
+                        setPaymentReference("");
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${paymentTiming === "prepayes" ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
+                    >
+                      Payer au restaurant
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={paymentTiming === "livraison"}
+                      onClick={() => {
+                        setPaymentTiming("livraison");
+                        setPaymentReference("");
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-sm font-semibold ${paymentTiming === "livraison" ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
+                    >
+                      À la livraison
+                    </button>
+                  </div>
+                  {paymentTiming === "prepayes" ? (
+                    <div className="space-y-2 rounded-xl bg-muted p-3 text-sm">
+                      <p className="font-semibold">Transférez au restaurant par {directPaymentMethod ? PAYMENT_METHOD_LABELS[directPaymentMethod] : "mobile money"}</p>
+                      <p className="font-mono font-bold">{selected.mobile_money_numero}</p>
+                      <label className="block text-xs font-semibold text-muted-foreground">
+                        {directPaymentMethod === "wave" ? "Référence Wave" : "Référence du transfert"}
+                        <input
+                          value={paymentReference}
+                          onChange={(event) => setPaymentReference(event.target.value)}
+                          maxLength={100}
+                          required
+                          aria-label={directPaymentMethod === "wave" ? "Référence Wave" : "Référence du transfert"}
+                          placeholder="Saisissez la référence reçue"
+                          className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground"
+                        />
+                      </label>
+                      <p className="text-xs text-muted-foreground">Le restaurant vérifiera cette référence avant de préparer l’envoi.</p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 rounded-xl bg-muted p-3">
+                      <p className="text-xs font-semibold text-muted-foreground">Choisissez le moyen de paiement à la livraison</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(["especes", "wave"] as const).map((method) => (
+                          <button
+                            key={method}
+                            type="button"
+                            aria-pressed={deliveryPaymentMethod === method}
+                            onClick={() => setDeliveryPaymentMethod(method)}
+                            className={`rounded-xl border px-3 py-2 text-sm font-semibold ${deliveryPaymentMethod === method ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
+                          >
+                            {PAYMENT_METHOD_LABELS[method]}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="text-xs text-muted-foreground">
+                        {deliveryPaymentMethod === "wave"
+                          ? "Le livreur affichera le QR Wave et enregistrera la référence après vérification."
+                          : "Remettez le montant au livreur, qui confirmera l’encaissement."}
+                      </p>
+                    </div>
+                  )}
+                  {!directPaymentAvailable && (
+                    <p className="text-xs text-muted-foreground">Le paiement direct n’est pas disponible : le restaurant n’a pas renseigné de compte mobile money.</p>
+                  )}
+                </fieldset>
+              )}
+              {ownRestaurantMode && deliveryNeighborhoods.length === 0 && !deliveryNeighborhoodLoadError && (
                 <div>
                   <p className="mb-1 text-xs font-semibold text-muted-foreground">Frais de livraison</p>
                   <div className="grid grid-cols-3 gap-2">
@@ -934,15 +1212,12 @@ function RestaurantBrowse({
                   )}
                 </div>
               )}
-              <p className="rounded-xl bg-muted p-3 text-xs text-muted-foreground">
-                Paiement à la livraison, en espèces ou transfert mobile confirmé par le livreur.
-              </p>
               <div className="space-y-1 border-t pt-3 text-sm">
                 <div className="flex justify-between"><span>Plats</span><b>{fcfa(total)}</b></div>
-                <div className="flex justify-between"><span>Livraison</span><b>{fcfa(delivery)}</b></div>
-                <div className="flex justify-between text-base"><b>Total client</b><b>{fcfa(total + delivery)}</b></div>
+                <div className="flex justify-between"><span>Livraison</span><b>{deliveryNeighborhoods.length > 0 ? deliveryQuoteMatches ? fcfa(deliveryQuote!.fee) : "À calculer" : fcfa(delivery)}</b></div>
+                <div className="flex justify-between text-base"><b>Total client</b><b>{deliveryNeighborhoods.length > 0 && !deliveryQuoteMatches ? "Après calcul des frais" : fcfa(total + delivery)}</b></div>
               </div>
-              <Button disabled={busy || !selected.ouvert || deliveryFeeInvalid} onClick={submit} className="w-full">{busy ? "Envoi…" : "Commander"}</Button>
+              <Button disabled={busy || !selected.ouvert || deliveryFeeInvalid || !deliveryNeighborhoodsLoaded || !!deliveryNeighborhoodLoadError || (deliveryNeighborhoods.length > 0 && (!matchingDeliveryNeighborhood || !deliveryQuoteMatches || deliveryQuoteBusy || !!deliveryQuoteError))} onClick={submit} className="w-full">{busy ? "Envoi…" : "Commander"}</Button>
             </div>
           )}
         </>
@@ -1004,6 +1279,7 @@ function RestaurantDesk({
   onProfileUpdated?: (profile: RestaurantProfile) => void;
 }) {
   const loadOrders = useServerFn(listRestaurantOrders);
+  const verifyPayment = useServerFn(confirmRestaurantPayment);
   const loadSales = useServerFn(getRestaurantSales);
   const loadSettlements = useServerFn(getRestaurantSettlements);
   const loadMenu = useServerFn(listRestaurantMenu);
@@ -1250,6 +1526,17 @@ function RestaurantDesk({
       } else {
         toast.error(error instanceof Error ? error.message : "Action impossible");
       }
+    } finally { setBusy(null); }
+  };
+
+  const confirmPayment = async (orderId: string) => {
+    setBusy(`payment:${orderId}`);
+    try {
+      await verifyPayment({ data: { code, orderId } });
+      await refresh();
+      toast.success("Paiement direct confirmé");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Confirmation impossible");
     } finally { setBusy(null); }
   };
 
@@ -1841,6 +2128,24 @@ function RestaurantDesk({
           <div key={o.id} className="border-b py-3 last:border-0">
             <div className="flex justify-between gap-2"><b>{o.ref}</b><span className="text-xs text-primary">{o.statut_preparation}</span></div>
             <p className="text-sm">{o.client_name}{role === "restaurateur_equipe" || o.goods === undefined ? "" : ` · ${fcfa(o.goods)}`}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {paymentDescription(o.paiement_mode, o.payment_method) ?? "Mode de paiement non renseigné"}
+              {o.paiement_mode === "prepayes" ? ` · ${o.paiement_statut === "payes" ? "Paiement confirmé" : "À vérifier"}` : ""}
+            </p>
+            {role === "restaurateur" && o.paiement_mode === "prepayes" && o.paiement_statut !== "payes" && (
+              <div className="mt-2 rounded-xl bg-muted p-3">
+                <p className="text-xs font-semibold">{o.payment_method === "wave" ? "Référence Wave" : "Référence du transfert"}</p>
+                <p className="mt-1 break-all font-mono text-sm">{o.payment_reference || "Référence manquante"}</p>
+                <p className="mt-1 text-xs text-muted-foreground">Vérifiez le transfert dans votre compte avant de confirmer.</p>
+                <Button
+                  disabled={!!busy || !o.payment_reference}
+                  onClick={() => void confirmPayment(o.id)}
+                  className="mt-2 w-full"
+                >
+                  {busy === `payment:${o.id}` ? "Confirmation…" : "Confirmer le paiement reçu"}
+                </Button>
+              </div>
+            )}
             {o.statut_preparation === "recue" && (
               <div className="mt-2 grid grid-cols-2 gap-2">
                 <Button disabled={!!busy} onClick={() => runAction(o.id, "accepter")} className="bg-success text-success-foreground">Accepter</Button>
@@ -1854,7 +2159,18 @@ function RestaurantDesk({
               </div>
             )}
             {o.statut_preparation !== null && ["acceptee", "en_preparation"].includes(o.statut_preparation) && (
-              <Button disabled={!!busy} onClick={() => runAction(o.id, "prete")} className="mt-2 w-full">Marquer prête</Button>
+              <>
+                {o.paiement_mode === "prepayes" && o.payment_method && o.paiement_statut !== "payes" && (
+                  <p className="mt-2 text-xs text-muted-foreground">Confirmez le paiement direct avant de marquer la commande prête.</p>
+                )}
+                <Button
+                  disabled={!!busy || (o.paiement_mode === "prepayes" && !!o.payment_method && o.paiement_statut !== "payes")}
+                  onClick={() => runAction(o.id, "prete")}
+                  className="mt-2 w-full"
+                >
+                  Marquer prête
+                </Button>
+              </>
             )}
           </div>
         ))}
@@ -2252,12 +2568,18 @@ function DriverProfileFields({
         <label key={key} className="block text-xs font-semibold text-muted-foreground">
           {label}
           {editable ? (
-            <input
-              type={type ?? "text"}
-              value={profile[key] ?? ""}
-              onChange={(event) => onChange?.(key, event.target.value)}
-              className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground"
-            />
+            key === "vehicleType" ? (
+              <select value={profile[key] ?? ""} onChange={(event) => onChange?.(key, event.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground">
+                <option value="">Non renseigné</option><option value="moto">Moto</option><option value="tricycle">Tricycle</option><option value="auto">Auto</option>
+              </select>
+            ) : (
+              <input
+                type={type ?? "text"}
+                value={profile[key] ?? ""}
+                onChange={(event) => onChange?.(key, event.target.value)}
+                className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground"
+              />
+            )
           ) : (
             <span className="mt-1 block min-h-10 rounded-xl bg-muted px-3 py-2.5 text-sm text-foreground">
               {profile[key] || "Non renseigné"}
@@ -2291,6 +2613,7 @@ function AdminDrivers({ admin }: { admin: string }) {
   const loadProfile = useServerFn(getDriverProfile);
   const saveProfile = useServerFn(saveDriverProfile);
   const saveDocument = useServerFn(uploadDriverDocument);
+  const setActive = useServerFn(setCodeActive);
   const [drivers, setDrivers] = useState<{ code: string; name: string; active: boolean }[]>([]);
   const [selectedCode, setSelectedCode] = useState("");
   const [profile, setProfile] = useState<DriverProfile | null>(null);
@@ -2349,6 +2672,10 @@ function AdminDrivers({ admin }: { admin: string }) {
             licenseCategory: profile.licenseCategory,
             licenseExpiresAt: profile.licenseExpiresAt,
             vehicleType: profile.vehicleType,
+            affiliation: profile.affiliation,
+            paymentMethod: profile.paymentMethod,
+            paymentFrequency: profile.paymentFrequency,
+            paymentOtherLabel: profile.paymentOtherLabel,
             vehicleRegistration: profile.vehicleRegistration,
             emergencyName: profile.emergencyName,
             emergencyPhone: profile.emergencyPhone,
@@ -2438,6 +2765,38 @@ function AdminDrivers({ admin }: { admin: string }) {
             l’administration et le livreur concerné.
           </p>
           <DriverProfileFields profile={profile} editable onChange={updateField} />
+          <div className="mt-4 grid gap-3 rounded-xl border p-3 sm:grid-cols-2">
+            <label className="text-xs font-semibold text-muted-foreground">Statut du livreur
+              <select aria-label="Statut indépendant ou VIVIS" value={profile.affiliation} onChange={(event) => setProfile((current) => current ? { ...current, affiliation: event.target.value as DriverProfile["affiliation"] } : current)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground">
+                <option value="independant">Livreur indépendant</option><option value="vivis">Livreur VIVIS</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-muted-foreground">Mode de paiement
+              <select aria-label="Mode de paiement du livreur" value={profile.paymentMethod} onChange={(event) => setProfile((current) => current ? { ...current, paymentMethod: event.target.value as DriverProfile["paymentMethod"] } : current)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground">
+                <option value="wave">Wave</option><option value="especes">Espèces</option>
+              </select>
+            </label>
+            <label className="text-xs font-semibold text-muted-foreground">Fréquence de paiement
+              <select aria-label="Fréquence de paiement du livreur" value={profile.paymentFrequency} onChange={(event) => setProfile((current) => current ? { ...current, paymentFrequency: event.target.value as DriverProfile["paymentFrequency"] } : current)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground">
+                <option value="jour">Par jour</option><option value="semaine">Par semaine</option><option value="mois">Par mois</option><option value="autre">Autre période</option>
+              </select>
+            </label>
+            {profile.paymentFrequency === "autre" && <label className="text-xs font-semibold text-muted-foreground">Préciser la période
+              <input maxLength={80} value={profile.paymentOtherLabel ?? ""} onChange={(event) => setProfile((current) => current ? { ...current, paymentOtherLabel: event.target.value || null } : current)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground" />
+            </label>}
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-muted px-3 py-2 sm:col-span-2">
+              <span className="text-sm">Compte livreur · {profile.active ? "Actif" : "Désactivé"}</span>
+              <Button size="sm" variant={profile.active ? "outline" : "default"} disabled={busy} onClick={async () => {
+                setBusy(true);
+                try {
+                  await setActive({ data: { admin, code: profile.code, active: !profile.active } });
+                  await Promise.all([refreshDrivers(), refreshProfile(profile.code)]);
+                  toast.success(profile.active ? "Livreur désactivé" : "Livreur réactivé");
+                } catch (reason) { setError(reason instanceof Error ? reason.message : "Modification impossible"); }
+                finally { setBusy(false); }
+              }}>{profile.active ? "Désactiver" : "Réactiver"}</Button>
+            </div>
+          </div>
           <Button className="mt-4 w-full" disabled={busy} onClick={() => void submitProfile()}>
             {busy ? "Enregistrement…" : "Enregistrer la fiche"}
           </Button>
@@ -2668,6 +3027,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
   const [commission, setCommission] = useState("12");
   const [payout, setPayout] = useState<"quotidien" | "hebdomadaire">("hebdomadaire");
   const [createdCode, setCreatedCode] = useState("");
+  const [commissionEdits, setCommissionEdits] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [restaurantFormOpen, setRestaurantFormOpen] = useState(true);
@@ -2679,6 +3039,11 @@ function AdminRestaurants({ admin }: { admin: string }) {
 
   const submit = async () => {
     if (!name.trim()) return;
+    const commissionValue = Number(commission);
+    if (!Number.isFinite(commissionValue) || commissionValue < 0 || commissionValue > 15) {
+      setError("La commission doit être comprise entre 0 % et 15 %.");
+      return;
+    }
     setBusy(true);
     try {
       const result = await create({ data: {
@@ -2687,7 +3052,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
         longitude: longitude ? Number(longitude) : null,
         moneyProvider: moneyNumber ? moneyProvider : undefined,
         moneyNumber,
-        commissionPercent: Number(commission), payoutMode: payout,
+        commissionPercent: commissionValue, payoutMode: payout,
       } });
       setCreatedCode(result.code);
       setName(""); setQuarter(""); setAddress(""); setLandmark(""); setPhone("");
@@ -2733,7 +3098,8 @@ function AdminRestaurants({ admin }: { admin: string }) {
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <label className="text-xs text-muted-foreground">Commission %
-                  <input value={commission} onChange={(e) => setCommission(e.target.value)} inputMode="decimal" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-foreground" />
+                  <input type="number" min={0} max={15} step="0.1" required value={commission} onChange={(e) => { setCommission(e.target.value); setError(""); }} inputMode="decimal" aria-label="Commission entre 0 et 15 %" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-foreground" />
+                  <span className="mt-1 block">Valeur autorisée : 0 à 15 %</span>
                 </label>
                 <label className="text-xs text-muted-foreground">Reversement
                   <select value={payout} onChange={(e) => setPayout(e.target.value as typeof payout)} className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-foreground">
@@ -2785,6 +3151,26 @@ function AdminRestaurants({ admin }: { admin: string }) {
                 <option value="hebdomadaire">Hebdomadaire</option><option value="quotidien">Quotidien</option>
               </select>
             </div>
+            <div className="mt-3 grid grid-cols-[1fr_auto] items-end gap-2 rounded-xl border p-3">
+              <label className="text-xs font-semibold text-muted-foreground">Commission VIVIS (%)
+                <input aria-label={`Commission de ${restaurant.nom}`} type="number" min="0" max="15" step="0.1"
+                  value={commissionEdits[restaurant.id] ?? String(restaurant.taux_commission_bps / 100)}
+                  onChange={(event) => setCommissionEdits((current) => ({ ...current, [restaurant.id]: event.target.value }))}
+                  className="mt-1 w-full rounded-xl border bg-muted px-3 py-2 text-sm text-foreground" />
+              </label>
+              <Button size="sm" variant="outline" disabled={busy} onClick={async () => {
+                const commissionPercent = Number(commissionEdits[restaurant.id] ?? restaurant.taux_commission_bps / 100);
+                if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 15) {
+                  setError("La commission doit être comprise entre 0 % et 15 %.");
+                  return;
+                }
+                try {
+                  await update({ data: { code: admin, restaurantId: restaurant.id, status: restaurant.statut, commissionPercent, payoutMode: restaurant.mode_reversement } });
+                  await refresh();
+                  toast.success(`Commission de ${restaurant.nom} mise à jour`);
+                } catch (err) { setError(err instanceof Error ? err.message : "Modification de la commission impossible"); }
+              }}>Enregistrer</Button>
+            </div>
           </div>
         ))}
         {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun restaurant en base.</p>}
@@ -2806,7 +3192,7 @@ const WELCOME: Record<Role, string> = {
 };
 
 const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
-  admin: [{ id: "codes", label: "Codes", icon: KeyRound }, { id: "commandes", label: "Commandes", icon: ClipboardList }, { id: "drivers", label: "Livreurs", icon: Truck }, { id: "restaurants", label: "Restaurants", icon: ShoppingBag }, { id: "wallet", label: "Wallet", icon: Wallet }, { id: "regles", label: "Réglages", icon: Settings }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
+  admin: [{ id: "codes", label: "Codes", icon: KeyRound }, { id: "commandes", label: "Commandes", icon: ClipboardList }, { id: "drivers", label: "Livreurs", icon: Truck }, { id: "restaurants", label: "Restaurants", icon: ShoppingBag }, { id: "carnet", label: "Carnet", icon: UserRound }, { id: "paiements", label: "Paiements", icon: Wallet }, { id: "wallet", label: "Portefeuilles", icon: Wallet }, { id: "tarifs", label: "Tarifs", icon: MapPin }, { id: "regles", label: "Réglages", icon: Settings }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
   distributeur: [
     { id: "bons", label: "Bons", icon: ClipboardList }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "factures", label: "Factures", icon: Receipt },
     { id: "stocks", label: "Stocks", icon: Boxes }, { id: "carte", label: "Carte", icon: MapPin }, { id: "regles", label: "Règles", icon: Settings },
@@ -2814,22 +3200,76 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
   fournisseur: [{ id: "stocks", label: "Stocks", icon: Boxes }, { id: "api", label: "API", icon: Plug }],
   livreur: [{ id: "courses", label: "Courses", icon: Truck }, { id: "wallet", label: "Wallet", icon: Wallet }, { id: "profile", label: "Profil", icon: UserRound }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "carte", label: "Itinéraire", icon: MapPin }, { id: "historique", label: "Historique", icon: History }],
   client: [
-    { id: "bon", label: "Bon", icon: ClipboardList },
-    { id: "lancer", label: "Repas", icon: Send },
     { id: "commander", label: "Restaurants", icon: ShoppingBag },
+    { id: "adresse", label: "Adresse GPS", icon: MapPin },
     { id: "colis", label: "Colis", icon: Package },
     { id: "suivi", label: "Suivi", icon: Truck },
     { id: "historique", label: "Historique", icon: History },
+    { id: "stats", label: "Stats", icon: BarChart3 },
   ],
   restaurant: [{ id: "lancer", label: "Repas", icon: UtensilsCrossed }, { id: "bon", label: "Provisions", icon: ClipboardList }, { id: "commander", label: "Catalogue", icon: ShoppingBag }, { id: "suivi", label: "Suivi", icon: Package }, { id: "historique", label: "Historique", icon: History }],
-  restaurateur: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-profile", label: "Profil", icon: Settings }, { id: "restaurant-sales", label: "Ventes", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
-  restaurateur_equipe: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "historique", label: "Historique", icon: History }],
+  restaurateur: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-clients", label: "Clients", icon: UserRound }, { id: "restaurant-profile", label: "Profil", icon: Settings }, { id: "restaurant-sales", label: "Ventes", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
+  restaurateur_equipe: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-clients", label: "Clients", icon: UserRound }, { id: "historique", label: "Historique", icon: History }],
   particulier: [{ id: "colis", label: "Nouveau colis", icon: Package }, { id: "suivi", label: "Suivi", icon: Truck }, { id: "historique", label: "Historique", icon: History }],
 };
 
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  bon: "Bon en attente de facture",
+  nouvelle: "Nouvelle commande",
+  acceptee: "Acceptée",
+  en_preparation: "En préparation",
+  prete: "Prête à récupérer",
+  chauffeur_assigne: "Livreur attribué",
+  retiree: "Récupérée par le livreur",
+  en_livraison: "En livraison",
+  livree: "Livrée",
+  payee: "Payée",
+  annulee: "Annulée",
+  cloturee: "Clôturée",
+};
+
+const ORDER_KIND_LABELS: Record<string, string> = {
+  repas: "Repas",
+  restaurant: "Restaurant",
+  catalogue: "Catalogue",
+  colis: "Colis",
+  course: "Course",
+  bon: "Provisions",
+};
+
+function orderKindLabel(kind: string) {
+  return ORDER_KIND_LABELS[kind] ?? kind;
+}
+
+function orderEventSummary(event: OrderNotificationEvent) {
+  if (event.event_type === "created") {
+    return event.status === "bon" ? "Bon de commande créé" : "Nouvelle commande créée";
+  }
+  const changes: string[] = [];
+  if (event.previous_status !== event.status) {
+    changes.push(`Commande : ${ORDER_STATUS_LABELS[event.status] ?? event.status.replaceAll("_", " ")}`);
+  }
+  if (event.previous_restaurant_status !== event.restaurant_status && event.restaurant_status) {
+    changes.push(`Préparation : ${ORDER_STATUS_LABELS[event.restaurant_status] ?? event.restaurant_status.replaceAll("_", " ")}`);
+  }
+  if (event.previous_payment_status !== event.payment_status && event.payment_status) {
+    changes.push(`Paiement : ${event.payment_status.replaceAll("_", " ")}`);
+  }
+  return changes.join(" · ") || "Commande mise à jour";
+}
+
+function notificationTabForRole(role: Role) {
+  if (role === "admin") return "commandes";
+  if (role === "restaurateur" || role === "restaurateur_equipe") return "restaurant-commandes";
+  if (role === "livreur") return "courses";
+  if (role === "distributeur") return "bons";
+  if (role === "fournisseur") return "stocks";
+  return "suivi";
+}
+
 function Shell({ user, store, onLogout }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void }) {
   const tabs = TABS[user.role];
-  const [tab, setTab] = useState(tabs[0]?.id ?? "historique");
+  const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
   const navRef = useRef<HTMLElement | null>(null);
   const [restaurantProfile, setRestaurantProfile] = useState<RestaurantProfile | null>(null);
   const showRestaurantIdentity = user.role === "restaurateur" || user.role === "restaurateur_equipe";
@@ -2837,15 +3277,37 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
   const loadDeliverySettings = useServerFn(getDeliverySettings);
   const loadDriverAvailability = useServerFn(getDriverAvailability);
   const saveDriverAvailability = useServerFn(setDriverAvailability);
+  const loadCustomerLocation = useServerFn(getCustomerDeliveryLocation);
+  const saveCustomerLocationFn = useServerFn(saveCustomerDeliveryLocation);
+  const loadOrderNotifications = useServerFn(listOrderNotifications);
+  const loadSupplierStockNotifications = useServerFn(listSupplierStockNotifications);
+  const [customerLocation, setCustomerLocation] = useState<CustomerDeliveryLocation | null>(null);
+  const [customerLocationLoading, setCustomerLocationLoading] = useState(false);
+  const [customerLocationError, setCustomerLocationError] = useState("");
   const [walletSummary, setWalletSummary] = useState<WalletSummary | null>(null);
   const [walletLoading, setWalletLoading] = useState(false);
   const [walletError, setWalletError] = useState("");
+  const [orderNotificationEvents, setOrderNotificationEvents] = useState<OrderNotificationEvent[]>([]);
+  const [stockNotificationEvents, setStockNotificationEvents] = useState<SupplierStockEvent[]>([]);
+  const [orderNotificationUnreadCount, setOrderNotificationUnreadCount] = useState(0);
+  const [stockNotificationUnreadCount, setStockNotificationUnreadCount] = useState(0);
+  const [storeAlertsSeenCount, setStoreAlertsSeenCount] = useState(0);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const latestOrderEventId = useRef(0);
+  const lastSeenOrderEventId = useRef(0);
+  const latestStockEventId = useRef(0);
+  const lastSeenStockEventId = useRef(0);
+  const notificationProducts = useRef(store.products);
+  useEffect(() => { notificationProducts.current = store.products; }, [store.products]);
   const [deliveryShareError, setDeliveryShareError] = useState("");
   const [driverAvailable, setDriverAvailable] = useState<boolean | null>(null);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
   const [availabilityError, setAvailabilityError] = useState("");
   const canViewWallets = user.role === "admin" || user.role === "livreur";
   const setDriverShare = store.setDriverShare;
+  useEffect(() => {
+    if (!tabs.some(({ id }) => id === tab)) setTab(tabs[0]?.id ?? "historique");
+  }, [tab, tabs]);
   useEffect(() => {
     const nav = navRef.current;
     const activeTab = nav?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
@@ -2870,6 +3332,28 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
       });
     return () => { active = false; };
   }, [loadDriverAvailability, user.code, user.role]);
+  useEffect(() => {
+    if (user.role !== "client") return;
+    let active = true;
+    setCustomerLocationLoading(true);
+    void loadCustomerLocation({ data: { code: user.code } })
+      .then((location) => {
+        if (!active) return;
+        setCustomerLocation(location);
+        setCustomerLocationError("");
+      })
+      .catch((error) => {
+        if (active) setCustomerLocationError(error instanceof Error ? error.message : "Impossible de charger votre adresse.");
+      })
+      .finally(() => { if (active) setCustomerLocationLoading(false); });
+    return () => { active = false; };
+  }, [loadCustomerLocation, user.code, user.role]);
+  const saveCustomerLocation = async (location: CustomerDeliveryLocation) => {
+    const saved = await saveCustomerLocationFn({ data: { code: user.code, ...location } });
+    setCustomerLocation(saved);
+    setCustomerLocationError("");
+    return saved;
+  };
   const toggleDriverAvailability = async () => {
     if (driverAvailable === null || availabilityBusy) return;
     setAvailabilityBusy(true);
@@ -2936,16 +3420,118 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
     restaurantCommission: r.commission_vivis, restaurantNet: r.part_restaurant,
     driverEarning: r.delivery_driver_amount, vivisDeliveryEarning: r.delivery_vivis_amount,
     distributorEarning: r.delivery_distributor_amount, driverSharePercent: r.delivery_driver_share_percent,
+    paymentMode: r.paiement_mode as PaymentTiming, paymentMethod: r.payment_method as PaymentMethod | null,
+    paymentStatus: r.paiement_statut, paymentReference: r.payment_reference,
+    gpsTrackingEnabled: r.gps_tracking_enabled, driverLat: r.driver_lat, driverLng: r.driver_lng,
+    driverLocationUpdatedAt: r.driver_location_updated_at,
+    gpsTrack: r.gps_track.map((point) => ({ lat: point.lat, lng: point.lng, capturedAt: point.captured_at })),
     pickupAddress: r.pickup_address, pickupContact: r.pickup_contact, deliveryContact: r.delivery_contact,
     createdAt: r.created_at, driverCode: r.driver_code, acceptedAt: r.accepted_at, adminAssignedAt: r.admin_assigned_at,
     rating: r.rating, review: r.review, refusals: r.refusals,
     ...(r.paid_at ? { paidAt: new Date(r.paid_at).toLocaleTimeString("fr-FR") } : {}),
   } as Order)))).catch(() => {});
-  useEffect(() => { refresh(); const t = setInterval(refresh, ["livreur", "restaurateur", "restaurateur_equipe"].includes(user.role) ? 3000 : 10000); return () => clearInterval(t); }, []);
+  useEffect(() => { refresh(); const t = setInterval(refresh, ["livreur", "restaurateur", "restaurateur_equipe"].includes(user.role) ? 3000 : ["admin", "client"].includes(user.role) ? 5000 : 10000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    const storageKey = `vivis-order-events-seen:${user.code}`;
+    let storedCursor: string | null = null;
+    try {
+      storedCursor = localStorage.getItem(storageKey);
+      if (storedCursor === null && user.role === "admin") {
+        storedCursor = localStorage.getItem(`vivis-admin-order-events-seen:${user.code}`);
+      }
+    } catch { /* unavailable storage */ }
+    const initialCursor = storedCursor === null ? 0 : Number(storedCursor);
+    latestOrderEventId.current = Number.isSafeInteger(initialCursor) && initialCursor >= 0 ? initialCursor : 0;
+    lastSeenOrderEventId.current = latestOrderEventId.current;
+    let active = true;
+    let fetching = false;
+    let initialFetch = true;
+    const refreshEvents = async () => {
+      if (!active || fetching) return;
+      fetching = true;
+      try {
+        const events = await loadOrderNotifications({ data: { code: user.code, afterId: latestOrderEventId.current } });
+        if (!active) return;
+        if (events.length > 0) {
+          latestOrderEventId.current = events[events.length - 1]!.id;
+          setOrderNotificationEvents((current) => [...current, ...events].slice(-200));
+          const unread = events.filter((event) => event.id > lastSeenOrderEventId.current);
+          setOrderNotificationUnreadCount((count) => count + unread.length);
+          if (!initialFetch) {
+            for (const event of events) {
+              const title = `Commande ${event.order_ref} · ${orderEventSummary(event)}`;
+              const description = `${event.client_name} · ${orderKindLabel(event.kind)}`;
+              toast.info(title, { description });
+              try {
+                if (typeof Notification !== "undefined" && Notification.permission === "granted" && window.top === window.self) {
+                  new Notification(`VIVIS — ${event.order_ref}`, { body: `${orderEventSummary(event)} · ${event.client_name}`, icon: "/favicon.png", tag: `order-event-${event.id}` });
+                }
+              } catch { /* browser notifications are optional */ }
+            }
+          }
+        }
+      } catch { /* retry on the next short polling interval */ }
+      finally {
+        initialFetch = false;
+        fetching = false;
+      }
+    };
+    void refreshEvents();
+    const timer = setInterval(() => void refreshEvents(), 2000);
+    return () => { active = false; clearInterval(timer); };
+  }, [loadOrderNotifications, user.code, user.role]);
+  useEffect(() => {
+    if (user.role !== "fournisseur") return;
+    const storageKey = `vivis-stock-events-seen:${user.code}`;
+    let storedCursor: string | null = null;
+    try { storedCursor = localStorage.getItem(storageKey); } catch { /* unavailable storage */ }
+    const initialCursor = storedCursor === null ? 0 : Number(storedCursor);
+    latestStockEventId.current = Number.isSafeInteger(initialCursor) && initialCursor >= 0 ? initialCursor : 0;
+    lastSeenStockEventId.current = latestStockEventId.current;
+    let active = true;
+    let fetching = false;
+    let initialFetch = true;
+    const refreshStockEvents = async () => {
+      if (!active || fetching) return;
+      fetching = true;
+      try {
+        const events = await loadSupplierStockNotifications({ data: { code: user.code, afterId: latestStockEventId.current } });
+        if (!active) return;
+        if (events.length > 0) {
+          latestStockEventId.current = events[events.length - 1]!.id;
+          setStockNotificationEvents((current) => [...current, ...events].slice(-100));
+          const unread = events.filter((event) => event.id > lastSeenStockEventId.current);
+          setStockNotificationUnreadCount((count) => count + unread.length);
+          if (!initialFetch) {
+            for (const event of events) {
+              const title = event.event_type === "low_stock" ? "Stock fournisseur bas" : "Stock fournisseur réapprovisionné";
+              const quantity = event.previous_quantity == null
+                ? `${event.quantity} unités disponibles`
+                : `${event.previous_quantity} → ${event.quantity} unités`;
+              const productName = notificationProducts.current.find((product) => product.id === event.product_id)?.name ?? event.product_id;
+              toast.info(title, { description: `${productName} · ${quantity}` });
+              try {
+                if (typeof Notification !== "undefined" && Notification.permission === "granted" && window.top === window.self) {
+                  new Notification(`VIVIS — ${title}`, { body: `${productName} · ${quantity}`, icon: "/favicon.png", tag: `stock-event-${event.id}` });
+                }
+              } catch { /* browser notifications are optional */ }
+            }
+          }
+        }
+      } catch { /* retry on the next short polling interval */ }
+      finally {
+        initialFetch = false;
+        fetching = false;
+      }
+    };
+    void refreshStockEvents();
+    const timer = setInterval(() => void refreshStockEvents(), 3000);
+    return () => { active = false; clearInterval(timer); };
+  }, [loadSupplierStockNotifications, user.code, user.role]);
   const session = { code: user.code, refresh: async () => { await Promise.all([refresh(), refreshWallets()]); } };
   const alerted = useRef(new Set<string>());
   useEffect(() => {
-    if (user.role === "livreur" || !["admin", "client", "restaurant", "particulier"].includes(user.role)) return;
+    if (!["admin", "restaurant", "restaurateur", "restaurateur_equipe"].includes(user.role)) return;
     const check = () => {
       for (const o of store.orders) {
         if (o.status !== "en_attente" || !o.createdAt || alerted.current.has(o.id)) continue;
@@ -2957,12 +3543,46 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
       }
     };
     check(); const t = setInterval(check, 15000); return () => clearInterval(t);
-  }, [store.orders]);
-  const watchesLate = ["admin", "client", "restaurant", "particulier"].includes(user.role);
-  const receivesPush = watchesLate || user.role === "livreur";
+  }, [store.orders, user.role]);
+  const watchesLate = ["admin", "restaurant", "restaurateur", "restaurateur_equipe"].includes(user.role);
+  const receivesPush = true;
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 15000); return () => clearInterval(t); }, []);
   const lateOrders = watchesLate ? store.orders.filter((o) => o.status === "en_attente" && o.createdAt && Date.now() - new Date(o.createdAt).getTime() >= 3 * 60 * 1000) : [];
+  const distributorUnreadStockCount = user.role === "distributeur" ? Math.max(0, store.alerts.length - storeAlertsSeenCount) : 0;
+  const notificationCount = orderNotificationUnreadCount
+    + (user.role === "fournisseur" ? stockNotificationUnreadCount : 0)
+    + distributorUnreadStockCount;
+  const notificationRows = [
+    ...orderNotificationEvents.map((event) => ({
+      key: `order-${event.id}`,
+      title: event.event_type === "created" ? `Nouvelle commande ${event.order_ref}` : `${event.order_ref} · ${orderEventSummary(event)}`,
+      detail: `${orderKindLabel(event.kind)} · ${event.client_name}`,
+      createdAt: event.created_at,
+      unread: event.id > lastSeenOrderEventId.current,
+      targetTab: notificationTabForRole(user.role),
+    })),
+    ...stockNotificationEvents.map((event) => {
+      const productName = notificationProducts.current.find((product) => product.id === event.product_id)?.name ?? event.product_id;
+      const quantity = event.previous_quantity == null ? `${event.quantity} unités` : `${event.previous_quantity} → ${event.quantity} unités`;
+      return {
+        key: `stock-${event.id}`,
+        title: event.event_type === "low_stock" ? "Stock fournisseur bas" : "Stock réapprovisionné",
+        detail: `${productName} · ${quantity}`,
+        createdAt: event.created_at,
+        unread: event.id > lastSeenStockEventId.current,
+        targetTab: "stocks",
+      };
+    }),
+    ...(user.role === "distributeur" ? store.alerts.map((detail, index) => ({
+      key: `local-stock-${index}-${detail}`,
+      title: "Alerte de stock",
+      detail,
+      createdAt: "",
+      unread: index < distributorUnreadStockCount,
+      targetTab: "stocks",
+    })) : []),
+  ].sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0)).slice(0, 40);
   const [pushOn, setPushOn] = useState(false);
   useEffect(() => {
     if (!receivesPush || typeof Notification === "undefined" || Notification.permission !== "granted" || window.top !== window.self) return;
@@ -2987,6 +3607,7 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
   function renderShell() {
   return (
     <div className="relative isolate mx-auto min-h-screen max-w-md bg-background pb-24">
+      {user.role === "livreur" && <DriverGpsTracker code={user.code} orders={store.orders} />}
       <img src={vivisLogo} alt="" aria-hidden width={1024} height={1024} className="pointer-events-none fixed left-1/2 top-[55%] z-40 w-[90vw] max-w-md -translate-x-1/2 -translate-y-1/2 select-none opacity-[0.14]" />
       <header className="bg-hero px-5 pb-6 pt-6 rounded-b-[2rem]">
         <div className="flex items-center justify-between">
@@ -3011,12 +3632,62 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
           </div>
           <div className="flex items-center gap-3">
             <ThemeToggle onHero />
-            {user.role === "distributeur" && (
-              <button onClick={() => setTab("stocks")} className="relative" aria-label="Alertes">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const opening = !notificationsOpen;
+                  setNotificationsOpen(opening);
+                  if (opening) {
+                    const orderSeenId = latestOrderEventId.current;
+                    const stockSeenId = latestStockEventId.current;
+                    lastSeenOrderEventId.current = orderSeenId;
+                    lastSeenStockEventId.current = stockSeenId;
+                    setOrderNotificationUnreadCount(0);
+                    if (user.role === "fournisseur") setStockNotificationUnreadCount(0);
+                    if (user.role === "distributeur") setStoreAlertsSeenCount(store.alerts.length);
+                    try {
+                      localStorage.setItem(`vivis-order-events-seen:${user.code}`, String(orderSeenId));
+                      if (user.role === "fournisseur") localStorage.setItem(`vivis-stock-events-seen:${user.code}`, String(stockSeenId));
+                    } catch { /* unavailable storage */ }
+                  }
+                }}
+                aria-label={`Notifications${notificationCount ? `, ${notificationCount} non lues` : ""}`}
+                aria-expanded={notificationsOpen}
+                aria-controls="user-notifications"
+                className="relative rounded-full p-2 text-hero-foreground hover:bg-hero-foreground/10"
+              >
                 <Bell className="size-6" />
-                {store.alerts.length > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-accent px-1.5 text-xs font-bold text-accent-foreground">{store.alerts.length}</span>}
+                {notificationCount > 0 && (
+                  <span className="absolute -right-1 -top-1 min-w-5 rounded-full bg-destructive px-1 text-center text-xs font-bold text-destructive-foreground">
+                    {notificationCount > 99 ? "99+" : notificationCount}
+                  </span>
+                )}
               </button>
-            )}
+              {notificationsOpen && (
+                <section id="user-notifications" aria-label="Notifications" className="absolute right-0 top-full z-50 mt-3 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border bg-card p-3 text-card-foreground shadow-xl">
+                  <div className="mb-2 flex items-center justify-between gap-3">
+                    <p className="font-bold">{user.role === "admin" ? "Parcours des commandes" : `Notifications · ${user.role}`}</p>
+                    <button type="button" onClick={() => setNotificationsOpen(false)} className="text-xs font-semibold text-muted-foreground">Fermer</button>
+                  </div>
+                  <div role="log" aria-live="polite" className="max-h-80 space-y-2 overflow-y-auto">
+                    {notificationRows.length === 0 && <p className="py-3 text-sm text-muted-foreground">Aucune notification pour le moment.</p>}
+                    {notificationRows.map((notification) => (
+                      <button
+                        key={notification.key}
+                        type="button"
+                        onClick={() => { setTab(notification.targetTab); setNotificationsOpen(false); }}
+                        className={`w-full rounded-xl p-2 text-left hover:bg-muted ${notification.unread ? "bg-primary/5" : "bg-muted/50"}`}
+                      >
+                        <span className="block text-sm font-semibold">{notification.title}</span>
+                        <span className="mt-1 block text-xs text-muted-foreground">{notification.detail}</span>
+                        {notification.createdAt && <span className="mt-1 block text-[10px] text-muted-foreground">{new Date(notification.createdAt).toLocaleString("fr-FR")}</span>}
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
             <button onClick={onLogout} aria-label="Déconnexion"><LogOut className="size-5" /></button>
           </div>
         </div>
@@ -3083,10 +3754,15 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         {tab === "drivers" && user.role === "admin" && <AdminDrivers admin={user.code} />}
         {tab === "profile" && user.role === "livreur" && <DriverProfilePage code={user.code} />}
         {tab === "restaurants" && <AdminRestaurants admin={user.code} />}
-        {tab === "stats" && (user.role === "livreur" ? <DriverStats store={store} code={user.code} /> : <Stats store={store} walletSummary={walletSummary} />)}
+        {tab === "carnet" && user.role === "admin" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
+        {tab === "restaurant-clients" && (user.role === "restaurateur" || user.role === "restaurateur_equipe") && <AddressBook code={user.code} title="Clients fréquents" />}
+        {tab === "paiements" && user.role === "admin" && <DriverPayments code={user.code} summary={walletSummary} refreshSummary={refreshWallets} />}
+        {tab === "tarifs" && user.role === "admin" && <DeliveryPricingAdmin code={user.code} />}
+        {tab === "stats" && user.role === "client" && <ClientSpendingStats code={user.code} />}
+        {tab === "stats" && user.role !== "client" && (user.role === "livreur" ? <DriverStats store={store} code={user.code} /> : <Stats store={store} walletSummary={walletSummary} />)}
         {tab === "factures" && <Invoices store={store} />}
         {tab === "stocks" && <Inventory products={store.products} depots={store.depots} code={user.code} only={user.role === "fournisseur" ? "d2" : undefined} loading={store.inventoryLoading} error={store.inventoryError} refresh={refreshInventory} />}
-        {tab === "carte" && <MapView store={store} route={user.role === "livreur"} />}
+        {tab === "carte" && <MapView store={store} route={user.role === "livreur"} session={session} />}
         {tab === "regles" && <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare={user.role === "admin"} />}
         {tab === "api" && <ApiPanel />}
         {(tab === "restaurant-commandes" || tab === "restaurant-menu" || tab === "restaurant-sales" || tab === "restaurant-profile") && (
@@ -3100,17 +3776,42 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         {tab === "courses" && <Courses store={store} session={session} />}
         {tab === "historique" && <OrderHistory store={store} user={user} session={session} />}
         {tab === "wallet" && canViewWallets && <Wallets summary={walletSummary} admin={user.role === "admin"} adminCode={user.role === "admin" ? user.code : undefined} loading={walletLoading} error={walletError} refresh={refreshWallets} />}
-        {tab === "commander" && user.role === "client" && <RestaurantBrowse code={user.code} done={() => setTab("suivi")} />}
+        {tab === "adresse" && user.role === "client" && (
+          <CustomerDeliveryLocationSettings
+            location={customerLocation}
+            loading={customerLocationLoading}
+            error={customerLocationError}
+            onSave={saveCustomerLocation}
+          />
+        )}
+        {tab === "commander" && user.role === "client" && (
+          <>
+            {!customerLocationLoading && !customerLocation && (
+              <CustomerDeliveryLocationSettings
+                location={customerLocation}
+                loading={customerLocationLoading}
+                error={customerLocationError}
+                onSave={saveCustomerLocation}
+                compact
+              />
+            )}
+            <RestaurantBrowse
+              code={user.code}
+              defaultLocation={customerLocation}
+              done={() => setTab("suivi")}
+            />
+          </>
+        )}
         {tab === "commander" && user.role !== "client" && <ClientOrder store={store} session={session} done={() => setTab("suivi")} />}
         {tab === "lancer" && user.role === "restaurant" && (
           <RestaurantMealOrder code={user.code} session={session} done={() => setTab("suivi")} />
         )}
-        {tab === "lancer" && user.role !== "restaurant" && (
+        {tab === "lancer" && user.role !== "restaurant" && user.role !== "client" && (
           <LaunchCourse session={session} done={() => setTab("suivi")} />
         )}
         {tab === "colis" && <ParcelForm session={session} done={() => setTab("suivi")} />}
         {tab === "suivi" && <ClientTrack store={store} session={session} />}
-        {tab === "bon" && <PurchaseOrderForm session={session} done={() => setTab("suivi")} />}
+        {tab === "bon" && user.role !== "client" && <PurchaseOrderForm session={session} done={() => setTab("suivi")} />}
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
       </main>
       <nav ref={navRef} aria-label="Navigation principale" className="shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] max-w-[26rem] -translate-x-1/2 snap-x snap-mandatory justify-start gap-1 overflow-x-auto scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150">
@@ -3279,6 +3980,91 @@ function DriverStats({ store, code }: { store: Store; code: string }) {
   );
 }
 
+function ClientSpendingStats({ code }: { code: string }) {
+  const loadStats = useServerFn(getClientSpending);
+  const [stats, setStats] = useState<Awaited<ReturnType<typeof getClientSpending>> | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError("");
+    void loadStats({ data: { code } })
+      .then((result) => { if (active) setStats(result); })
+      .catch((cause) => {
+        if (active) setError(cause instanceof Error ? cause.message : "Impossible de charger vos statistiques.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [code, loadStats, reload]);
+
+  if (loading) return <Card title="Analyse de vos dépenses"><p className="text-sm text-muted-foreground">Chargement de vos statistiques…</p></Card>;
+  if (error || !stats) {
+    return (
+      <Card title="Analyse de vos dépenses">
+        <p role="alert" className="text-sm text-destructive">{error || "Statistiques indisponibles."}</p>
+        <Button className="mt-3" variant="outline" onClick={() => setReload((value) => value + 1)}>Réessayer</Button>
+      </Card>
+    );
+  }
+
+  const maxKindAmount = Math.max(0, ...stats.byKind.map((kind) => kind.amount));
+  return (
+    <>
+      <div className="grid grid-cols-2 gap-3">
+        {[
+          ["Total dépensé", fcfa(stats.total)],
+          ["Dépenses (7 jours)", fcfa(stats.last7Days)],
+          ["Commandes payées", String(stats.paid)],
+          ["Panier moyen", fcfa(stats.average)],
+        ].map(([label, value]) => (
+          <div key={label} className="rounded-2xl bg-card p-3 shadow-soft">
+            <p className="text-xs text-muted-foreground">{label}</p>
+            <p className="text-lg font-extrabold">{value}</p>
+          </div>
+        ))}
+      </div>
+      <Card title="Évolution des dépenses (7 jours)">
+        {stats.paid === 0 && <p className="mb-2 text-sm text-muted-foreground">Aucune commande payée pour le moment.</p>}
+        <ResponsiveContainer width="100%" height={180}>
+          <BarChart data={stats.byDay}>
+            <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+            <XAxis dataKey="day" fontSize={11} />
+            <YAxis hide />
+            <Tooltip formatter={(value) => fcfa(Number(value))} />
+            <Bar dataKey="amount" name="Dépenses" fill="var(--chart-1)" radius={[6, 6, 0, 0]} />
+          </BarChart>
+        </ResponsiveContainer>
+      </Card>
+      <Card title="Dépenses par service">
+        {stats.byKind.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Vos dépenses apparaîtront ici après votre première commande payée.</p>
+        ) : (
+          <div className="space-y-3">
+            {stats.byKind.map((kind) => (
+              <div key={kind.kind}>
+                <div className="flex items-center justify-between gap-2 text-sm">
+                  <span>{kind.label} · {kind.count}</span>
+                  <b>{fcfa(kind.amount)}</b>
+                </div>
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-full rounded-full bg-primary"
+                    style={{ width: `${maxKindAmount ? (kind.amount / maxKindAmount) * 100 : 0}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        <p className="mt-3 text-xs text-muted-foreground">Seules les commandes payées sont comptabilisées.</p>
+      </Card>
+    </>
+  );
+}
+
 function Invoices({ store }: { store: Store }) {
   return (
     <Card title="Factures émises">
@@ -3323,7 +4109,119 @@ Authorization: Bearer <clé>
   );
 }
 
-function MapView({ store, route }: { store: Store; route?: boolean | undefined }) {
+function DriverGpsTracker({ code, orders }: { code: string; orders: Order[] }) {
+  const updateLocation = useServerFn(updateDriverOrderLocation);
+  const stopTracking = useServerFn(setOrderGpsTracking);
+  const lastSent = useRef(new Map<string, { at: number; lat: number; lng: number }>());
+  const reported = useRef(new Set<string>());
+  const trackingOrders = orders.filter((order) =>
+    order.dbId && order.driverCode === code && order.gpsTrackingEnabled && order.status === "en_livraison" && order.restaurantStatus !== "livree",
+  );
+  const trackingKey = trackingOrders.map((order) => order.dbId).sort().join("|");
+
+  useEffect(() => {
+    if (!trackingKey) return;
+    if (!navigator.geolocation) {
+      toast.error("Le GPS n'est pas disponible sur cet appareil.");
+      for (const order of trackingOrders) {
+        if (order.dbId) void stopTracking({ data: { code, orderId: order.dbId, enabled: false } }).catch(() => {});
+      }
+      return;
+    }
+    const activeIds = trackingKey.split("|");
+    const sendPosition = (orderId: string, position: GeolocationPosition) => {
+      const previous = lastSent.current.get(orderId);
+      const now = Date.now();
+      if (previous && now - previous.at < 10_000) return;
+      const lat = position.coords.latitude;
+      const lng = position.coords.longitude;
+      lastSent.current.set(orderId, { at: now, lat, lng });
+      void updateLocation({ data: { code, orderId, lat, lng } }).catch((error) => {
+        if (reported.current.has(orderId)) return;
+        reported.current.add(orderId);
+        toast.error(error instanceof Error ? error.message : "Position GPS non transmise");
+      });
+    };
+    const watches = activeIds.map((orderId) => navigator.geolocation.watchPosition(
+      (position) => sendPosition(orderId, position),
+      (error) => {
+        if (reported.current.has(orderId)) return;
+        reported.current.add(orderId);
+        toast.error(error.code === 1
+          ? "Autorisez la position GPS pour partager le suivi de cette commande."
+          : "Position GPS indisponible. Vérifiez le GPS de votre téléphone.");
+        if (error.code === 1) {
+          void stopTracking({ data: { code, orderId, enabled: false } }).catch(() => {});
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    ));
+    const heartbeat = window.setInterval(() => {
+      for (const orderId of activeIds) {
+        navigator.geolocation.getCurrentPosition(
+          (position) => sendPosition(orderId, position),
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
+        );
+      }
+    }, 15_000);
+    return () => {
+      watches.forEach((watch) => navigator.geolocation.clearWatch(watch));
+      window.clearInterval(heartbeat);
+    };
+  }, [trackingKey, code, updateLocation, stopTracking]);
+
+  return null;
+}
+
+function DriverGpsControl({ order, session }: { order: Order; session: Session }) {
+  const saveTracking = useServerFn(setOrderGpsTracking);
+  const [busy, setBusy] = useState(false);
+  if (!order.dbId || order.status !== "en_livraison" || order.restaurantStatus === "livree") return null;
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      const result = await saveTracking({ data: {
+        code: session.code,
+        orderId: order.dbId!,
+        enabled: !order.gpsTrackingEnabled,
+      } });
+      await session.refresh();
+      toast.success(result.enabled ? "Partage GPS activé" : "Partage GPS arrêté");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible de modifier le suivi GPS");
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-3 rounded-xl bg-muted p-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-xs font-semibold">{order.gpsTrackingEnabled ? "Votre GPS partage la position de cette commande" : "Partage GPS désactivé"}</p>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void toggle()}>
+          {busy ? "…" : order.gpsTrackingEnabled ? "Arrêter" : "Activer le GPS"}
+        </Button>
+      </div>
+      {!order.gpsTrackingEnabled && <p className="mt-1 text-xs text-muted-foreground">Votre position sera visible par le client et l'administrateur jusqu'à la clôture.</p>}
+      <OrderGpsMap order={order} />
+    </div>
+  );
+}
+
+function MapView({ store, route, session }: { store: Store; route?: boolean | undefined; session: Session }) {
+  if (route) {
+    const activeOrders = store.orders.filter((order) => order.status === "en_livraison");
+    return (
+      <Card title={`Suivi GPS de mes courses (${activeOrders.length})`}>
+        {activeOrders.length === 0 && <p className="text-sm text-muted-foreground">Aucune livraison active à suivre.</p>}
+        {activeOrders.map((order) => (
+          <div key={order.id} className="border-b py-3 last:border-0">
+            <p className="font-semibold">{order.id} · {order.client}</p>
+            <Where o={order} />
+            <DriverGpsControl order={order} session={session} />
+          </div>
+        ))}
+      </Card>
+    );
+  }
   const active = store.orders.find((o) => o.status === "en_livraison");
   const from = store.depots.find((d) => d.id === active?.depotId) ?? store.depots[0]!;
   const dest = { x: 62, y: 24 };
@@ -3494,6 +4392,9 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
   const confirmStep = useServerFn(confirmRestaurantDeliveryStep);
   const [lines, setLines] = useState(order.lines);
   const [paymentReference, setPaymentReference] = useState("");
+  const [paymentMethodChoice, setPaymentMethodChoice] = useState<PaymentMethod>(
+    order.paymentMethod === "wave" || order.paymentMethod === "especes" ? order.paymentMethod : "especes",
+  );
   const [stepBusy, setStepBusy] = useState(false);
   const goods = order.description ? order.goods ?? 0 : orderTotal(lines, store.products);
   const fee = order.description ? order.fee ?? 0 : deliveryFee(goods, store.tiers);
@@ -3507,6 +4408,12 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
     : currentSplit;
   const editable = order.mode === "modifiable" && order.status !== "payee";
   const restaurantOrder = order.kind === "restaurant";
+  const directPaymentAtRestaurant = restaurantOrder
+    && order.paymentMode === "prepayes"
+    && order.paymentMethod != null;
+  const deliveryPaymentMethod = order.paymentMethod === "wave" || order.paymentMethod === "especes"
+    ? order.paymentMethod
+    : paymentMethodChoice;
   const runRestaurantStep = async (action: "retiree" | "livree") => {
     if (!order.dbId) return;
     setStepBusy(true);
@@ -3541,9 +4448,13 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
           <div className="flex justify-between"><span>Marchandises</span><b>{fcfa(goods)}</b></div>
           <div className="flex justify-between"><span>Livraison</span><b>{fcfa(fee)}</b></div>
           <div className="flex justify-between text-lg"><span className="font-bold">Total</span><b>{fcfa(goods + fee)}</b></div>
+          {restaurantOrder && paymentDescription(order.paymentMode, order.paymentMethod) && (
+            <p className="text-xs font-semibold">Mode de paiement choisi : {paymentDescription(order.paymentMode, order.paymentMethod)}</p>
+          )}
           <p className="text-xs text-muted-foreground">Votre gain : {fcfa(s.driver)} · VIVIS {fcfa(s.vivis)} · distributeur {fcfa(s.distributor)}</p>
         </div>
       </Card>
+      <DriverGpsControl order={order} session={session} />
       {restaurantOrder && order.restaurantStatus === "chauffeur_assigne" && (
         <Card title="Retrait au restaurant">
           <p className="mb-3 text-sm">Confirmez le retrait de la commande avant de partir.</p>
@@ -3554,7 +4465,7 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
       )}
       {restaurantOrder && order.restaurantStatus === "retiree" && (
         <Card title="Confirmer la livraison">
-          <p className="mb-3 text-sm">Confirmez la livraison au client pour passer directement au paiement.</p>
+          <p className="mb-3 text-sm">Confirmez la remise de la commande au client.</p>
           <Button disabled={stepBusy} onClick={() => runRestaurantStep("livree")} className="w-full">
             {stepBusy ? "Confirmation…" : "Confirmer la livraison"}
           </Button>
@@ -3565,26 +4476,52 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
           <p className="flex items-center gap-2 font-bold text-success"><CheckCircle2 /> Paiement enregistré à {order.paidAt} · portefeuilles crédités</p>
           {restaurantOrder && <p className="mt-2 text-sm">Livreur : {fcfa(s.driver)} · Restaurant : {fcfa(order.restaurantNet ?? 0)} · VIVIS : {fcfa(s.vivis + (order.restaurantCommission ?? 0))}</p>}
         </Card>
-      ) : restaurantOrder && order.restaurantStatus !== "livree" ? null : (
+      ) : restaurantOrder && order.restaurantStatus !== "livree" ? null : directPaymentAtRestaurant ? (
+        <Card title="Paiement déjà effectué au restaurant">
+          <p className="text-sm">Le restaurant a confirmé le paiement. Aucun paiement ne doit être encaissé à la livraison.</p>
+        </Card>
+      ) : (
         <Card>
           <p className="font-bold">Confirmer le paiement reçu</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {restaurantOrder ? "Vérifiez le transfert dans votre compte Wave avant de confirmer." : "Vérifiez le transfert Wave ou l'encaissement en espèces avant de confirmer."}
+            {restaurantOrder ? "Choisissez le moyen utilisé par le client et confirmez après réception." : "Vérifiez le transfert Wave ou l'encaissement en espèces avant de confirmer."}
           </p>
           {restaurantOrder && (
             <>
-              <p className="mt-3 text-sm">Le client scanne ce QR Wave et règle le total exact de <b>{fcfa(goods + fee)}</b>.</p>
-              <img src="/wave-qr.png" alt="QR code Wave VIVIS pour régler la commande" width={280} height={280} className="mx-auto my-3 aspect-square w-56 rounded-xl border bg-white object-contain p-2" />
-              <p className="text-xs text-muted-foreground">Confirmez uniquement après avoir vérifié le paiement dans votre compte Wave.</p>
-              <input value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} maxLength={100}
-                placeholder="Référence Wave vérifiée" className="mt-3 w-full rounded-xl border bg-muted px-3 py-2.5" />
+              {!order.paymentMethod && (
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {(["especes", "wave"] as const).map((method) => (
+                    <button key={method} type="button" aria-pressed={paymentMethodChoice === method}
+                      onClick={() => setPaymentMethodChoice(method)}
+                      className={`rounded-xl border px-3 py-2.5 text-sm font-semibold ${paymentMethodChoice === method ? "border-primary bg-primary/10 text-primary" : "bg-muted"}`}>
+                      {PAYMENT_METHOD_LABELS[method]}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {deliveryPaymentMethod === "wave" ? (
+                <>
+                  <p className="mt-3 text-sm">Le client règle le total exact de <b>{fcfa(goods + fee)}</b> par Wave.</p>
+                  <img src="/wave-qr.png" alt="QR code Wave VIVIS pour régler la commande" width={280} height={280} className="mx-auto my-3 aspect-square w-56 rounded-xl border bg-white object-contain p-2" />
+                  <label htmlFor="restaurant-wave-reference" className="mt-2 block text-xs font-semibold">Référence Wave du paiement</label>
+                  <input id="restaurant-wave-reference" value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} maxLength={100}
+                    placeholder="Saisir la référence Wave" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5" />
+                </>
+              ) : (
+                <p className="mt-3 rounded-xl bg-muted p-3 text-sm">Confirmez après avoir reçu <b>{fcfa(goods + fee)}</b> en espèces.</p>
+              )}
             </>
           )}
-          <Button disabled={restaurantOrder && paymentReference.trim().length < 2}
+          <Button disabled={restaurantOrder && deliveryPaymentMethod === "wave" && paymentReference.trim().length < 2}
             onClick={async () => {
               if (!order.dbId) return;
               try {
-                const payment = await pay({ data: { code: session.code, id: order.dbId, paymentReference: paymentReference.trim() || undefined } });
+                const payment = await pay({ data: {
+                  code: session.code,
+                  id: order.dbId,
+                  ...(restaurantOrder ? { paymentMethod: deliveryPaymentMethod as "especes" | "wave" } : {}),
+                  ...(restaurantOrder && deliveryPaymentMethod === "wave" ? { paymentReference: paymentReference.trim() } : {}),
+                } });
                 if (!payment.ok) throw new Error("La commande a changé. Actualisez-la avant de confirmer le paiement.");
                 store.confirmWave({
                   ...order,
@@ -3597,6 +4534,9 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
                     ? {
                         restaurantCommission: payment.restaurantCommission ?? order.restaurantCommission,
                         restaurantNet: payment.restaurantNet ?? order.restaurantNet,
+                        paymentMethod: deliveryPaymentMethod,
+                        paymentReference: deliveryPaymentMethod === "wave" ? paymentReference.trim() : null,
+                        paymentStatus: "payes",
                       }
                     : {}),
                 });
@@ -3639,6 +4579,7 @@ function AdminOrders({ session }: { session: Session }) {
   const loadCodes = useServerFn(listCodes);
   const loadActiveOrders = useServerFn(listActiveOrders);
   const assign = useServerFn(assignOrderToDriver);
+  const setGpsTracking = useServerFn(setOrderGpsTracking);
   const [drivers, setDrivers] = useState<{ code: string; name: string }[]>([]);
   const [orders, setOrders] = useState<
     {
@@ -3650,6 +4591,14 @@ function AdminOrders({ session }: { session: Session }) {
       kind: string;
       driver_code: string | null;
       driver_name: string | null;
+      address: string | null;
+      lat: number | null;
+      lng: number | null;
+      gps_tracking_enabled: boolean;
+      driver_lat: number | null;
+      driver_lng: number | null;
+      driver_location_updated_at: string | null;
+      gps_track: { lat: number; lng: number; captured_at: string }[];
     }[]
   >([]);
   const [selected, setSelected] = useState<Record<string, string>>({});
@@ -3657,6 +4606,7 @@ function AdminOrders({ session }: { session: Session }) {
   const [driverError, setDriverError] = useState("");
   const [ordersError, setOrdersError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [gpsBusy, setGpsBusy] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -3684,8 +4634,11 @@ function AdminOrders({ session }: { session: Session }) {
   }, [loadCodes, session.code]);
   useEffect(() => {
     let active = true;
-    const refresh = () =>
-      loadActiveOrders({ data: { code: session.code } })
+    let refreshing = false;
+    const refresh = () => {
+      if (!active || refreshing) return;
+      refreshing = true;
+      return loadActiveOrders({ data: { code: session.code } })
         .then((rows) => {
           if (active) {
             setOrders(rows);
@@ -3696,10 +4649,12 @@ function AdminOrders({ session }: { session: Session }) {
           if (active) setOrdersError("Impossible de charger les commandes en cours.");
         })
         .finally(() => {
+          refreshing = false;
           if (active) setLoading(false);
         });
+    };
     void refresh();
-    const timer = setInterval(() => void refresh(), 5000);
+    const timer = setInterval(() => void refresh(), 2000);
     return () => {
       active = false;
       clearInterval(timer);
@@ -3734,10 +4689,34 @@ function AdminOrders({ session }: { session: Session }) {
     }
   };
 
+  const toggleGps = async (order: (typeof orders)[number]) => {
+    setGpsBusy(order.id);
+    try {
+      const result = await setGpsTracking({ data: {
+        code: session.code,
+        orderId: order.id,
+        enabled: !order.gps_tracking_enabled,
+      } });
+      setOrders((current) => current.map((item) => item.id === order.id
+        ? {
+            ...item,
+            gps_tracking_enabled: result.enabled,
+            ...(result.enabled ? {} : { driver_lat: null, driver_lng: null, driver_location_updated_at: null }),
+          }
+        : item));
+      toast.success(result.enabled ? "Suivi GPS activé pour cette commande" : "Suivi GPS arrêté");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible de configurer le suivi GPS");
+    } finally {
+      setGpsBusy(null);
+    }
+  };
+
   const unassignedCount = orders.filter(
     (order) => order.status === "nouvelle" && !order.driver_code,
   ).length;
   const statusLabels: Record<string, string> = {
+    bon: "Bon en attente de facture",
     nouvelle: "À attribuer",
     acceptee: "Acceptée",
     en_preparation: "En préparation",
@@ -3793,6 +4772,31 @@ function AdminOrders({ session }: { session: Session }) {
             {order.driver_name && (
               <p className="mt-2 text-sm">Livreur : <span className="font-semibold">{order.driver_name}</span></p>
             )}
+            {order.driver_code && (
+              <div className="mt-2 rounded-xl bg-muted p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold">Suivi GPS : {order.gps_tracking_enabled ? "activé" : "désactivé"}</p>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={gpsBusy === order.id}
+                    onClick={() => void toggleGps(order)}
+                  >
+                    {gpsBusy === order.id ? "…" : order.gps_tracking_enabled ? "Arrêter" : "Activer"}
+                  </Button>
+                </div>
+                <OrderGpsMap order={{
+                  address: order.address,
+                  lat: order.lat,
+                  lng: order.lng,
+                  gpsTrackingEnabled: order.gps_tracking_enabled,
+                  driverLat: order.driver_lat,
+                  driverLng: order.driver_lng,
+                  driverLocationUpdatedAt: order.driver_location_updated_at,
+                  gpsTrack: order.gps_track.map((point) => ({ lat: point.lat, lng: point.lng, capturedAt: point.captured_at })),
+                }} />
+              </div>
+            )}
             {canAssign && (
               <div className="mt-2 flex gap-2">
                 <select
@@ -3837,6 +4841,7 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
   const [historyTarget, setHistoryTarget] = useState("__ALL__");
   const [historyActions, setHistoryActions] = useState<Record<string, string>>({});
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
+  const [ownHistoryOrders, setOwnHistoryOrders] = useState<Order[]>([]);
   const [historyDrivers, setHistoryDrivers] = useState<{ code: string; name: string }[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
@@ -3867,6 +4872,39 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
     return () => { active = false; };
   }, [admin, loadHistoryActions, session.code]);
   useEffect(() => {
+    if (admin) return;
+    let active = true;
+    setHistoryLoading(true);
+    void loadHistoryOrders({ data: { code: session.code, includeArchived: true } })
+      .then((rows) => {
+        if (!active) return;
+        setOwnHistoryOrders(rows.map((r) => ({
+          id: r.ref, dbId: r.id, client: r.client_name, depotId: "d1", lines: r.lines,
+          mode: r.mode === "bloquee" ? "bloquee" : "modifiable",
+          status: r.status === "bon" ? "bon"
+            : ["nouvelle", "restaurant_recue"].includes(r.status) ? "en_attente"
+            : ["acceptee", "chauffeur_assigne", "retiree", "livree"].includes(r.status) ? "en_livraison"
+            : r.status === "annulee" ? "annulee" : "payee",
+          fee: r.fee, driver: r.driver_name, goods: r.goods, description: r.description,
+          address: r.address, lat: r.lat, lng: r.lng, kind: r.kind as Order["kind"],
+          restaurantStatus: r.statut_preparation, deliveryConfirmationCode: r.deliveryConfirmationCode,
+          restaurantCommission: r.commission_vivis, restaurantNet: r.part_restaurant,
+          driverEarning: r.delivery_driver_amount, vivisDeliveryEarning: r.delivery_vivis_amount,
+          distributorEarning: r.delivery_distributor_amount, driverSharePercent: r.delivery_driver_share_percent,
+          pickupAddress: r.pickup_address, pickupContact: r.pickup_contact, deliveryContact: r.delivery_contact,
+          createdAt: r.created_at, archivedAt: r.archived_at, paymentMode: r.paiement_mode as PaymentTiming,
+          paymentMethod: r.payment_method as PaymentMethod | null, paymentStatus: r.paiement_statut,
+          paymentReference: r.payment_reference, driverCode: r.driver_code, acceptedAt: r.accepted_at,
+          adminAssignedAt: r.admin_assigned_at, rating: r.rating, review: r.review, refusals: r.refusals,
+          ...(r.paid_at ? { paidAt: new Date(r.paid_at).toLocaleTimeString("fr-FR") } : {}),
+        } as Order)));
+        setHistoryError("");
+      })
+      .catch((reason) => { if (active) setHistoryError(reason instanceof Error ? reason.message : "Impossible de charger les archives."); })
+      .finally(() => { if (active) setHistoryLoading(false); });
+    return () => { active = false; };
+  }, [admin, loadHistoryOrders, session.code]);
+  useEffect(() => {
     if (!admin) return;
     let active = true;
     setHistoryLoading(true);
@@ -3874,7 +4912,7 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
     setHistoryActions({});
     const targetCode = historyTarget === "__ALL__" ? undefined : historyTarget;
     Promise.all([
-      loadHistoryOrders({ data: { code: session.code, driverCode: historyTarget === "__ALL__" || historyTarget === "__ADMIN__" ? "__ALL__" : historyTarget } }),
+      loadHistoryOrders({ data: { code: session.code, driverCode: historyTarget === "__ALL__" || historyTarget === "__ADMIN__" ? "__ALL__" : historyTarget, includeArchived: true } }),
       targetCode
         ? loadHistoryActions({ data: { code: session.code, targetCode } })
         : Promise.resolve([] as { order_id: string; action: string }[]),
@@ -3901,6 +4939,9 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
           vivisDeliveryEarning: r.delivery_vivis_amount, distributorEarning: r.delivery_distributor_amount,
           driverSharePercent: r.delivery_driver_share_percent, pickupAddress: r.pickup_address,
           pickupContact: r.pickup_contact, deliveryContact: r.delivery_contact, createdAt: r.created_at,
+          archivedAt: r.archived_at,
+          paymentMode: r.paiement_mode as PaymentTiming, paymentMethod: r.payment_method as PaymentMethod | null,
+          paymentStatus: r.paiement_statut, paymentReference: r.payment_reference,
           driverCode: r.driver_code, acceptedAt: r.accepted_at, adminAssignedAt: r.admin_assigned_at,
           rating: r.rating, review: r.review, refusals: r.refusals,
           ...(r.paid_at ? { paidAt: new Date(r.paid_at).toLocaleTimeString("fr-FR") } : {}),
@@ -3933,14 +4974,15 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
       toast.error(e instanceof Error ? e.message : "Modification de l'historique impossible");
     }
   };
-  const base = admin ? adminOrders : store.orders.filter((o) => user.role !== "livreur" || o.driverCode === user.code);
+  const base = admin ? adminOrders : ownHistoryOrders.filter((o) => user.role !== "livreur" || o.driverCode === user.code);
   const actors = [...new Set(base.flatMap((o) => [o.client, o.driver ?? "", ...(o.refusals ?? []).map((r) => r.driver)]).filter(Boolean))].sort();
   const visibleHistory = base.filter((o) => {
-    if (admin && historyTarget === "__ALL__") return true;
     const action = o.dbId ? historyActions[o.dbId] : undefined;
     if (historyFilter === "deleted") return action === "deleted";
-    if (historyFilter === "archived") return action === "archived";
-    return action !== "deleted" && action !== "archived";
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Abidjan", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const isOldOrder = !!o.createdAt && Date.parse(o.createdAt) < Date.parse(`${today}T00:00:00.000Z`);
+    if (historyFilter === "archived") return isOldOrder || !!o.archivedAt || action === "archived";
+    return !isOldOrder && !o.archivedAt && action !== "deleted" && action !== "archived";
   });
   const rows = visibleHistory.filter((o) => (!actor || o.client === actor || o.driver === actor || (o.refusals ?? []).some((r) => r.driver === actor))
     && (!only || (only === "refus" ? (o.refusals ?? []).length > 0 : only === "avis" ? !!o.rating : o.status === only)));
@@ -3950,13 +4992,13 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
     <>
 
       <Card title={`Historique (${rows.length})`}>
-        {(!admin || historyTarget !== "__ALL__") && (
+        {
           <div className="mb-3 flex gap-2">
-            <Button size="sm" variant={historyFilter === "active" ? "default" : "secondary"} aria-pressed={historyFilter === "active"} onClick={() => setHistoryFilter("active")}>Actif</Button>
+            <Button size="sm" variant={historyFilter === "active" ? "default" : "secondary"} aria-pressed={historyFilter === "active"} onClick={() => setHistoryFilter("active")}>Aujourd’hui</Button>
             <Button size="sm" variant={historyFilter === "archived" ? "default" : "secondary"} aria-pressed={historyFilter === "archived"} onClick={() => setHistoryFilter("archived")}>Archives</Button>
             {admin && <Button size="sm" variant={historyFilter === "deleted" ? "default" : "secondary"} aria-pressed={historyFilter === "deleted"} onClick={() => setHistoryFilter("deleted")}>Supprimées</Button>}
           </div>
-        )}
+        }
         {historyError && <p role="alert" className="mb-2 text-sm text-destructive">{historyError}</p>}
         {admin && (
           <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -4240,6 +5282,122 @@ function ParcelForm({ session, done }: { session: Session; done: () => void }) {
   );
 }
 
+function CustomerDeliveryLocationSettings({
+  location,
+  loading,
+  error,
+  onSave,
+  compact = false,
+}: {
+  location: CustomerDeliveryLocation | null;
+  loading: boolean;
+  error: string;
+  onSave: (location: CustomerDeliveryLocation) => Promise<CustomerDeliveryLocation>;
+  compact?: boolean;
+}) {
+  const initialAddress = splitDeliveryAddress(location?.address ?? "");
+  const [address, setAddress] = useState(initialAddress.details);
+  const [neighborhood, setNeighborhood] = useState(initialAddress.neighborhood);
+  const [position, setPosition] = useState<{ lat: number; lng: number } | null>(
+    location?.lat != null && location.lng != null ? { lat: location.lat, lng: location.lng } : null,
+  );
+  const [geoMessage, setGeoMessage] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    const parts = splitDeliveryAddress(location?.address ?? "");
+    setAddress(parts.details);
+    setNeighborhood(parts.neighborhood);
+    setPosition(location?.lat != null && location.lng != null ? { lat: location.lat, lng: location.lng } : null);
+  }, [location]);
+
+  const locate = () => {
+    if (!navigator.geolocation) {
+      setGeoMessage("Le GPS n'est pas disponible sur ce téléphone.");
+      return;
+    }
+    setGeoMessage("Recherche de votre position…");
+    navigator.geolocation.getCurrentPosition(
+      (result) => {
+        setPosition({ lat: result.coords.latitude, lng: result.coords.longitude });
+        setNeighborhood("");
+        setGeoMessage("Position GPS récupérée. Saisissez le nom du quartier pour l’ajouter à l’adresse.");
+      },
+      () => setGeoMessage("Position refusée. Autorisez le GPS ou indiquez votre adresse manuellement."),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 },
+    );
+  };
+
+  const submit = async () => {
+    setSaveError("");
+    const deliveryAddress = composeDeliveryAddress(neighborhood, address);
+    if (!deliveryAddress && !position) {
+      setSaveError("Indiquez votre adresse ou partagez votre position GPS.");
+      return;
+    }
+    if (!neighborhood.trim()) {
+      setSaveError("Ajoutez le nom du quartier pour qu’il apparaisse sur l’adresse de livraison.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSave({ address: deliveryAddress, lat: position?.lat ?? null, lng: position?.lng ?? null });
+      toast.success("Adresse de livraison enregistrée");
+      setGeoMessage("Cette adresse et son quartier seront proposés lors de vos prochaines commandes.");
+    } catch (reason) {
+      setSaveError(reason instanceof Error ? reason.message : "Impossible d'enregistrer votre adresse.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card title={location ? "Mon adresse de livraison" : compact ? "Configurez votre adresse GPS" : "Enregistrer mon adresse GPS"}>
+      <p className="mb-3 text-sm text-muted-foreground">
+        {location
+          ? "Vous pouvez la modifier à tout moment. Elle sera préremplie pour vos commandes restaurant."
+          : "Enregistrez votre adresse dès maintenant ou faites-le plus tard depuis l'onglet Adresse GPS."}
+      </p>
+      {loading && <p className="mb-2 text-xs text-muted-foreground">Chargement de votre adresse…</p>}
+      <label className="mb-1 block text-xs font-semibold text-muted-foreground" htmlFor="customer-default-neighborhood">Nom du quartier</label>
+      <input
+        id="customer-default-neighborhood"
+        value={neighborhood}
+        onChange={(event) => setNeighborhood(event.target.value)}
+        disabled={loading}
+        maxLength={80}
+        placeholder="ex. Soba, Koko"
+        className="w-full rounded-xl border bg-muted px-3 py-2.5 text-sm"
+      />
+      <label className="mb-1 mt-3 block text-xs font-semibold text-muted-foreground" htmlFor="customer-default-address">Rue ou repère proche</label>
+      <input
+        id="customer-default-address"
+        value={address}
+        onChange={(event) => setAddress(event.target.value)}
+        disabled={loading}
+        maxLength={180}
+        placeholder="ex. près de la pharmacie"
+        className="w-full rounded-xl border bg-muted px-3 py-2.5 text-sm"
+      />
+      <button type="button" onClick={locate} disabled={loading} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-secondary py-2.5 text-sm font-semibold text-secondary-foreground disabled:opacity-50">
+        <Navigation className="size-4" />{position ? "Actualiser ma position GPS" : "Utiliser ma position GPS"}
+      </button>
+      {position && (
+        <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-muted p-2.5 text-xs">
+          <span>GPS : {position.lat.toFixed(5)}, {position.lng.toFixed(5)}</span>
+          <button type="button" onClick={() => setPosition(null)} className="font-semibold text-primary">Retirer</button>
+        </div>
+      )}
+      {(geoMessage || error) && <p className={`mt-2 text-xs ${error ? "text-destructive" : "text-muted-foreground"}`}>{error || geoMessage}</p>}
+      {saveError && <p role="alert" className="mt-2 text-xs text-destructive">{saveError}</p>}
+      <Button className="mt-3 w-full" disabled={saving || loading} onClick={() => void submit()}>
+        {saving ? "Enregistrement…" : location ? "Mettre à jour mon adresse" : "Enregistrer mon adresse"}
+      </Button>
+    </Card>
+  );
+}
+
 function ClientTrack({ store, session }: { store: Store; session: Session }) {
   const labels = { bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course" };
   return (
@@ -4251,6 +5409,13 @@ function ClientTrack({ store, session }: { store: Store; session: Session }) {
             <div><p className="text-xs font-semibold uppercase text-primary">{labels[o.kind ?? "course"]}</p><p className="font-semibold">{o.description || o.id}</p></div><Status s={o.status} />
           </div>
           <p className="mt-1 text-xs text-muted-foreground">{o.kind === "colis" ? `Livraison ${fcfa(o.fee ?? 0)}` : `${fcfa(amounts(o, store.tiers, store.products).goods)}${o.description ? ` + livraison ${fcfa(o.fee ?? 0)}` : ""}`}{o.driver ? ` · Livreur : ${o.driver}` : ""}</p>
+          {o.kind === "restaurant" && paymentDescription(o.paymentMode, o.paymentMethod) && (
+            <p className="mt-1 text-xs font-semibold">Mode de paiement : {paymentDescription(o.paymentMode, o.paymentMethod)}</p>
+          )}
+          {o.kind === "restaurant" && o.paymentReference && (
+            <p className="mt-1 text-xs text-muted-foreground">Référence du paiement : <span className="font-mono">{o.paymentReference}</span></p>
+          )}
+          {o.status === "en_livraison" && o.restaurantStatus !== "livree" && <OrderGpsMap order={o} collapsible />}
           {o.kind === "restaurant" && o.deliveryConfirmationCode && o.status !== "payee" && (
             <p className="mt-2 rounded-xl bg-accent/30 px-3 py-2 text-sm font-semibold">Code à donner au livreur : {o.deliveryConfirmationCode}</p>
           )}

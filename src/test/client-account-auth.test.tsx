@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { auth, resolveAccount } = vi.hoisted(() => ({
   auth: {
+    getSession: vi.fn(),
     signUp: vi.fn(),
     signInWithPassword: vi.fn(),
     signInWithOtp: vi.fn(),
@@ -20,6 +21,7 @@ import { ClientAccountAuth } from "@/components/client-account-auth";
 describe("Client account authentication", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    auth.getSession.mockResolvedValue({ data: { session: null }, error: null });
     auth.signUp.mockResolvedValue({
       data: { session: { access_token: "account-token" } },
       error: null,
@@ -71,7 +73,61 @@ describe("Client account authentication", () => {
         },
       },
     });
-    expect(resolveAccount).toHaveBeenCalledWith({ data: { accessToken: "account-token" } });
+    expect(resolveAccount).toHaveBeenCalledWith({
+      data: {
+        accessToken: "account-token",
+        profile: {
+          familyName: "Diallo",
+          givenName: "Awa",
+          phone: "+2250700000000",
+        },
+      },
+    });
+  });
+
+  it("recovers a failed signup from the same authenticated email session", async () => {
+    auth.getSession.mockResolvedValue({
+      data: {
+        session: {
+          access_token: "account-token",
+          user: { email: "awa@example.com" },
+        },
+      },
+      error: null,
+    });
+    const onAuthenticated = vi.fn();
+    render(<ClientAccountAuth initialView="signup" onAuthenticated={onAuthenticated} />);
+
+    fireEvent.change(screen.getByLabelText("Nom"), { target: { value: "Diallo" } });
+    fireEvent.change(screen.getByLabelText("Prénom"), { target: { value: "Awa" } });
+    fireEvent.change(screen.getByLabelText("Téléphone"), {
+      target: { value: "+225 07 00 00 00 00" },
+    });
+    fireEvent.change(screen.getByLabelText("Adresse e-mail"), {
+      target: { value: "awa@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Mot de passe"), { target: { value: "secret123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Créer mon compte" }));
+
+    await waitFor(() => {
+      expect(resolveAccount).toHaveBeenCalledWith({
+        data: {
+          accessToken: "account-token",
+          profile: {
+            familyName: "Diallo",
+            givenName: "Awa",
+            phone: "+2250700000000",
+          },
+        },
+      });
+    });
+    expect(auth.signUp).not.toHaveBeenCalled();
+    expect(onAuthenticated).toHaveBeenCalledWith({
+      role: "client",
+      name: "Diallo Awa",
+      code: "VV-CLDA26JA01",
+      accountAuthenticated: true,
+    });
   });
 
   it("localizes auth rate limits and prevents another request during the cooldown", async () => {
@@ -143,6 +199,16 @@ describe("Client account authentication", () => {
         name: "Diallo Awa",
         code: "VV-CLDA26JA01",
         accountAuthenticated: true,
+      });
+      expect(resolveAccount).toHaveBeenCalledWith({
+        data: {
+          accessToken: "account-token",
+          profile: {
+            familyName: "Diallo",
+            givenName: "Awa",
+            phone: "+2250700000000",
+          },
+        },
       });
     });
   });

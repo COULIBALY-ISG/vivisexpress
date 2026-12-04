@@ -20,17 +20,18 @@ import {
   assignOrderToDriver,
   getDriverAvailability,
   listActiveOrders,
+  listOrderNotifications,
   listOrders,
   setDriverAvailability,
   setHistoryAction,
 } from "@/lib/orders.functions";
 
-function identifyAs(role: string, available = true) {
+function identifyAs(role: string, available = true, restaurantId: string | null = null) {
   db.from.mockReturnValueOnce({
     select: () => ({
       eq: () => ({
         maybeSingle: async () => ({
-          data: { role, name: "Test", active: true, restaurant_id: null, available },
+          data: { role, name: "Test", active: true, restaurant_id: restaurantId, available },
         }),
       }),
     }),
@@ -42,6 +43,18 @@ function ownedOrder(result: unknown) {
   query.select.mockReturnValue(query);
   query.eq.mockReturnValue(query);
   query.maybeSingle.mockResolvedValue(result);
+  return query;
+}
+
+function eventListQuery() {
+  const query = {
+    select: vi.fn(),
+    gt: vi.fn(),
+    eq: vi.fn(),
+    order: vi.fn(),
+    range: vi.fn().mockResolvedValue({ data: [], error: null }),
+  };
+  for (const method of [query.select, query.gt, query.eq, query.order]) method.mockReturnValue(query);
   return query;
 }
 
@@ -181,6 +194,88 @@ describe("Personal history and admin dispatch", () => {
     expect(db.rpc).toHaveBeenCalledOnce();
   });
 
+  it("lists every order lifecycle notification for administrators from the saved cursor", async () => {
+    const eventsQuery = {
+      select: vi.fn(),
+      gt: vi.fn(),
+      eq: vi.fn(),
+      order: vi.fn(),
+      range: vi.fn().mockResolvedValue({
+        data: [{
+          id: 21,
+          order_id: "123e4567-e89b-12d3-a456-426614174000",
+          order_ref: "REST-123",
+          client_name: "Restaurant Test",
+          kind: "restaurant",
+          event_type: "updated",
+          previous_status: "en_preparation",
+          status: "en_livraison",
+          previous_restaurant_status: "prete",
+          restaurant_status: "chauffeur_assigne",
+          previous_payment_status: "en_attente",
+          payment_status: "confirme",
+          created_at: "2026-12-04T14:30:00.000Z",
+        }],
+        error: null,
+      }),
+    };
+    for (const method of [eventsQuery.select, eventsQuery.gt, eventsQuery.eq, eventsQuery.order]) method.mockReturnValue(eventsQuery);
+    db.from.mockReturnValueOnce(eventsQuery);
+
+    await expect(listOrderNotifications({ data: { code: "ADMIN-TEST", afterId: 20 } })).resolves.toEqual([
+      expect.objectContaining({ id: 21, order_ref: "REST-123", kind: "restaurant" }),
+    ]);
+
+    expect(db.from).toHaveBeenCalledWith("admin_order_events");
+    expect(eventsQuery.gt).toHaveBeenCalledWith("id", 20);
+    expect(eventsQuery.range).toHaveBeenCalledWith(0, 499);
+  });
+
+  it("loads every active order type for the administrator, including unpriced purchase orders", async () => {
+    const ordersQuery = {
+      select: vi.fn(),
+      in: vi.fn(),
+      order: vi.fn(),
+      range: vi.fn().mockResolvedValue({ data: [], error: null }),
+    };
+    for (const method of [ordersQuery.select, ordersQuery.in, ordersQuery.order]) method.mockReturnValue(ordersQuery);
+    db.from.mockReturnValueOnce(ordersQuery);
+
+    await expect(listActiveOrders({ data: { code: "ADMIN-TEST" } })).resolves.toEqual([]);
+
+    expect(db.from).toHaveBeenCalledWith("orders");
+    expect(ordersQuery.in).toHaveBeenCalledWith("status", expect.arrayContaining([
+      "bon", "nouvelle", "acceptee", "en_preparation", "prete", "chauffeur_assigne", "retiree", "en_livraison",
+    ]));
+    expect(ordersQuery.in).not.toHaveBeenCalledWith("kind", expect.anything());
+  });
+
+  it("scopes order notifications for a client to only the client's orders", async () => {
+    const eventsQuery = eventListQuery();
+    identifyAs("client");
+    db.from.mockReturnValueOnce(eventsQuery);
+
+    await expect(listOrderNotifications({ data: { code: "CL1", afterId: 0 } })).resolves.toEqual([]);
+
+    expect(eventsQuery.eq).toHaveBeenCalledWith("client_code", "CL1");
+    expect(db.from).toHaveBeenCalledWith("admin_order_events");
+  });
+
+  it.each([
+    { role: "livreur", code: "L1", filter: "driver_code", value: "L1", restaurantId: null },
+    { role: "restaurateur", code: "R1", filter: "restaurant_id", value: "restaurant-1", restaurantId: "restaurant-1" },
+    { role: "distributeur", code: "D1", filter: "kind", value: "bon", restaurantId: null },
+    { role: "fournisseur", code: "F1", filter: "kind", value: "bon", restaurantId: null },
+  ])("scopes $role order notifications to its assigned work", async ({ role, code, filter, value, restaurantId }) => {
+    const eventsQuery = eventListQuery();
+    identifyAs(role, true, restaurantId);
+    db.from.mockReturnValueOnce(eventsQuery);
+
+    await expect(listOrderNotifications({ data: { code, afterId: 0 } })).resolves.toEqual([]);
+
+    expect(eventsQuery.eq).toHaveBeenCalledWith(filter, value);
+  });
+
   it("lets an active driver change only their own availability through the server RPC", async () => {
     identifyAs("livreur");
     db.rpc.mockResolvedValue({ data: false, error: null });
@@ -292,6 +387,7 @@ describe("Personal history and admin dispatch", () => {
     expect(firstPage.range).toHaveBeenCalledWith(0, 499);
     expect(secondPage.range).toHaveBeenCalledWith(500, 999);
     expect(firstPage.in).toHaveBeenCalledWith("status", [
+      "bon",
       "nouvelle",
       "acceptee",
       "en_preparation",

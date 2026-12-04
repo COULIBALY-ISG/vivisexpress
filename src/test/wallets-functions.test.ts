@@ -166,7 +166,10 @@ describe("Wallet access and payment", () => {
       select: vi.fn(),
       eq: vi.fn(),
       maybeSingle: vi.fn().mockResolvedValue({
-        data: { kind: "restaurant", status: "livree", statut_preparation: "livree" },
+        data: {
+          kind: "restaurant", status: "livree", statut_preparation: "livree",
+          paiement_mode: "livraison", paiement_statut: "en_attente", payment_method: null,
+        },
         error: null,
       }),
     };
@@ -182,12 +185,14 @@ describe("Wallet access and payment", () => {
       data: {
         code: "L1",
         id: "123e4567-e89b-12d3-a456-426614174000",
+        paymentMethod: "wave",
         paymentReference: "WAVE-12345",
       },
     });
     expect(update).toHaveBeenCalledWith({
       status: "payee",
       paiement_statut: "payes",
+      payment_method: "wave",
       payment_reference: "WAVE-12345",
       paid_at: expect.any(String),
     });

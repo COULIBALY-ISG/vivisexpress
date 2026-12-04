@@ -31,10 +31,23 @@ import {
   saveRestaurantDish,
   saveRestaurantProfile,
   setRestaurantDishArchived,
+  updateRestaurantAdmin,
 } from "@/lib/restaurant.functions";
 
 describe("Restaurant module", () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => {
+    vi.resetAllMocks();
+    const activeRatesQuery = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      limit: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+    };
+    activeRatesQuery.select.mockReturnValue(activeRatesQuery);
+    activeRatesQuery.eq.mockReturnValue(activeRatesQuery);
+    activeRatesQuery.limit.mockReturnValue(activeRatesQuery);
+    db.from.mockImplementation((table: string) => table === "delivery_zone_rates" ? activeRatesQuery : undefined);
+  });
 
   it("creates a restaurant access code with commercial initials through the shared sequence", async () => {
     vi.stubEnv("ADMIN_CODE", "ADMIN-TEST");
@@ -57,7 +70,7 @@ describe("Restaurant module", () => {
           data: {
             code: "ADMIN-TEST",
             name: "Maquis Le Poro",
-            commissionPercent: 12,
+            commissionPercent: 0,
             payoutMode: "hebdomadaire",
           },
         }),
@@ -75,6 +88,40 @@ describe("Restaurant module", () => {
       _initials: "ML",
       _restaurant_id: "11111111-1111-1111-1111-111111111111",
     });
+    expect(restaurantQuery.insert).toHaveBeenCalledWith(
+      expect.objectContaining({ taux_commission_bps: 0 }),
+    );
+  });
+
+  it("explains the allowed commission range before attempting restaurant creation", async () => {
+    expect(() =>
+      createRestaurant({
+        data: {
+          code: "ADMIN-TEST",
+          name: "Maquis Le Poro",
+          commissionPercent: -1,
+          payoutMode: "hebdomadaire",
+        },
+      }),
+    ).toThrow("La commission doit être comprise entre 0 % et 15 %.");
+
+    expect(db.from).not.toHaveBeenCalled();
+  });
+
+  it("uses the same commission validation when updating a restaurant", async () => {
+    expect(() =>
+      updateRestaurantAdmin({
+        data: {
+          code: "ADMIN-TEST",
+          restaurantId: "11111111-1111-1111-1111-111111111111",
+          status: "actif",
+          commissionPercent: -1,
+          payoutMode: "hebdomadaire",
+        },
+      }),
+    ).toThrow("La commission doit être comprise entre 0 % et 15 %.");
+
+    expect(db.from).not.toHaveBeenCalled();
   });
 
   it("only lists the linked restaurant for restaurateur accounts", async () => {
@@ -170,7 +217,7 @@ describe("Restaurant module", () => {
       }),
     ).rejects.toThrow("Ce restaurant est fermé");
     expect(db.rpc).toHaveBeenCalledWith(
-      "creer_commande_restaurant",
+      "creer_commande_restaurant_avec_paiement",
       expect.objectContaining({
         _code: "TEST",
         _coordinates: { lat: null, lng: null },
@@ -226,9 +273,11 @@ describe("Restaurant module", () => {
       fee: 1000,
     });
     expect(db.rpc).toHaveBeenCalledWith(
-      "creer_commande_restaurant",
+      "creer_commande_restaurant_avec_paiement",
       expect.objectContaining({
         _payment_mode: "livraison",
+        _payment_method: "especes",
+        _payment_reference: null,
         _coordinates: { lat: null, lng: null },
         _delivery_fee: 0,
       }),
@@ -283,11 +332,13 @@ describe("Restaurant module", () => {
     ).resolves.toMatchObject({ goods: 3000, fee: 1000 });
 
     expect(db.rpc).toHaveBeenCalledWith(
-      "creer_commande_restaurant",
+      "creer_commande_restaurant_avec_paiement",
       expect.objectContaining({
         _code: "RESTAURANT",
         _restaurant_id: "22222222-2222-2222-2222-222222222222",
         _payment_mode: "livraison",
+        _payment_method: "especes",
+        _payment_reference: null,
         _delivery_fee: 0,
         _lines: [
           expect.objectContaining({
@@ -348,8 +399,13 @@ describe("Restaurant module", () => {
       });
 
       expect(db.rpc).toHaveBeenCalledWith(
-        "creer_commande_restaurant",
-        expect.objectContaining({ _code: "RESTAURANT", _delivery_fee: 1500 }),
+        "creer_commande_restaurant_avec_paiement",
+        expect.objectContaining({
+          _code: "RESTAURANT",
+          _delivery_fee: 1500,
+          _payment_method: "especes",
+          _payment_reference: null,
+        }),
       );
       expect(deliverDriverPush).toHaveBeenCalledWith("REST-12345678");
     },
@@ -450,8 +506,26 @@ describe("Restaurant module", () => {
     expect(orderQuery.eq).toHaveBeenCalledWith("type_commande", "restaurant");
   });
 
-  it("rejects unconfigured prepayment rather than simulating a transfer", async () => {
-    expect(() =>
+  it("requires a client transfer reference for direct restaurant payment", async () => {
+    const accessQuery = {
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { role: "client", name: "Client", active: true, restaurant_id: null },
+      }),
+    };
+    accessQuery.eq.mockReturnValue(accessQuery);
+    const accountQuery = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { mobile_money_fournisseur: "Wave", mobile_money_numero: "0700000000" },
+        error: null,
+      }),
+    };
+    accountQuery.select.mockReturnValue(accountQuery);
+    accountQuery.eq.mockReturnValue(accountQuery);
+    db.from.mockReturnValueOnce({ select: () => accessQuery }).mockReturnValueOnce(accountQuery);
+    await expect(
       createRestaurantOrder({
         data: {
           code: "TEST",
@@ -461,6 +535,7 @@ describe("Restaurant module", () => {
           lng: null,
           deliveryContact: "0100000000",
           paiementMode: "prepayes",
+          paymentMethod: "wave",
           lines: [
             {
               platId: "22222222-2222-2222-2222-222222222222",
@@ -471,8 +546,64 @@ describe("Restaurant module", () => {
           ],
         },
       }),
-    ).toThrow();
-    expect(db.from).not.toHaveBeenCalled();
+    ).rejects.toThrow("Saisissez la référence du transfert effectué au restaurant");
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it("stores a direct Wave payment reference with the restaurant order", async () => {
+    const accessQuery = {
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { role: "client", name: "Client", active: true, restaurant_id: null },
+      }),
+    };
+    accessQuery.eq.mockReturnValue(accessQuery);
+    const accountQuery = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { mobile_money_fournisseur: "Wave", mobile_money_numero: "0700000000" },
+        error: null,
+      }),
+    };
+    accountQuery.select.mockReturnValue(accountQuery);
+    accountQuery.eq.mockReturnValue(accountQuery);
+    db.from.mockReturnValueOnce({ select: () => accessQuery }).mockReturnValueOnce(accountQuery);
+    db.rpc.mockResolvedValue({
+      data: {
+        id: "33333333-3333-3333-3333-333333333333",
+        ref: "REST-12345678",
+        goods: 3000,
+        fee: 1000,
+      },
+      error: null,
+    });
+
+    await createRestaurantOrder({
+      data: {
+        code: "TEST",
+        restaurantId: "11111111-1111-1111-1111-111111111111",
+        address: "Quartier Test",
+        lat: null,
+        lng: null,
+        deliveryContact: "0100000000",
+        paiementMode: "prepayes",
+        paymentMethod: "wave",
+        paymentReference: "WAVE-REF-123",
+        lines: [{
+          platId: "22222222-2222-2222-2222-222222222222",
+          quantity: 1,
+          optionIds: [],
+          note: "",
+        }],
+      },
+    });
+
+    expect(db.rpc).toHaveBeenCalledWith("creer_commande_restaurant_avec_paiement", expect.objectContaining({
+      _payment_mode: "prepayes",
+      _payment_method: "wave",
+      _payment_reference: "WAVE-REF-123",
+    }));
   });
 
   it("calls the secured RPC for restaurateur transitions", async () => {
