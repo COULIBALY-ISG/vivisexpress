@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { listDeliveryZoneRates, saveDeliveryZoneRate } from "@/lib/admin-operations.functions";
 import type { Database } from "@/integrations/supabase/types";
+import { AccordionSection } from "@/components/accordion-section";
 
 type Rate = Database["public"]["Tables"]["delivery_zone_rates"]["Row"];
 type Draft = {
@@ -61,8 +62,8 @@ export function DeliveryPricingAdmin({ code }: { code: string }) {
     finally { setBusy(false); }
   };
   const input = "mt-1 w-full rounded-xl border bg-background px-3 py-2 text-sm";
-  return <section className="space-y-4 rounded-2xl border bg-card p-4">
-    <div className="flex items-center justify-between gap-2"><div><h2 className="flex items-center gap-2 font-bold"><MapPinned className="size-5 text-primary" />Tarifs par quartier et zone</h2><p className="mt-1 text-xs text-muted-foreground">Configurez le forfait, le kilomètre, la majoration de nuit et l’accessibilité.</p></div><Button size="icon" variant="ghost" aria-label="Actualiser les tarifs" disabled={loading} onClick={() => void refresh()}><RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /></Button></div>
+  return <AccordionSection title="Tarifs par quartier et zone" leading={<MapPinned className="size-5" />} className="space-y-4 rounded-2xl border bg-card p-4" contentClassName="space-y-4 pt-3">
+    <div className="flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Configurez le forfait, le kilomètre, la majoration de nuit et l’accessibilité.</p><Button size="icon" variant="ghost" aria-label="Actualiser les tarifs" disabled={loading} onClick={() => void refresh()}><RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /></Button></div>
     <div className="grid gap-2 sm:grid-cols-2">
       <label className="text-xs font-semibold text-muted-foreground">Quartier<input aria-label="Quartier du tarif" maxLength={100} value={draft.quartier} onChange={(event) => set("quartier", event.target.value)} className={input} placeholder="Ex. Résidentiel" /></label>
       <label className="text-xs font-semibold text-muted-foreground">Zone<input aria-label="Zone de livraison" maxLength={100} value={draft.zone} onChange={(event) => set("zone", event.target.value)} className={input} placeholder="Ex. Centre" /></label>
@@ -82,5 +83,5 @@ export function DeliveryPricingAdmin({ code }: { code: string }) {
       </button>)}
       {!loading && rates.length === 0 && <p className="text-sm text-muted-foreground">Aucun quartier configuré.</p>}
     </div>
-  </section>;
+  </AccordionSection>;
 }

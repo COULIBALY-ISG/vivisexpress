@@ -54,6 +54,7 @@ import { ThemeToggle, useAppTheme } from "@/components/app-theme";
 import { PublicHomeDecorations } from "@/components/public-home-decorations";
 import { PublicHeroSlogan } from "@/components/public-hero-slogan";
 import { PublicServices } from "@/components/public-services";
+import { AccordionGroup, AccordionSection } from "@/components/accordion-section";
 import { RotatingFoodImage } from "@/components/rotating-food-image";
 import { ClientAccountAuth } from "@/components/client-account-auth";
 import { Inventory } from "@/components/inventory";
@@ -313,6 +314,7 @@ function PublicHome({
       </header>
 
       <main className="relative z-10 mx-auto max-w-6xl space-y-12 px-4 py-6 sm:px-6 sm:py-10">
+        <AccordionGroup>
         <section className="public-home-hero overflow-hidden rounded-[2rem] border border-slate-200 bg-white px-6 py-10 text-slate-950 shadow-soft sm:px-10 sm:py-14">
           <p className="flex items-center gap-2 text-sm font-bold uppercase tracking-[0.18em] opacity-90">
             <span aria-hidden className="public-hero-dot size-2 rounded-full bg-amber-300" />
@@ -371,6 +373,7 @@ function PublicHome({
           </div>
           <RestaurantBrowse done={() => undefined} onLogin={onLogin} />
         </section>
+        </AccordionGroup>
       </main>
 
       <footer className="relative z-10 border-t bg-card px-4 py-6 text-center text-sm text-muted-foreground">
@@ -3119,11 +3122,8 @@ function AdminRestaurants({ admin }: { admin: string }) {
       </Card>
       <Card title={`Restaurants enregistrés (${rows.length})`}>
         {rows.map((restaurant) => (
-          <div key={restaurant.id} className="border-b py-3 last:border-0">
-            <div className="flex items-start justify-between gap-2">
-              <div><p className="heading-gradient font-bold">{restaurant.nom}</p><p className="text-xs text-muted-foreground">{restaurant.quartier || "Quartier non renseigné"} · {restaurant.telephone || "Téléphone non renseigné"}</p></div>
-              <span className="rounded-full bg-muted px-2 py-1 text-xs">{restaurant.statut}</span>
-            </div>
+          <AccordionSection key={restaurant.id} title={`${restaurant.nom} · ${restaurant.statut}`} className="border-b py-3 last:border-0" contentClassName="space-y-2 pt-2">
+            <p className="text-xs text-muted-foreground">{restaurant.quartier || "Quartier non renseigné"} · {restaurant.telephone || "Téléphone non renseigné"}</p>
             {restaurant.access.map((access) => (
               <p key={access.code} className="mt-1 text-xs">Code : {access.code} · {access.active ? "Actif" : "Désactivé"}</p>
             ))}
@@ -3171,7 +3171,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
                 } catch (err) { setError(err instanceof Error ? err.message : "Modification de la commission impossible"); }
               }}>Enregistrer</Button>
             </div>
-          </div>
+          </AccordionSection>
         ))}
         {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun restaurant en base.</p>}
       </Card>
@@ -3749,6 +3749,7 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
           <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
           <p className="mt-1 text-sm text-muted-foreground">{WELCOME[user.role]}</p>
         </div>
+        <AccordionGroup key={tab}>
         {tab === "codes" && <AdminCodes admin={user.code} />}
         {tab === "commandes" && user.role === "admin" && <AdminOrders session={session} />}
         {tab === "drivers" && user.role === "admin" && <AdminDrivers admin={user.code} />}
@@ -3813,6 +3814,7 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         {tab === "suivi" && <ClientTrack store={store} session={session} />}
         {tab === "bon" && user.role !== "client" && <PurchaseOrderForm session={session} done={() => setTab("suivi")} />}
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
+        </AccordionGroup>
       </main>
       <nav ref={navRef} aria-label="Navigation principale" className="shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] max-w-[26rem] -translate-x-1/2 snap-x snap-mandatory justify-start gap-1 overflow-x-auto scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150">
         <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
@@ -3898,8 +3900,12 @@ function DriverAlarm({ store, session }: { store: Store; session: Session }) {
   );
 }
 
-const Card = ({ title, children }: { title?: string; children: React.ReactNode }) => (
-  <section className="rounded-3xl bg-card p-4 shadow-soft">{title && <h3 className="mb-3 font-bold">{title}</h3>}{children}</section>
+const Card = ({ title, children }: { title?: string; children: React.ReactNode }) => title ? (
+  <AccordionSection title={title} className="rounded-3xl bg-card p-4 shadow-soft" contentClassName="pt-3">
+    {children}
+  </AccordionSection>
+) : (
+  <section className="rounded-3xl bg-card p-4 shadow-soft"><AccordionGroup>{children}</AccordionGroup></section>
 );
 
 function Stats({ store, walletSummary }: { store: Store; walletSummary: WalletSummary | null }) {

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { fcfa } from "@/lib/vivis";
 import type { WalletSummary, WalletTransaction } from "@/lib/wallets";
 import { adjustWallet } from "@/lib/orders.functions";
+import { AccordionSection } from "@/components/accordion-section";
 
 type WalletAdjustmentRequest = {
   ownerCode: string;
@@ -114,9 +115,8 @@ export function Wallets({ summary, admin, adminCode, loading, error, refresh }: 
     </>
   );
 
-  return <section className="space-y-4">
+  return <AccordionSection title={admin ? "Portefeuilles" : "Mon portefeuille"} leading={<Wallet className="size-5" />} className="space-y-4 rounded-2xl border bg-card p-4" contentClassName="space-y-4 pt-3">
     <div className="flex items-center justify-between gap-2">
-      <h2 className="text-lg font-bold">{admin ? "Portefeuilles" : "Mon portefeuille"}</h2>
       <Button size="icon" variant="ghost" aria-label="Actualiser les portefeuilles" title="Actualiser" disabled={loading} onClick={() => void refresh()}>
         <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
       </Button>
@@ -194,5 +194,5 @@ export function Wallets({ summary, admin, adminCode, loading, error, refresh }: 
         {transactionHistory(w.transactions, w.code)}
       </>}
     </>}
-  </section>;
+  </AccordionSection>;
 }

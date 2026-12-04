@@ -3,6 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { RefreshCw, Phone, MapPin, UsersRound } from "lucide-react";
 import { listFrequentCustomers, type FrequentCustomer } from "@/lib/admin-operations.functions";
 import { Button } from "@/components/ui/button";
+import { AccordionSection } from "@/components/accordion-section";
 
 export function AddressBook({ code, title = "Carnet d’adresses" }: { code: string; title?: string }) {
   const load = useServerFn(listFrequentCustomers);
@@ -20,10 +21,9 @@ export function AddressBook({ code, title = "Carnet d’adresses" }: { code: str
   }, [code, load]);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return <section className="space-y-3 rounded-2xl border bg-card p-4">
+  return <AccordionSection title={title} leading={<UsersRound className="size-5" />} className="space-y-3 rounded-2xl border bg-card p-4" contentClassName="space-y-3 pt-3">
     <div className="flex items-center justify-between gap-2">
-      <div><h2 className="flex items-center gap-2 font-bold"><UsersRound className="size-5 text-primary" />{title}</h2>
-        <p className="mt-1 text-xs text-muted-foreground">Clients regroupés par numéro, avec au moins deux commandes.</p></div>
+      <p className="text-xs text-muted-foreground">Clients regroupés par numéro, avec au moins deux commandes.</p>
       <Button size="icon" variant="ghost" aria-label="Actualiser le carnet" disabled={loading} onClick={() => void refresh()}><RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /></Button>
     </div>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -40,5 +40,5 @@ export function AddressBook({ code, title = "Carnet d’adresses" }: { code: str
         <p className="mt-2 text-[11px] text-muted-foreground">Dernière commande : {new Date(customer.lastOrderAt).toLocaleDateString("fr-FR")}</p>
       </article>)}
     </div>
-  </section>;
+  </AccordionSection>;
 }

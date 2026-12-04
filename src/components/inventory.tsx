@@ -4,6 +4,7 @@ import { Plus, Save, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { addProduct, saveStock } from "@/lib/inventory.functions";
 import { fcfa, type Depot, type Product } from "@/lib/vivis";
+import { AccordionSection } from "@/components/accordion-section";
 
 export function Inventory({ products, depots, code, only, loading, error, refresh }: { products: Product[]; depots: Depot[]; code: string; only?: string | undefined; loading: boolean; error: string; refresh: () => Promise<void> }) {
   const add = useServerFn(addProduct);
@@ -23,8 +24,8 @@ export function Inventory({ products, depots, code, only, loading, error, refres
     finally { setBusy(""); }
   };
   const input = "w-full min-w-0 rounded-md border border-input bg-background px-3 py-2 text-sm";
-  return <div className="space-y-4">
-    <div className="flex items-center justify-between gap-2"><h3 className="font-bold">Produits et stocks</h3><Button disabled={loading || !!error || !!busy} onClick={() => setOpen(!open)}><Plus />Nouveau produit</Button></div>
+  return <AccordionSection title="Produits et stocks" className="rounded-2xl border bg-card p-4" contentClassName="space-y-4 pt-3">
+    <div className="flex items-center justify-end gap-2"><Button disabled={loading || !!error || !!busy} onClick={() => setOpen(!open)}><Plus />Nouveau produit</Button></div>
     {loading && <p role="status" className="text-sm text-muted-foreground">Chargement des stocks…</p>}
     {(failure || error) && <p role="alert" className="text-sm text-destructive">{failure || error}</p>}
     {error && <Button variant="outline" onClick={() => void refresh().catch(() => {})}>Réessayer</Button>}
@@ -41,8 +42,8 @@ export function Inventory({ products, depots, code, only, loading, error, refres
       </div>
       <div className="flex gap-2"><Button type="submit" disabled={!!busy}><Save />{busy === "product" ? "Enregistrement…" : "Ajouter le produit"}</Button><Button type="button" variant="ghost" onClick={() => setOpen(false)}><X />Annuler</Button></div>
     </form>}
-    {!loading && !error && depots.filter((depot) => !only || depot.id === only).map((depot) => <section key={depot.id} className="border-t pt-4">
-      <h3 className="font-bold">{depot.name}</h3><p className="text-xs text-muted-foreground">Seuil critique : {depot.threshold}</p>
+    {!loading && !error && depots.filter((depot) => !only || depot.id === only).map((depot) => <AccordionSection key={depot.id} title={depot.name} className="border-t pt-3" headerClassName="text-sm" contentClassName="pt-2">
+      <p className="text-xs text-muted-foreground">Seuil critique : {depot.threshold}</p>
       {products.map((product) => {
         const key = `${depot.id}:${product.id}`;
         const quantity = depot.stock[product.id] ?? 0;
@@ -59,6 +60,6 @@ export function Inventory({ products, depots, code, only, loading, error, refres
           </div>
         </div>;
       })}
-    </section>)}
-  </div>;
+    </AccordionSection>)}
+  </AccordionSection>;
 }
