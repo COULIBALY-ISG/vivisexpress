@@ -86,7 +86,7 @@ export function MenuImportDialog({
   code: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onPublished: () => void | Promise<void>;
+  onPublished: (dishCount: number) => void | Promise<void>;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -220,13 +220,16 @@ export function MenuImportDialog({
           items: category.items.map((item) => ({ ...item, price: Number(item.price) })),
         })),
       });
-      toast.success(`${result.dishes} plats ajoutés au menu. Vous pourrez ajouter les photos plus tard.`);
       reset();
       onOpenChange(false);
       try {
-        await onPublished();
-      } catch {
-        toast.error("Le menu est publié, mais l’affichage du catalogue n’a pas pu être actualisé.");
+        await onPublished(result.dishes);
+        toast.success(`${result.dishes} plats ajoutés au menu. Vous pourrez ajouter les photos plus tard.`);
+      } catch (refreshError) {
+        toast.success(`${result.dishes} plats enregistrés dans le catalogue.`);
+        toast.error(refreshError instanceof Error
+          ? `Le catalogue n’a pas renvoyé tous les plats importés : ${refreshError.message}`
+          : "Le menu est publié, mais l’affichage du catalogue n’a pas pu être actualisé.");
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "L’enregistrement du catalogue a échoué.");

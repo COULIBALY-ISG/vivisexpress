@@ -1609,6 +1609,7 @@ function RestaurantDesk({
   const [optionType, setOptionType] = useState<"accompagnement" | "taille" | "supplement">("supplement");
   const [optionDishId, setOptionDishId] = useState("");
   const announcedOrders = useRef(new Set<string>());
+  const pendingImportedDishCount = useRef<number | null>(null);
   const dishFormRef = useRef<HTMLDetailsElement>(null);
   const preparationMinutes = dishPreparation === "custom" ? Number(customPreparation) : Number(dishPreparation);
   const promotionPrice = dishPromotionPrice ? Number(dishPromotionPrice) : null;
@@ -1696,6 +1697,27 @@ function RestaurantDesk({
     } finally { setBusy(null); }
   };
 
+  const refreshMenu = async (minimumDishCount?: number) => {
+    const restaurantMenu = await loadMenu({ data: { code } });
+    setMenu(restaurantMenu.dishes);
+    setRestaurantCategories(restaurantMenu.categories);
+    const expectedCount = minimumDishCount ?? pendingImportedDishCount.current;
+    if (expectedCount !== null && expectedCount !== undefined && restaurantMenu.dishes.length < expectedCount) {
+      pendingImportedDishCount.current = expectedCount;
+      const message = `Le catalogue renvoie ${restaurantMenu.dishes.length} plat(s), alors que ${expectedCount} sont attendus après l’import.`;
+      setLoadError(message);
+      throw new Error(message);
+    }
+    pendingImportedDishCount.current = null;
+    setLoadError("");
+  };
+
+  const refreshPublishedMenu = async (importedDishCount: number) => {
+    const expectedCount = menu.length + importedDishCount;
+    pendingImportedDishCount.current = expectedCount;
+    await refreshMenu(expectedCount);
+  };
+
   const refresh = async () => {
     try {
       const ownerSales = role === "restaurateur" && tab === "restaurant-sales";
@@ -1711,9 +1733,7 @@ function RestaurantDesk({
         setPlacedOrders(await loadPlacedOrders({ data: { code } }));
       }
       if (tab === "restaurant-menu") {
-        const restaurantMenu = await loadMenu({ data: { code } });
-        setMenu(restaurantMenu.dishes);
-        setRestaurantCategories(restaurantMenu.categories);
+        await refreshMenu();
       }
       setLoadError("");
     } catch (error) {
@@ -2057,6 +2077,7 @@ function RestaurantDesk({
     };
     return (
       <Card title="Menu">
+        {loadError && <p role="alert" className="mb-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
         {role === "restaurateur" && (
           <>
             <div className="mb-3 flex justify-end">
@@ -2068,7 +2089,7 @@ function RestaurantDesk({
               code={code}
               open={menuImportOpen}
               onOpenChange={setMenuImportOpen}
-              onPublished={refresh}
+              onPublished={refreshPublishedMenu}
             />
           </>
         )}
