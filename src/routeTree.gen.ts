@@ -10,6 +10,8 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ApiMenuImportRouteImport } from './routes/api/menu/import'
+import { Route as ApiPublicJobsAccountNotificationsRouteImport } from './routes/api/public/jobs/account-notifications'
 import { Route as ApiPublicJobsDriverNotificationsRouteImport } from './routes/api/public/jobs/driver-notifications'
 import { Route as ApiPublicJobsUnacceptedOrdersRouteImport } from './routes/api/public/jobs/unaccepted-orders'
 
@@ -18,6 +20,17 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiMenuImportRoute = ApiMenuImportRouteImport.update({
+  id: '/api/menu/import',
+  path: '/api/menu/import',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicJobsAccountNotificationsRoute =
+  ApiPublicJobsAccountNotificationsRouteImport.update({
+    id: '/api/public/jobs/account-notifications',
+    path: '/api/public/jobs/account-notifications',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicJobsDriverNotificationsRoute =
   ApiPublicJobsDriverNotificationsRouteImport.update({
     id: '/api/public/jobs/driver-notifications',
@@ -33,17 +46,23 @@ const ApiPublicJobsUnacceptedOrdersRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/api/menu/import': typeof ApiMenuImportRoute
+  '/api/public/jobs/account-notifications': typeof ApiPublicJobsAccountNotificationsRoute
   '/api/public/jobs/driver-notifications': typeof ApiPublicJobsDriverNotificationsRoute
   '/api/public/jobs/unaccepted-orders': typeof ApiPublicJobsUnacceptedOrdersRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/api/menu/import': typeof ApiMenuImportRoute
+  '/api/public/jobs/account-notifications': typeof ApiPublicJobsAccountNotificationsRoute
   '/api/public/jobs/driver-notifications': typeof ApiPublicJobsDriverNotificationsRoute
   '/api/public/jobs/unaccepted-orders': typeof ApiPublicJobsUnacceptedOrdersRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/api/menu/import': typeof ApiMenuImportRoute
+  '/api/public/jobs/account-notifications': typeof ApiPublicJobsAccountNotificationsRoute
   '/api/public/jobs/driver-notifications': typeof ApiPublicJobsDriverNotificationsRoute
   '/api/public/jobs/unaccepted-orders': typeof ApiPublicJobsUnacceptedOrdersRoute
 }
@@ -51,22 +70,30 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/api/menu/import'
+    | '/api/public/jobs/account-notifications'
     | '/api/public/jobs/driver-notifications'
     | '/api/public/jobs/unaccepted-orders'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/api/menu/import'
+    | '/api/public/jobs/account-notifications'
     | '/api/public/jobs/driver-notifications'
     | '/api/public/jobs/unaccepted-orders'
   id:
     | '__root__'
     | '/'
+    | '/api/menu/import'
+    | '/api/public/jobs/account-notifications'
     | '/api/public/jobs/driver-notifications'
     | '/api/public/jobs/unaccepted-orders'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ApiMenuImportRoute: typeof ApiMenuImportRoute
+  ApiPublicJobsAccountNotificationsRoute: typeof ApiPublicJobsAccountNotificationsRoute
   ApiPublicJobsDriverNotificationsRoute: typeof ApiPublicJobsDriverNotificationsRoute
   ApiPublicJobsUnacceptedOrdersRoute: typeof ApiPublicJobsUnacceptedOrdersRoute
 }
@@ -78,6 +105,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/menu/import': {
+      id: '/api/menu/import'
+      path: '/api/menu/import'
+      fullPath: '/api/menu/import'
+      preLoaderRoute: typeof ApiMenuImportRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/jobs/account-notifications': {
+      id: '/api/public/jobs/account-notifications'
+      path: '/api/public/jobs/account-notifications'
+      fullPath: '/api/public/jobs/account-notifications'
+      preLoaderRoute: typeof ApiPublicJobsAccountNotificationsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/jobs/driver-notifications': {
@@ -99,6 +140,9 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ApiMenuImportRoute: ApiMenuImportRoute,
+  ApiPublicJobsAccountNotificationsRoute:
+    ApiPublicJobsAccountNotificationsRoute,
   ApiPublicJobsDriverNotificationsRoute: ApiPublicJobsDriverNotificationsRoute,
   ApiPublicJobsUnacceptedOrdersRoute: ApiPublicJobsUnacceptedOrdersRoute,
 }

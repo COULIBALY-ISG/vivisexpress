@@ -18,7 +18,8 @@ function normalizedPhone(phone: string) {
 async function isAdmin(code: string) {
   const { createHash, timingSafeEqual } = await import("node:crypto");
   const expected = process.env["ADMIN_CODE"];
-  if (!expected) throw new Error("ADMIN_CODE non configuré");
+  // A missing admin login must not block ordinary access-code authentication.
+  if (!expected) return false;
   const a = createHash("sha256").update(code).digest();
   const b = createHash("sha256").update(expected).digest();
   return timingSafeEqual(a, b);
@@ -36,7 +37,11 @@ export const loginWithCode = createServerFn({ method: "POST" })
     const code = data.code.toUpperCase();
     if (await isAdmin(data.code)) return { ok: true as const, role: "admin" as const, name: "Administrateur" };
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: row } = await supabaseAdmin.from("access_codes").select("role,name,active").eq("code", code).maybeSingle();
+    const { data: row, error } = await supabaseAdmin.from("access_codes").select("role,name,active").eq("code", code).maybeSingle();
+    if (error) {
+      console.error("[Access code login] Supabase lookup failed", error.message);
+      return { ok: false as const, error: "Le code n’a pas pu être vérifié. Réessayez dans quelques instants." };
+    }
     if (!row || !row.active) return { ok: false as const };
     return { ok: true as const, role: row.role as (typeof ROLES)[number], name: row.name };
   });

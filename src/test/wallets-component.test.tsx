@@ -20,6 +20,7 @@ describe("Admin personal wallet panel", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Portefeuilles" }));
     const toggle = screen.getByRole("button", { name: /Mon portefeuille personnel admin/ });
     const amountInput = screen.getByLabelText("Montant personnel");
 

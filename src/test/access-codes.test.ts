@@ -5,7 +5,7 @@ vi.mock("@tanstack/react-start", () => ({ createServerFn: () => ({ inputValidato
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
 import { createCode, deleteCode, loginWithCode } from "@/lib/access.functions";
 
-describe("Access code deletion", () => {
+describe("Access code authentication and deletion", () => {
   beforeEach(() => { vi.resetAllMocks(); vi.stubEnv("ADMIN_CODE", "test-admin-only"); });
   afterEach(() => vi.unstubAllEnvs());
   it("deletes only the selected code after verifying the administrator", async () => {
@@ -28,6 +28,36 @@ describe("Access code deletion", () => {
   it("rejects login with a deleted code", async () => {
     db.from.mockReturnValue({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null }) }) }) });
     expect(await loginWithCode({ data: { code: "VV-TEST1234" } })).toEqual({ ok: false });
+  });
+  it("checks regular access codes when no administrator code is configured", async () => {
+    vi.stubEnv("ADMIN_CODE", "");
+    db.from.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({ data: { role: "client", name: "Client test", active: true }, error: null }),
+        }),
+      }),
+    });
+
+    await expect(loginWithCode({ data: { code: "vv-test1234" } })).resolves.toEqual({
+      ok: true,
+      role: "client",
+      name: "Client test",
+    });
+  });
+  it("reports an access-code lookup failure instead of calling the code invalid", async () => {
+    db.from.mockReturnValue({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({ data: null, error: { message: "database unavailable" } }),
+        }),
+      }),
+    });
+
+    await expect(loginWithCode({ data: { code: "VV-TEST1234" } })).resolves.toEqual({
+      ok: false,
+      error: "Le code n’a pas pu être vérifié. Réessayez dans quelques instants.",
+    });
   });
   it("creates person codes with family-name and given-name initials through the atomic registry", async () => {
     db.rpc.mockResolvedValue({ data: "VV-LVDV26JA01", error: null });

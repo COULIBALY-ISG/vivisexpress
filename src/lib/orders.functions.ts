@@ -48,13 +48,21 @@ async function readDeliveryDriverShare(db: SupabaseClient<Database>) {
 const isCustomer = (role: string) => ["client", "restaurant", "particulier"].includes(role);
 const isRestaurant = (role: string) => ["client", "restaurant"].includes(role);
 
-async function notifyDrivers(ref: string) {
+async function notifyOrderPushes(ref?: string) {
+  if (ref) {
+    try {
+      const { deliverDriverPush } = await import("@/lib/driver-push");
+      await deliverDriverPush(ref);
+    } catch (error) {
+      console.error("Immediate driver notification pending retry", error);
+    }
+  }
   try {
-    const { deliverDriverPush } = await import("@/lib/driver-push");
-    await deliverDriverPush(ref);
+    const { deliverAccountPush } = await import("@/lib/account-push");
+    await deliverAccountPush();
   } catch (error) {
-    // The transactional queue retries without duplicating successful orders.
-    console.error("Immediate driver notification pending retry", error);
+    // The transactional account queue is retried by the authenticated schedule.
+    console.error("Immediate account notification pending retry", error);
   }
 }
 
@@ -411,12 +419,12 @@ export const listOrderNotifications = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({
     code: codeSchema,
     afterId: z.number().int().min(0).default(0),
+    history: z.boolean().default(false),
   }).parse(d))
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     let query = me.db.from("admin_order_events")
-      .select("id,order_id,order_ref,client_name,client_code,driver_code,restaurant_id,kind,event_type,previous_status,status,previous_restaurant_status,restaurant_status,previous_payment_status,payment_status,created_at")
-      .gt("id", data.afterId);
+      .select("id,order_id,order_ref,client_name,client_code,driver_code,restaurant_id,kind,event_type,previous_status,status,previous_restaurant_status,restaurant_status,previous_payment_status,payment_status,created_at");
     if (me.role === "admin") {
       // Administrators receive every order event.
     } else if (isCustomer(me.role)) {
@@ -431,6 +439,14 @@ export const listOrderNotifications = createServerFn({ method: "POST" })
     } else {
       return [];
     }
+
+    if (data.history) {
+      const { data: rows, error } = await query.order("id", { ascending: false }).limit(100);
+      if (error) throw new Error("Impossible de charger les notifications de commandes");
+      return (rows ?? []).reverse();
+    }
+
+    query = query.gt("id", data.afterId);
 
     const events: OrderNotificationEvent[] = [];
     for (let offset = 0; ; offset += 500) {
@@ -539,6 +555,7 @@ export const createPurchaseOrder = createServerFn({ method: "POST" })
       description, address: data.address || null, lat: data.lat, lng: data.lng, mode: "bloquee",
     });
     if (error) throw new Error("Impossible d'envoyer le bon de commande");
+    await notifyOrderPushes();
     return { ref };
   });
 
@@ -553,7 +570,7 @@ export const issueInvoice = createServerFn({ method: "POST" })
       .update({ goods: data.goods, fee: data.fee, status: "nouvelle", ref })
       .eq("id", data.id).eq("status", "bon").eq("kind", "bon").select("id");
     if (error) throw new Error("Impossible d'émettre la facture");
-    if (rows.length) await notifyDrivers(ref);
+    if (rows.length) await notifyOrderPushes(ref);
     return { ok: rows.length > 0 };
   });
 
@@ -583,7 +600,7 @@ export const createOrder = createServerFn({ method: "POST" })
     const ref = "CMD-" + Date.now().toString(36).toUpperCase().slice(-6);
     const { error } = await me.db.from("orders").insert({ ref, client_code: me.code, client_name: me.name, lines: data.lines, goods: data.goods, fee: data.fee, kind: "catalogue" });
     if (error) throw new Error(error.message);
-    await notifyDrivers(ref);
+    await notifyOrderPushes(ref);
     return { ref };
   });
 
@@ -607,7 +624,7 @@ export const createCourse = createServerFn({ method: "POST" })
       delivery_contact: data.clientPhone || null,
     });
     if (error) throw new Error(error.message);
-    await notifyDrivers(ref);
+    await notifyOrderPushes(ref);
     return { ref };
   });
 
@@ -635,7 +652,7 @@ export const createParcel = createServerFn({ method: "POST" })
       pickup_address: data.pickupAddress, pickup_contact: data.pickupContact, delivery_contact: data.deliveryContact,
     });
     if (error) throw new Error("Impossible d'envoyer la demande de livraison");
-    await notifyDrivers(ref);
+    await notifyOrderPushes(ref);
     return { ref };
   });
 
@@ -650,6 +667,7 @@ export const acceptOrder = createServerFn({ method: "POST" })
       _driver_code: me.code,
     });
     if (error) throw new Error(error.message);
+    await notifyOrderPushes();
     return { ok: accepted };
   });
 
@@ -669,7 +687,7 @@ export const assignOrderToDriver = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     const assignment = rows[0];
     if (!assignment) throw new Error("La course n'a pas été attribuée");
-    await notifyDrivers(assignment.ref);
+    await notifyOrderPushes(assignment.ref);
     return { ok: true, driverName: assignment.driver_name };
   });
 
@@ -716,6 +734,7 @@ export const markPaid = createServerFn({ method: "POST" })
         .select("id,commission_vivis,part_restaurant,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
       if (error) throw new Error("Impossible de confirmer le paiement");
       const paidOrder = rows[0];
+      if (paidOrder) await notifyOrderPushes();
       return {
         ok: !!paidOrder,
         ...(paidOrder
@@ -736,6 +755,7 @@ export const markPaid = createServerFn({ method: "POST" })
       .select("id,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
     if (error) throw new Error("Impossible de confirmer le paiement");
     const paidOrder = rows[0];
+    if (paidOrder) await notifyOrderPushes();
     return {
       ok: !!paidOrder,
       ...(paidOrder ? {

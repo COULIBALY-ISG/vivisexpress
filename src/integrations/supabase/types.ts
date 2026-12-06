@@ -546,6 +546,78 @@ export type Database = {
           },
         ];
       };
+      account_push_queue: {
+        Row: {
+          attempts: number;
+          body: string;
+          created_at: string;
+          data: Json;
+          delivered_at: string | null;
+          event_id: string;
+          event_source: string;
+          id: string;
+          last_error: string | null;
+          lease_until: string | null;
+          next_attempt_at: string;
+          owner_code: string;
+          title: string;
+          token: string;
+        };
+        Insert: {
+          attempts?: number;
+          body: string;
+          created_at?: string;
+          data?: Json;
+          delivered_at?: string | null;
+          event_id: string;
+          event_source: string;
+          id?: string;
+          last_error?: string | null;
+          lease_until?: string | null;
+          next_attempt_at?: string;
+          owner_code: string;
+          title: string;
+          token: string;
+        };
+        Update: {
+          attempts?: number;
+          body?: string;
+          created_at?: string;
+          data?: Json;
+          delivered_at?: string | null;
+          event_id?: string;
+          event_source?: string;
+          id?: string;
+          last_error?: string | null;
+          lease_until?: string | null;
+          next_attempt_at?: string;
+          owner_code?: string;
+          title?: string;
+          token?: string;
+        };
+        Relationships: [];
+      };
+      notification_read_state: {
+        Row: {
+          order_event_id: number;
+          owner_code: string;
+          stock_event_id: number;
+          updated_at: string;
+        };
+        Insert: {
+          order_event_id?: number;
+          owner_code: string;
+          stock_event_id?: number;
+          updated_at?: string;
+        };
+        Update: {
+          order_event_id?: number;
+          owner_code?: string;
+          stock_event_id?: number;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
       menu_categories: {
         Row: {
           actif: boolean;
@@ -575,6 +647,50 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "menu_categories_restaurant_id_fkey";
+            columns: ["restaurant_id"];
+            isOneToOne: false;
+            referencedRelation: "restaurants";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      menu_import_drafts: {
+        Row: {
+          created_at: string;
+          created_by_code: string;
+          expires_at: string;
+          id: string;
+          menu_json: Json;
+          published_result: Json | null;
+          restaurant_id: string;
+          status: string;
+          updated_at: string;
+        };
+        Insert: {
+          created_at?: string;
+          created_by_code: string;
+          expires_at?: string;
+          id?: string;
+          menu_json: Json;
+          published_result?: Json | null;
+          restaurant_id: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Update: {
+          created_at?: string;
+          created_by_code?: string;
+          expires_at?: string;
+          id?: string;
+          menu_json?: Json;
+          published_result?: Json | null;
+          restaurant_id?: string;
+          status?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "menu_import_drafts_restaurant_id_fkey";
             columns: ["restaurant_id"];
             isOneToOne: false;
             referencedRelation: "restaurants";
@@ -1244,6 +1360,28 @@ export type Database = {
           isSetofReturn: true;
         };
       };
+      claim_account_push: {
+        Args: Record<PropertyKey, never>;
+        Returns: Database["public"]["Tables"]["account_push_queue"]["Row"][];
+        SetofOptions: {
+          from: "*";
+          to: "account_push_queue";
+          isOneToOne: false;
+          isSetofReturn: true;
+        };
+      };
+      enqueue_unaccepted_order_push: {
+        Args: Record<PropertyKey, never>;
+        Returns: number;
+      };
+      mark_notifications_read: {
+        Args: {
+          _order_event_id: number;
+          _owner_code: string;
+          _stock_event_id: number;
+        };
+        Returns: Database["public"]["Tables"]["notification_read_state"]["Row"];
+      };
       creer_commande_restaurant: {
         Args: {
           _address: string;
@@ -1347,6 +1485,10 @@ export type Database = {
       record_driver_order_location: {
         Args: { _driver_code: string; _lat: number; _lng: number; _order_id: string };
         Returns: boolean;
+      };
+      publish_imported_menu: {
+        Args: { _categories: Json; _code: string; _draft_id: string };
+        Returns: Json;
       };
     };
     Enums: {

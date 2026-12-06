@@ -20,17 +20,47 @@ export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
         await db.from("driver_push_queue").delete().eq("id", job.id);
         return;
       }
+      const title = assignedOffer ? "VIVIS — Course attribuée" : "VIVIS — Nouvelle course";
+      const body = `${job.ref} · ${job.client_name} · Livraison : ${job.fee} F CFA`;
       const response = await fetch("https://connector-gateway.lovable.dev/firebase_messaging/v1/projects/_/messages:send", {
         method: "POST",
         headers: { Authorization: `Bearer ${key}`, "X-Connection-Api-Key": connectionKey, "Content-Type": "application/json" },
         body: JSON.stringify({ message: {
           token: job.token,
-          notification: {
-            title: assignedOffer ? "VIVIS — Course attribuée" : "VIVIS — Nouvelle course",
-            body: `${job.ref} · ${job.client_name} · Livraison : ${job.fee} F CFA`,
+          notification: { title, body },
+          data: { path: "/", orderId: job.order_id, notificationTag: `driver-${job.id}` },
+          android: {
+            priority: "high",
+            notification: {
+              channel_id: "urgent_alerts_channel",
+              notification_priority: "PRIORITY_MAX",
+              visibility: "PUBLIC",
+              default_sound: true,
+              default_vibrate_timings: true,
+              sticky: true,
+            },
           },
-          data: { path: "/", orderId: job.order_id },
-          webpush: { headers: { Urgency: "high", TTL: "180" }, notification: { icon: "/favicon.png", tag: job.id, requireInteraction: true } },
+          apns: {
+            headers: { "apns-priority": "10", "apns-push-type": "alert" },
+            payload: { aps: {
+              alert: { title, body },
+              sound: "default",
+              "interruption-level": "time-sensitive",
+            } },
+          },
+          webpush: {
+            headers: { Urgency: "high", TTL: "86400" },
+            notification: {
+              icon: "/favicon.png",
+              badge: "/favicon.png",
+              tag: `driver-${job.id}`,
+              requireInteraction: true,
+              renotify: true,
+              vibrate: [250, 100, 250],
+              silent: false,
+              data: { path: "/", orderId: job.order_id },
+            },
+          },
         } }),
       });
       if (response.ok) {
@@ -39,9 +69,9 @@ export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
         sent++;
         return;
       }
-      const body = await response.text();
-      console.error(`FCM send failed [${response.status}]: ${body}`);
-      const stale = body.includes("UNREGISTERED") || (response.status === 400 && body.includes("INVALID_ARGUMENT"));
+      const responseBody = await response.text();
+      console.error(`FCM send failed [${response.status}]: ${responseBody}`);
+      const stale = responseBody.includes("UNREGISTERED") || (response.status === 400 && responseBody.includes("INVALID_ARGUMENT"));
       if (stale) await db.from("push_tokens").delete().eq("token", job.token);
       if (stale || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
         await db.from("driver_push_queue").delete().eq("id", job.id);

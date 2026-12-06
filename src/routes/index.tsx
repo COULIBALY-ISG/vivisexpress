@@ -58,6 +58,7 @@ import { AccordionGroup, AccordionSection } from "@/components/accordion-section
 import { RotatingFoodImage } from "@/components/rotating-food-image";
 import { ClientAccountAuth } from "@/components/client-account-auth";
 import { Inventory } from "@/components/inventory";
+import { MenuImportDialog } from "@/components/menu-import-dialog";
 import { Wallets } from "@/components/wallets";
 import { AddressBook } from "@/components/address-book";
 import { DeliveryPricingAdmin } from "@/components/delivery-pricing-admin";
@@ -70,7 +71,7 @@ import { composeDeliveryAddress, splitDeliveryAddress } from "@/lib/delivery-add
 import { getInventory, listSupplierStockNotifications, type SupplierStockEvent } from "@/lib/inventory.functions";
 import { History, KeyRound, Copy, Send, Navigation, ClipboardList, Plus, Trash2, FileText, UserRound } from "lucide-react";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { enablePush } from "@/lib/push-client";
+import { enablePush, listenForForegroundPush } from "@/lib/push-client";
 import {
   createRestaurant,
   createRestaurantOrder,
@@ -79,6 +80,7 @@ import {
   getRestaurantSales,
   getRestaurantSettlements,
   getRestaurantMenu,
+  getRestaurantShowcase,
   getRestaurantProfile,
   listAdminRestaurants,
   listRestaurantMenu,
@@ -96,9 +98,10 @@ import {
   updateRestaurantAdmin,
 } from "@/lib/restaurant.functions";
 import { registerPushToken } from "@/lib/push.functions";
+import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
-import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil } from "lucide-react";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -122,6 +125,15 @@ export const Route = createFileRoute("/")({
 type Store = ReturnType<typeof useStore>;
 type AppUser = { role: Role; name: string; code: string; accountAuthenticated?: true };
 type LoginStartMode = "account-login" | "account-signup" | "code";
+
+function requestErrorMessage(reason: unknown, fallback: string) {
+  if (!(reason instanceof Error)) return fallback;
+  const message = reason.message.trim();
+  if (!message || /^(?:<!doctype\s+html|<html\b)/i.test(message) || message === "HTTPError") {
+    return fallback;
+  }
+  return message;
+}
 
 function useStore() {
   const [orders, setOrders] = useState<Order[]>([]);
@@ -204,7 +216,7 @@ function App() {
     void restoreSession()
       .catch((reason) => {
         if (!active) return;
-        const message = reason instanceof Error ? reason.message : "Impossible de vérifier la session.";
+        const message = requestErrorMessage(reason, "Impossible de vérifier la session. Réessayez.");
         setStartupError(message);
         setLoginStartMode("account-login");
         setLoginOpen(true);
@@ -437,6 +449,39 @@ type RestaurantMenu = {
   categories: { id: string; nom: string; ordre: number }[];
   dishes: RestaurantDish[];
 };
+type RestaurantShowcaseDish = Omit<RestaurantDish, "options"> & {
+  restaurantId: string;
+  restaurantName: string;
+  restaurantOpen: boolean;
+  categoryName: string | null;
+};
+const CLIENT_DISH_CATEGORIES = [
+  { id: "burgers", label: "Hamburgers", icon: "🍔" },
+  { id: "pizza", label: "Pizza", icon: "🍕" },
+  { id: "noodles", label: "Nouilles", icon: "🍜" },
+  { id: "meat", label: "Viande", icon: "🍖" },
+  { id: "vegetables", label: "Légumes", icon: "🥬" },
+  { id: "desserts", label: "Dessert", icon: "🍰" },
+  { id: "drinks", label: "Boisson", icon: "🍺" },
+  { id: "all", label: "Plus", icon: "🥮" },
+] as const;
+const CLIENT_DISH_CATEGORY_PATTERNS: Record<string, RegExp> = {
+  burgers: /burger|hamburger|sandwich/,
+  pizza: /pizza/,
+  noodles: /nouille|noodle|pate|pasta|spaghetti|macaroni/,
+  meat: /grill|viande|poulet|boeuf|mouton|agneau|steak|meat/,
+  vegetables: /legume|salade|accompagnement|entree|crudite|vegetable/,
+  desserts: /dessert|gateau|glace|fruit|tarte/,
+  drinks: /boisson|jus|eau|soda|cafe|the|drink/,
+};
+function matchesClientDishCategory(dish: RestaurantShowcaseDish, categoryId: string) {
+  if (categoryId === "all") return true;
+  const searchable = `${dish.categoryName ?? ""} ${dish.nom} ${dish.description ?? ""} ${dish.ingredients ?? ""}`
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  return CLIENT_DISH_CATEGORY_PATTERNS[categoryId]?.test(searchable) ?? false;
+}
 type RestaurantProfile = {
   id: string;
   nom: string;
@@ -500,7 +545,7 @@ type AdminRestaurantRow = {
   access: { code: string; active: boolean }[];
 };
 
-function getRestaurantDishPrice(dish: RestaurantDish, now = Date.now()) {
+function getRestaurantDishPrice(dish: Pick<RestaurantDish, "prix" | "prix_promo" | "promotion_debut" | "promotion_fin">, now = Date.now()) {
   const startsAt = dish.promotion_debut ? Date.parse(dish.promotion_debut) : Number.NEGATIVE_INFINITY;
   const endsAt = dish.promotion_fin ? Date.parse(dish.promotion_fin) : Number.POSITIVE_INFINITY;
   if (dish.prix_promo !== null && startsAt <= now && now < endsAt) return dish.prix_promo;
@@ -551,12 +596,17 @@ function RestaurantBrowse({
 }) {
   const loadRestaurants = useServerFn(listRestaurants);
   const loadMenu = useServerFn(getRestaurantMenu);
+  const loadShowcase = useServerFn(getRestaurantShowcase);
   const create = useServerFn(createRestaurantOrder);
   const loadDeliveryNeighborhoods = useServerFn(listActiveDeliveryNeighborhoods);
   const quoteDelivery = useServerFn(quoteDeliveryZoneRate);
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
+  const [showcaseDishes, setShowcaseDishes] = useState<RestaurantShowcaseDish[]>([]);
+  const [showcaseLoading, setShowcaseLoading] = useState(Boolean(code));
+  const [browseCategory, setBrowseCategory] = useState("all");
   const [selected, setSelected] = useState<RestaurantSummary | null>(null);
   const [menu, setMenu] = useState<RestaurantMenu>({ categories: [], dishes: [] });
+  const [menuLoading, setMenuLoading] = useState(false);
   const [cart, setCart] = useState<Record<string, number>>({});
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
   const [address, setAddress] = useState("");
@@ -625,9 +675,12 @@ function RestaurantBrowse({
   useEffect(() => {
     if (ownRestaurantMode) {
       setRestaurants([]);
+      setShowcaseDishes([]);
+      setShowcaseLoading(false);
       if (!ownRestaurantId) {
         setSelected(null);
         setMenu({ categories: [], dishes: [] });
+        setMenuLoading(false);
         return;
       }
       setSelected({
@@ -643,14 +696,36 @@ function RestaurantBrowse({
         mobile_money_numero: null,
       });
       setMenuError("");
+      setMenuLoading(true);
       void loadMenu({ data: { code, restaurantId: ownRestaurantId } })
         .then(setMenu)
         .catch((error) => {
           setMenu({ categories: [], dishes: [] });
           setMenuError(error instanceof Error ? error.message : "Menu indisponible");
-        });
+        })
+        .finally(() => setMenuLoading(false));
       return;
     }
+    setLoadError("");
+    if (code) {
+      setShowcaseLoading(true);
+      setRestaurants([]);
+      setShowcaseDishes([]);
+      let active = true;
+      void loadShowcase({ data: { code } })
+        .then((showcase) => {
+          if (!active) return;
+          setRestaurants(showcase.restaurants);
+          setShowcaseDishes(showcase.dishes);
+        })
+        .catch((error) => {
+          if (active) setLoadError(error instanceof Error ? error.message : "Restaurants indisponibles");
+        })
+        .finally(() => { if (active) setShowcaseLoading(false); });
+      return () => { active = false; };
+    }
+    setShowcaseDishes([]);
+    setShowcaseLoading(false);
     void loadRestaurants({ data: { code } })
       .then(setRestaurants)
       .catch((error) => setLoadError(error instanceof Error ? error.message : "Restaurants indisponibles"));
@@ -658,6 +733,7 @@ function RestaurantBrowse({
     code,
     loadMenu,
     loadRestaurants,
+    loadShowcase,
     ownRestaurantMode,
     ownRestaurantId,
     ownRestaurantName,
@@ -673,11 +749,13 @@ function RestaurantBrowse({
     setPaymentTiming("livraison");
     setPaymentReference("");
     setMenuError("");
+    setMenu({ categories: [], dishes: [] });
+    setMenuLoading(true);
     try { setMenu(await loadMenu({ data: { code, restaurantId: restaurant.id } })); }
     catch (error) {
       setMenu({ categories: [], dishes: [] });
       setMenuError(error instanceof Error ? error.message : "Menu indisponible");
-    }
+    } finally { setMenuLoading(false); }
   };
   const total = menu.dishes.reduce((sum, dish) => {
     const optionTotal = dish.options
@@ -752,6 +830,24 @@ function RestaurantBrowse({
         }]
       : []),
   ];
+  const promotionalShowcaseDishes = showcaseDishes.filter((dish) => {
+    const price = getRestaurantDishPrice(dish);
+    return dish.prix > 0 && price < dish.prix;
+  });
+  const categoryShowcaseDishes = showcaseDishes.filter((dish) => matchesClientDishCategory(dish, browseCategory));
+  const promotionalDishIds = new Set(promotionalShowcaseDishes.map((dish) => dish.id));
+  const categoryPromotionalDishes = categoryShowcaseDishes.filter((dish) => promotionalDishIds.has(dish.id));
+  const bannerDish = categoryPromotionalDishes[0]
+    ?? categoryShowcaseDishes.find((dish) => dish.mis_en_avant)
+    ?? categoryShowcaseDishes[0]
+    ?? null;
+  const bannerDiscount = bannerDish && bannerDish.prix > 0
+    ? Math.round(((bannerDish.prix - getRestaurantDishPrice(bannerDish)) / bannerDish.prix) * 100)
+    : 0;
+  const visibleShowcaseDishes = [
+    ...categoryPromotionalDishes,
+    ...categoryShowcaseDishes.filter((dish) => !promotionalDishIds.has(dish.id)),
+  ].slice(0, 12);
   const locateDeliveryAddress = () => {
     if (!navigator.geolocation) {
       setPositionMessage("Le GPS n'est pas disponible sur ce téléphone.");
@@ -839,8 +935,174 @@ function RestaurantBrowse({
     } catch (error) { toast.error(error instanceof Error ? error.message : "Commande impossible"); }
     finally { setBusy(false); }
   };
+  if (code && !ownRestaurantMode && !selected) {
+    const bannerPromotion = bannerDiscount > 0;
+    const categoryLabel = CLIENT_DISH_CATEGORIES.find((category) => category.id === browseCategory)?.label ?? "Plats";
+    const dishSectionTitle = browseCategory === "all"
+      ? promotionalShowcaseDishes.length > 0 ? "Offres et plats du moment" : "Plats à découvrir"
+      : categoryLabel;
+    const openRestaurant = (restaurantId: string) => {
+      const restaurant = restaurants.find((row) => row.id === restaurantId);
+      if (restaurant) void choose(restaurant);
+    };
+
+    return (
+      <div role="region" aria-label="Découvrir les restaurants et leurs plats" className="space-y-6">
+        {loadError && <p role="alert" className="rounded-2xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
+
+        <section aria-labelledby="client-offers-title" className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 id="client-offers-title" className="text-lg font-extrabold">
+              {categoryPromotionalDishes.length > 0 ? "Offres spéciales" : "À découvrir"}
+            </h2>
+            {showcaseDishes.length > 0 && (
+              <button type="button" onClick={() => setBrowseCategory("all")} className="cursor-pointer rounded-lg px-2 py-1 text-xs font-bold text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                Voir tout
+              </button>
+            )}
+          </div>
+          {showcaseLoading ? (
+            <div role="status" aria-label="Chargement des plats" className="h-36 motion-safe:animate-pulse rounded-3xl bg-muted"><span className="sr-only">Chargement des plats…</span></div>
+          ) : bannerDish ? (
+            <div className="relative isolate min-h-36 overflow-hidden rounded-3xl bg-primary text-primary-foreground shadow-soft">
+              {bannerDish.photo_url && <img src={bannerDish.photo_url} alt="" loading="lazy" className="absolute inset-y-0 right-0 h-full w-[54%] object-cover" />}
+              <span aria-hidden="true" className="absolute inset-0 bg-gradient-to-r from-primary via-primary/90 to-primary/10" />
+              <div className="relative z-10 flex min-h-36 max-w-[72%] flex-col items-start justify-center p-5">
+                <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] opacity-90">
+                  {bannerPromotion ? "Offre en cours" : bannerDish.mis_en_avant ? "À l’affiche" : "Les bonnes tables de Korhogo"}
+                </p>
+                <h3 className="mt-1 text-2xl font-black leading-tight">
+                  {bannerPromotion ? `${bannerDiscount} % de réduction` : "Les saveurs de Korhogo"}
+                </h3>
+                <p className="mt-1 line-clamp-1 text-sm font-semibold opacity-90">
+                  {bannerDish.nom} · {bannerDish.restaurantName}
+                </p>
+                <button type="button" onClick={() => openRestaurant(bannerDish.restaurantId)} className="mt-3 inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-full bg-background px-3 py-1.5 text-xs font-bold text-foreground transition-colors hover:bg-background/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background">
+                  Voir le menu <ChevronRight className="size-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-3xl border bg-card p-5 text-sm text-muted-foreground">
+              {loadError ? "Les menus ne sont pas disponibles pour le moment." : showcaseDishes.length === 0 ? "Les menus des restaurants apparaîtront ici dès leur publication." : `Aucun plat dans la catégorie « ${categoryLabel} » pour le moment.`}
+            </div>
+          )}
+        </section>
+
+        <section aria-label="Catégories de plats" className="rounded-3xl border border-border/70 bg-card p-2 text-foreground shadow-sm">
+          <div className="grid grid-cols-4 gap-x-2 gap-y-2">
+            {CLIENT_DISH_CATEGORIES.map((category) => {
+              const active = browseCategory === category.id;
+              return (
+                <button
+                  key={category.id}
+                  type="button"
+                  aria-pressed={active}
+                  aria-label={`Afficher les plats : ${category.label}`}
+                  onClick={() => setBrowseCategory(category.id)}
+                  className={`group flex min-h-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-center transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${active ? "bg-primary/10 text-primary" : "text-foreground hover:bg-muted"}`}
+                >
+                  <span aria-hidden="true" className="text-[2.75rem] leading-none">
+                    {category.icon}
+                  </span>
+                  <span className="max-w-full truncate text-xs font-semibold">{category.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        <section aria-labelledby="client-dishes-title" className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 id="client-dishes-title" className="text-lg font-extrabold">{dishSectionTitle}</h2>
+            <span className="sr-only" aria-live="polite">{showcaseLoading ? "Chargement des plats…" : `${visibleShowcaseDishes.length} plat${visibleShowcaseDishes.length > 1 ? "s" : ""} affiché${visibleShowcaseDishes.length > 1 ? "s" : ""} dans ${categoryLabel}.`}</span>
+            {browseCategory !== "all" && (
+              <button type="button" onClick={() => setBrowseCategory("all")} className="cursor-pointer rounded-lg px-2 py-1 text-xs font-bold text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">Voir tout</button>
+            )}
+          </div>
+          {showcaseLoading ? (
+            <div role="status" aria-label="Chargement des plats" className="h-64 motion-safe:animate-pulse rounded-3xl bg-muted"><span className="sr-only">Chargement des plats…</span></div>
+          ) : visibleShowcaseDishes.length === 0 ? (
+            <p className="rounded-2xl border bg-card p-4 text-sm text-muted-foreground">
+              {showcaseDishes.length === 0 ? "Aucun plat n’est disponible pour le moment." : "Aucun plat dans cette catégorie pour le moment."}
+            </p>
+          ) : (
+            <div className="restaurant-dish-rail -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
+              {visibleShowcaseDishes.map((dish) => {
+                const price = getRestaurantDishPrice(dish);
+                const isPromotion = dish.prix > 0 && price < dish.prix;
+                const discount = isPromotion ? Math.round(((dish.prix - price) / dish.prix) * 100) : 0;
+                return (
+                  <button
+                    key={dish.id}
+                    type="button"
+                    onClick={() => openRestaurant(dish.restaurantId)}
+                    aria-label={`Voir le menu de ${dish.restaurantName}, plat ${dish.nom}`}
+                    className="w-[72%] min-w-[205px] max-w-[250px] shrink-0 snap-start cursor-pointer overflow-hidden rounded-3xl border bg-card p-0 text-left shadow-sm transition-shadow duration-200 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  >
+                    <span className="relative block">
+                      {dish.photo_url ? (
+                        <img src={dish.photo_url} alt="" loading="lazy" className="aspect-[5/4] w-full object-cover" />
+                      ) : (
+                        <span className="flex aspect-[5/4] w-full items-center justify-center bg-secondary text-secondary-foreground">
+                          <UtensilsCrossed className="size-8" aria-hidden="true" />
+                        </span>
+                      )}
+                      {(dish.mis_en_avant || isPromotion) && (
+                        <span className="absolute left-2 top-2 flex flex-wrap gap-1.5">
+                          {dish.mis_en_avant && <span className="rounded-full bg-primary px-2 py-1 text-[10px] font-bold text-primary-foreground">À l’affiche</span>}
+                          {isPromotion && <span className="rounded-full bg-rose-600 px-2 py-1 text-[10px] font-bold text-white">−{discount} %</span>}
+                        </span>
+                      )}
+                    </span>
+                    <span className="block space-y-2 p-3">
+                      <span className="block truncate text-sm font-bold">{dish.nom}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{dish.restaurantName} · {dish.restaurantOpen ? "Ouvert" : "Fermé"}</span>
+                      <span className="flex items-center justify-between gap-2 border-t pt-2">
+                        <span className="min-w-0">
+                          {isPromotion && <span className="block text-[10px] text-muted-foreground line-through">{fcfa(dish.prix)}</span>}
+                          <span className="block truncate text-sm font-extrabold text-primary">{fcfa(price)}</span>
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground"><Clock3 className="size-3.5" aria-hidden="true" />{dish.temps_preparation} min</span>
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section aria-labelledby="client-restaurants-title" className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 id="client-restaurants-title" className="text-lg font-extrabold">Restaurants à Korhogo</h2>
+            <span className="text-xs text-muted-foreground">{restaurants.length} restaurant{restaurants.length > 1 ? "s" : ""}</span>
+          </div>
+          {showcaseLoading ? (
+            <div role="status" aria-label="Chargement des restaurants" className="h-20 motion-safe:animate-pulse rounded-2xl bg-muted"><span className="sr-only">Chargement des restaurants…</span></div>
+          ) : restaurants.length === 0 ? (
+            <p className="rounded-2xl border bg-card p-4 text-sm text-muted-foreground">Aucun restaurant disponible pour le moment.</p>
+          ) : (
+            <div className="restaurant-dish-rail -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
+              {restaurants.map((restaurant) => (
+                <button key={restaurant.id} type="button" onClick={() => void choose(restaurant)} className="flex w-[80%] min-w-[220px] max-w-[280px] shrink-0 snap-start cursor-pointer items-center gap-3 rounded-2xl border bg-card p-3 text-left transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                  {restaurant.logo_url ? <img src={restaurant.logo_url} alt="" loading="lazy" className="size-12 shrink-0 rounded-xl object-cover" /> : <span className="flex size-12 shrink-0 items-center justify-center rounded-xl bg-secondary text-secondary-foreground"><UtensilsCrossed className="size-5" aria-hidden="true" /></span>}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-bold">{restaurant.nom}</span>
+                    <span className="block truncate text-xs text-muted-foreground">{restaurant.quartier || restaurant.repere || restaurant.adresse || "Korhogo"}</span>
+                    <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${restaurant.ouvert ? "bg-emerald-100 text-emerald-800" : "bg-muted text-muted-foreground"}`}>{restaurant.ouvert ? "Ouvert" : "Fermé"}</span>
+                  </span>
+                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
   return (
-    <Card title={ownRestaurantMode ? "Commander dans mon menu" : "Restaurants à Korhogo"}>
+    <Card title={ownRestaurantMode ? "Commander dans mon menu" : "Restaurants à Korhogo"} expanded={Boolean(selected && !ownRestaurantMode)}>
       {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
       {ownRestaurantMode && !ownRestaurantId ? (
         <p className="text-sm text-muted-foreground">Chargement du menu de votre restaurant…</p>
@@ -916,7 +1178,9 @@ function RestaurantBrowse({
             </span>
           </div>
           {menuError && <p role="alert" className="mb-2 text-sm text-destructive">{menuError}</p>}
-          {menu.dishes.length === 0 && !menuError ? (
+          {menuLoading ? (
+            <p role="status" aria-live="polite" className="text-sm text-muted-foreground">Chargement du menu de {selected.nom}…</p>
+          ) : menuError ? null : menu.dishes.length === 0 ? (
             <p className="text-sm text-muted-foreground">Aucun plat disponible dans ce menu pour le moment.</p>
           ) : (
             <div className="space-y-5">
@@ -1319,6 +1583,7 @@ function RestaurantDesk({
   });
   const [restaurantLogo, setRestaurantLogo] = useState<CompressedDishPhoto | null>(null);
   const [open, setOpen] = useState(false);
+  const [menuImportOpen, setMenuImportOpen] = useState(false);
   const [ordering, setOrdering] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -1792,6 +2057,21 @@ function RestaurantDesk({
     };
     return (
       <Card title="Menu">
+        {role === "restaurateur" && (
+          <>
+            <div className="mb-3 flex justify-end">
+              <Button type="button" variant="secondary" onClick={() => setMenuImportOpen(true)}>
+                <Upload aria-hidden="true" /> Importer un menu
+              </Button>
+            </div>
+            <MenuImportDialog
+              code={code}
+              open={menuImportOpen}
+              onOpenChange={setMenuImportOpen}
+              onPublished={refresh}
+            />
+          </>
+        )}
         {role !== "restaurateur_equipe" && (
           <details ref={dishFormRef} className="mb-4 overflow-hidden rounded-2xl border bg-card">
             <summary className="cursor-pointer bg-muted/60 px-4 py-3 font-bold">{editingDishId ? "Modifier le plat" : "Ajouter un plat"}</summary>
@@ -2232,9 +2512,10 @@ function Login({
       }
       const r = await login({ data: { code: code.trim() } });
       if (r.ok) onLogin({ role: r.role, name: r.name, code: code.trim() });
+      else if ("error" in r) setErr(r.error);
       else setErr("Code invalide ou désactivé.");
     } catch (reason) {
-      setErr(reason instanceof Error ? reason.message : "Connexion impossible, réessayez.");
+      setErr(requestErrorMessage(reason, "Connexion impossible. Vérifiez votre connexion puis réessayez."));
     } finally {
       setBusy(false);
     }
@@ -3267,6 +3548,24 @@ function notificationTabForRole(role: Role) {
   return "suivi";
 }
 
+async function showForegroundPush(payload: import("firebase/messaging").MessagePayload, registration: ServiceWorkerRegistration) {
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  const data = payload.data ?? {};
+  const title = payload.notification?.title || data["title"] || "VIVIS";
+  const body = payload.notification?.body || data["body"] || "Vous avez une nouvelle notification.";
+  await registration.showNotification(title, {
+    body,
+    icon: "/favicon.png",
+    badge: "/favicon.png",
+    tag: data["notificationTag"] || data["orderId"] || `vivis-${Date.now()}`,
+    requireInteraction: true,
+    renotify: true,
+    vibrate: [250, 100, 250],
+    silent: false,
+    data: { ...data, path: data["path"] || "/" },
+  });
+}
+
 function Shell({ user, store, onLogout }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void }) {
   const tabs = TABS[user.role];
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
@@ -3281,6 +3580,8 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
   const saveCustomerLocationFn = useServerFn(saveCustomerDeliveryLocation);
   const loadOrderNotifications = useServerFn(listOrderNotifications);
   const loadSupplierStockNotifications = useServerFn(listSupplierStockNotifications);
+  const loadNotificationReadState = useServerFn(getNotificationReadState);
+  const saveNotificationReadState = useServerFn(markNotificationsRead);
   const [customerLocation, setCustomerLocation] = useState<CustomerDeliveryLocation | null>(null);
   const [customerLocationLoading, setCustomerLocationLoading] = useState(false);
   const [customerLocationError, setCustomerLocationError] = useState("");
@@ -3434,22 +3735,57 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
   useEffect(() => {
     const storageKey = `vivis-order-events-seen:${user.code}`;
     let storedCursor: string | null = null;
+    let storedStockCursor: string | null = null;
     try {
       storedCursor = localStorage.getItem(storageKey);
+      storedStockCursor = localStorage.getItem(`vivis-stock-events-seen:${user.code}`);
       if (storedCursor === null && user.role === "admin") {
         storedCursor = localStorage.getItem(`vivis-admin-order-events-seen:${user.code}`);
       }
     } catch { /* unavailable storage */ }
-    const initialCursor = storedCursor === null ? 0 : Number(storedCursor);
-    latestOrderEventId.current = Number.isSafeInteger(initialCursor) && initialCursor >= 0 ? initialCursor : 0;
-    lastSeenOrderEventId.current = latestOrderEventId.current;
+    const localOrderCursor = storedCursor === null ? 0 : Number(storedCursor);
+    const localStockCursor = storedStockCursor === null ? 0 : Number(storedStockCursor);
+    const safeOrderCursor = Number.isSafeInteger(localOrderCursor) && localOrderCursor >= 0 ? localOrderCursor : 0;
+    const safeStockCursor = Number.isSafeInteger(localStockCursor) && localStockCursor >= 0 ? localStockCursor : 0;
     let active = true;
     let fetching = false;
-    let initialFetch = true;
+    let initialized = false;
     const refreshEvents = async () => {
       if (!active || fetching) return;
       fetching = true;
       try {
+        if (!initialized) {
+          const [savedState, history] = await Promise.all([
+            loadNotificationReadState({ data: { code: user.code } }).catch(() => null),
+            loadOrderNotifications({ data: { code: user.code, afterId: 0, history: true } }),
+          ]);
+          if (!active) return;
+          const lastHistoryId = history.at(-1)?.id ?? 0;
+          const orderCursor = savedState
+            ? Math.max(savedState.orderEventId, safeOrderCursor)
+            : storedCursor === null ? lastHistoryId : safeOrderCursor;
+          const stockCursor = savedState
+            ? Math.max(savedState.stockEventId, safeStockCursor)
+            : safeStockCursor;
+          if (!savedState || orderCursor > savedState.orderEventId || stockCursor > savedState.stockEventId) {
+            void saveNotificationReadState({ data: { code: user.code, orderEventId: orderCursor, stockEventId: stockCursor } }).catch(() => {});
+          }
+          const unread = orderCursor < lastHistoryId
+            ? await loadOrderNotifications({ data: { code: user.code, afterId: orderCursor } })
+            : [];
+          if (!active) return;
+          const merged = new Map([...history, ...unread].map((event) => [event.id, event]));
+          setOrderNotificationEvents([...merged.values()].sort((left, right) => left.id - right.id).slice(-200));
+          lastSeenOrderEventId.current = orderCursor;
+          latestOrderEventId.current = Math.max(lastHistoryId, unread.at(-1)?.id ?? 0);
+          setOrderNotificationUnreadCount(unread.length);
+          initialized = true;
+          try {
+            localStorage.setItem(storageKey, String(orderCursor));
+            localStorage.setItem(`vivis-stock-events-seen:${user.code}`, String(stockCursor));
+          } catch { /* server state remains authoritative */ }
+          return;
+        }
         const events = await loadOrderNotifications({ data: { code: user.code, afterId: latestOrderEventId.current } });
         if (!active) return;
         if (events.length > 0) {
@@ -3457,44 +3793,62 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
           setOrderNotificationEvents((current) => [...current, ...events].slice(-200));
           const unread = events.filter((event) => event.id > lastSeenOrderEventId.current);
           setOrderNotificationUnreadCount((count) => count + unread.length);
-          if (!initialFetch) {
-            for (const event of events) {
-              const title = `Commande ${event.order_ref} · ${orderEventSummary(event)}`;
-              const description = `${event.client_name} · ${orderKindLabel(event.kind)}`;
-              toast.info(title, { description });
-              try {
-                if (typeof Notification !== "undefined" && Notification.permission === "granted" && window.top === window.self) {
-                  new Notification(`VIVIS — ${event.order_ref}`, { body: `${orderEventSummary(event)} · ${event.client_name}`, icon: "/favicon.png", tag: `order-event-${event.id}` });
-                }
-              } catch { /* browser notifications are optional */ }
-            }
+          for (const event of events) {
+            const title = `Commande ${event.order_ref} · ${orderEventSummary(event)}`;
+            const description = `${event.client_name} · ${orderKindLabel(event.kind)}`;
+            toast.info(title, { description });
           }
         }
       } catch { /* retry on the next short polling interval */ }
       finally {
-        initialFetch = false;
         fetching = false;
       }
     };
     void refreshEvents();
     const timer = setInterval(() => void refreshEvents(), 2000);
     return () => { active = false; clearInterval(timer); };
-  }, [loadOrderNotifications, user.code, user.role]);
+  }, [loadOrderNotifications, loadNotificationReadState, saveNotificationReadState, user.code, user.role]);
   useEffect(() => {
     if (user.role !== "fournisseur") return;
     const storageKey = `vivis-stock-events-seen:${user.code}`;
     let storedCursor: string | null = null;
     try { storedCursor = localStorage.getItem(storageKey); } catch { /* unavailable storage */ }
-    const initialCursor = storedCursor === null ? 0 : Number(storedCursor);
-    latestStockEventId.current = Number.isSafeInteger(initialCursor) && initialCursor >= 0 ? initialCursor : 0;
-    lastSeenStockEventId.current = latestStockEventId.current;
+    const localStockCursor = storedCursor === null ? 0 : Number(storedCursor);
+    const safeStockCursor = Number.isSafeInteger(localStockCursor) && localStockCursor >= 0 ? localStockCursor : 0;
     let active = true;
     let fetching = false;
-    let initialFetch = true;
+    let initialized = false;
     const refreshStockEvents = async () => {
       if (!active || fetching) return;
       fetching = true;
       try {
+        if (!initialized) {
+          const [savedState, history] = await Promise.all([
+            loadNotificationReadState({ data: { code: user.code } }).catch(() => null),
+            loadSupplierStockNotifications({ data: { code: user.code, afterId: 0, history: true } }),
+          ]);
+          if (!active) return;
+          const lastHistoryId = history.at(-1)?.id ?? 0;
+          const stockCursor = savedState
+            ? Math.max(savedState.stockEventId, safeStockCursor)
+            : storedCursor === null ? lastHistoryId : safeStockCursor;
+          const orderCursor = savedState?.orderEventId ?? 0;
+          if (!savedState || stockCursor > savedState.stockEventId) {
+            void saveNotificationReadState({ data: { code: user.code, orderEventId: orderCursor, stockEventId: stockCursor } }).catch(() => {});
+          }
+          const unread = stockCursor < lastHistoryId
+            ? await loadSupplierStockNotifications({ data: { code: user.code, afterId: stockCursor } })
+            : [];
+          if (!active) return;
+          const merged = new Map([...history, ...unread].map((event) => [event.id, event]));
+          setStockNotificationEvents([...merged.values()].sort((left, right) => left.id - right.id).slice(-100));
+          lastSeenStockEventId.current = stockCursor;
+          latestStockEventId.current = Math.max(lastHistoryId, unread.at(-1)?.id ?? 0);
+          setStockNotificationUnreadCount(unread.length);
+          initialized = true;
+          try { localStorage.setItem(storageKey, String(stockCursor)); } catch { /* server state remains authoritative */ }
+          return;
+        }
         const events = await loadSupplierStockNotifications({ data: { code: user.code, afterId: latestStockEventId.current } });
         if (!active) return;
         if (events.length > 0) {
@@ -3502,32 +3856,24 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
           setStockNotificationEvents((current) => [...current, ...events].slice(-100));
           const unread = events.filter((event) => event.id > lastSeenStockEventId.current);
           setStockNotificationUnreadCount((count) => count + unread.length);
-          if (!initialFetch) {
-            for (const event of events) {
-              const title = event.event_type === "low_stock" ? "Stock fournisseur bas" : "Stock fournisseur réapprovisionné";
-              const quantity = event.previous_quantity == null
-                ? `${event.quantity} unités disponibles`
-                : `${event.previous_quantity} → ${event.quantity} unités`;
-              const productName = notificationProducts.current.find((product) => product.id === event.product_id)?.name ?? event.product_id;
-              toast.info(title, { description: `${productName} · ${quantity}` });
-              try {
-                if (typeof Notification !== "undefined" && Notification.permission === "granted" && window.top === window.self) {
-                  new Notification(`VIVIS — ${title}`, { body: `${productName} · ${quantity}`, icon: "/favicon.png", tag: `stock-event-${event.id}` });
-                }
-              } catch { /* browser notifications are optional */ }
-            }
+          for (const event of events) {
+            const title = event.event_type === "low_stock" ? "Stock fournisseur bas" : "Stock fournisseur réapprovisionné";
+            const quantity = event.previous_quantity == null
+              ? `${event.quantity} unités disponibles`
+              : `${event.previous_quantity} → ${event.quantity} unités`;
+            const productName = notificationProducts.current.find((product) => product.id === event.product_id)?.name ?? event.product_id;
+            toast.info(title, { description: `${productName} · ${quantity}` });
           }
         }
       } catch { /* retry on the next short polling interval */ }
       finally {
-        initialFetch = false;
         fetching = false;
       }
     };
     void refreshStockEvents();
     const timer = setInterval(() => void refreshStockEvents(), 3000);
     return () => { active = false; clearInterval(timer); };
-  }, [loadSupplierStockNotifications, user.code, user.role]);
+  }, [loadSupplierStockNotifications, loadNotificationReadState, saveNotificationReadState, user.code, user.role]);
   const session = { code: user.code, refresh: async () => { await Promise.all([refresh(), refreshWallets()]); } };
   const alerted = useRef(new Set<string>());
   useEffect(() => {
@@ -3539,7 +3885,6 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         alerted.current.add(o.id);
         const msg = `La commande ${o.id}${user.role === "admin" ? ` de ${o.client}` : ""} n'a été acceptée par aucun livreur depuis 3 minutes.`;
         toast.warning("Commande sans livreur", { description: msg, duration: 15000 });
-        try { if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification("VIVIS — Commande sans livreur", { body: msg, icon: "/favicon.png" }); } catch { /* ignore */ }
       }
     };
     check(); const t = setInterval(check, 15000); return () => clearInterval(t);
@@ -3584,18 +3929,40 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
     })) : []),
   ].sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0)).slice(0, 40);
   const [pushOn, setPushOn] = useState(false);
+  const foregroundPushUnsubscribe = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!receivesPush || typeof Notification === "undefined" || Notification.permission !== "granted" || window.top !== window.self) return;
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
     enablePush().then(async (r) => {
-      if (r.status !== "registered") return;
+      if (!active || r.status !== "registered") return;
       await registerPushToken({ data: { code: user.code, token: r.token } });
+      const stop = await listenForForegroundPush(showForegroundPush);
+      if (!active) {
+        stop();
+        return;
+      }
+      unsubscribe = stop;
+      foregroundPushUnsubscribe.current = stop;
       setPushOn(true);
     }).catch(() => {});
+    return () => {
+      active = false;
+      unsubscribe?.();
+      if (foregroundPushUnsubscribe.current === unsubscribe) foregroundPushUnsubscribe.current = null;
+    };
   }, [user.code, receivesPush]);
   const turnOnPush = async () => {
     try {
       const r = await enablePush();
-      if (r.status === "registered") { await registerPushToken({ data: { code: user.code, token: r.token } }); localStorage.setItem("vivis-push", user.code); setPushOn(true); toast.success("Notifications activées"); }
+      if (r.status === "registered") {
+        await registerPushToken({ data: { code: user.code, token: r.token } });
+        foregroundPushUnsubscribe.current?.();
+        foregroundPushUnsubscribe.current = await listenForForegroundPush(showForegroundPush);
+        localStorage.setItem("vivis-push", user.code);
+        setPushOn(true);
+        toast.success("Notifications activées");
+      }
       else if (r.status === "open-in-new-tab") toast.error("Ouvrez l'application dans son propre onglet pour activer les notifications.");
       else if (r.status === "denied") toast.error("Notifications bloquées : autorisez-les dans les réglages du navigateur.");
       else if (r.status === "unsupported") toast.error("Ce navigateur ne prend pas en charge les notifications. Sur iPhone, ajoutez d'abord l'application à l'écran d'accueil.");
@@ -3606,9 +3973,9 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
   return renderShell();
   function renderShell() {
   return (
-    <div className="relative isolate mx-auto min-h-screen max-w-md bg-background pb-24">
+    <div className={`relative isolate mx-auto min-h-screen ${user.role === "client" ? "max-w-2xl" : "max-w-md"} bg-background pb-24`}>
       {user.role === "livreur" && <DriverGpsTracker code={user.code} orders={store.orders} />}
-      <img src={vivisLogo} alt="" aria-hidden width={1024} height={1024} className="pointer-events-none fixed left-1/2 top-[55%] z-40 w-[90vw] max-w-md -translate-x-1/2 -translate-y-1/2 select-none opacity-[0.14]" />
+      <img src={vivisLogo} alt="" aria-hidden width={1024} height={1024} className={`pointer-events-none fixed left-1/2 top-[55%] z-40 w-[90vw] ${user.role === "client" ? "max-w-2xl" : "max-w-md"} -translate-x-1/2 -translate-y-1/2 select-none opacity-[0.14]`} />
       <header className="bg-hero px-5 pb-6 pt-6 rounded-b-[2rem]">
         <div className="flex items-center justify-between">
           <div className="flex min-w-0 items-center gap-3">
@@ -3646,6 +4013,13 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
                     setOrderNotificationUnreadCount(0);
                     if (user.role === "fournisseur") setStockNotificationUnreadCount(0);
                     if (user.role === "distributeur") setStoreAlertsSeenCount(store.alerts.length);
+                    void saveNotificationReadState({
+                      data: {
+                        code: user.code,
+                        orderEventId: orderSeenId,
+                        stockEventId: stockSeenId,
+                      },
+                    }).catch(() => {});
                     try {
                       localStorage.setItem(`vivis-order-events-seen:${user.code}`, String(orderSeenId));
                       if (user.role === "fournisseur") localStorage.setItem(`vivis-stock-events-seen:${user.code}`, String(stockSeenId));
@@ -3745,7 +4119,7 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         <div className="mx-4 mt-4 rounded-2xl bg-accent p-3 text-sm font-semibold text-accent-foreground">⚠ Seuil critique — {store.alerts[0]}</div>
       )}
       <main className="space-y-4 p-4">
-        <div className="rounded-2xl border bg-card p-4 shadow-sm">
+        <div hidden={user.role === "client" && tab === "commander"} className="rounded-2xl border bg-card p-4 shadow-sm">
           <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
           <p className="mt-1 text-sm text-muted-foreground">{WELCOME[user.role]}</p>
         </div>
@@ -3787,6 +4161,11 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         )}
         {tab === "commander" && user.role === "client" && (
           <>
+            <RestaurantBrowse
+              code={user.code}
+              defaultLocation={customerLocation}
+              done={() => setTab("suivi")}
+            />
             {!customerLocationLoading && !customerLocation && (
               <CustomerDeliveryLocationSettings
                 location={customerLocation}
@@ -3796,11 +4175,6 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
                 compact
               />
             )}
-            <RestaurantBrowse
-              code={user.code}
-              defaultLocation={customerLocation}
-              done={() => setTab("suivi")}
-            />
           </>
         )}
         {tab === "commander" && user.role !== "client" && <ClientOrder store={store} session={session} done={() => setTab("suivi")} />}
@@ -3816,7 +4190,7 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
         </AccordionGroup>
       </main>
-      <nav ref={navRef} aria-label="Navigation principale" className="shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] max-w-[26rem] -translate-x-1/2 snap-x snap-mandatory justify-start gap-1 overflow-x-auto scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150">
+      <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${user.role === "client" ? "max-w-[40rem]" : "max-w-[26rem]"} -translate-x-1/2 snap-x snap-mandatory justify-start gap-1 overflow-x-auto scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
         <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
         <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/2 rounded-t-[1.75rem] bg-gradient-to-b from-background/50 to-transparent" />
         {tabs.map((t) => (
@@ -3900,7 +4274,12 @@ function DriverAlarm({ store, session }: { store: Store; session: Session }) {
   );
 }
 
-const Card = ({ title, children }: { title?: string; children: React.ReactNode }) => title ? (
+const Card = ({ title, children, expanded = false }: { title?: string; children: React.ReactNode; expanded?: boolean }) => title ? expanded ? (
+  <section className="rounded-3xl bg-card p-4 shadow-soft">
+    <h2 className="font-bold">{title}</h2>
+    <div className="pt-3"><AccordionGroup>{children}</AccordionGroup></div>
+  </section>
+) : (
   <AccordionSection title={title} className="rounded-3xl bg-card p-4 shadow-soft" contentClassName="pt-3">
     {children}
   </AccordionSection>

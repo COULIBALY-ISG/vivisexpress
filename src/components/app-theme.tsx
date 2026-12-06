@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { Moon, Sun } from "lucide-react";
+import { Moon, Palette, Sun } from "lucide-react";
 
-type AppTheme = "classic" | "night-delivery";
+type AppTheme = "classic" | "night-delivery" | "terracotta";
 
 type AppThemeContextValue = {
   theme: AppTheme;
@@ -17,7 +17,9 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
-    const initialTheme = savedTheme === "night-delivery" ? savedTheme : "classic";
+    const initialTheme: AppTheme = savedTheme === "night-delivery" || savedTheme === "terracotta"
+      ? savedTheme
+      : "classic";
     document.documentElement.dataset["theme"] = initialTheme;
     setTheme(initialTheme);
     setReady(true);
@@ -30,7 +32,11 @@ export function AppThemeProvider({ children }: { children: ReactNode }) {
   }, [ready, theme]);
 
   const toggleTheme = () => {
-    setTheme((current) => (current === "classic" ? "night-delivery" : "classic"));
+    setTheme((current) => current === "classic"
+      ? "night-delivery"
+      : current === "night-delivery"
+        ? "terracotta"
+        : "classic");
   };
 
   return (
@@ -48,15 +54,19 @@ export function useAppTheme() {
 
 export function ThemeToggle({ onHero = false }: { onHero?: boolean }) {
   const { theme, toggleTheme } = useAppTheme();
-  const nextThemeLabel = theme === "classic" ? "le thème sombre livraison" : "le thème classique";
-  const Icon = theme === "classic" ? Moon : Sun;
+  const nextTheme = theme === "classic" ? "night-delivery" : theme === "night-delivery" ? "terracotta" : "classic";
+  const nextThemeLabel = {
+    classic: "le thème classique",
+    "night-delivery": "le thème sombre livraison",
+    terracotta: "le thème terracotta",
+  }[nextTheme];
+  const Icon = nextTheme === "night-delivery" ? Moon : nextTheme === "terracotta" ? Palette : Sun;
 
   return (
     <button
       type="button"
       aria-label={`Activer ${nextThemeLabel}`}
       title={`Activer ${nextThemeLabel}`}
-      aria-pressed={theme === "night-delivery"}
       onClick={toggleTheme}
       className={`theme-toggle ${onHero ? "theme-toggle-hero" : ""}`}
     >

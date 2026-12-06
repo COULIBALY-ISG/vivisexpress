@@ -33,7 +33,7 @@ describe("App theme", () => {
       </AppThemeProvider>,
     );
 
-    await screen.findByRole("button", { name: "Activer le thème classique" });
+    await screen.findByRole("button", { name: "Activer le thème terracotta" });
     expect(document.documentElement).toHaveAttribute("data-theme", "night-delivery");
   });
 });

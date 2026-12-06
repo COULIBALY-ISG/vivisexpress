@@ -46,6 +46,27 @@ async function identify(code: string) {
   };
 }
 
+async function notifyAccountPushes() {
+  try {
+    const { deliverAccountPush } = await import("@/lib/account-push");
+    await deliverAccountPush();
+  } catch (error) {
+    console.error("Immediate account notification pending retry", error);
+  }
+}
+
+async function notifyRestaurantOrderPushes(ref?: string) {
+  if (ref) {
+    try {
+      const { deliverDriverPush } = await import("@/lib/driver-push");
+      await deliverDriverPush(ref);
+    } catch (error) {
+      console.error("Immediate driver notification pending retry", error);
+    }
+  }
+  await notifyAccountPushes();
+}
+
 async function restaurantFor(code: string) {
   const me = await identify(code);
   if (!["restaurant", "restaurateur", "restaurateur_equipe"].includes(me.role)) {
@@ -253,6 +274,57 @@ export const getRestaurantMenu = createServerFn({ method: "POST" })
     };
   });
 
+export const getRestaurantShowcase = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "client") throw new Error("Réservé aux clients");
+
+    const { data: restaurants, error: restaurantError } = await me.db
+      .from("restaurants")
+      .select("id,nom,description,logo_url,quartier,adresse,repere,statut,ouvert,mobile_money_fournisseur,mobile_money_numero")
+      .in("statut", ["actif", "ferme"])
+      .order("nom");
+    if (restaurantError) throw new Error("Impossible de charger les restaurants");
+
+    const restaurantRows = restaurants ?? [];
+    const restaurantIds = restaurantRows.map((restaurant) => restaurant.id);
+    if (restaurantIds.length === 0) return { restaurants: [], dishes: [] };
+
+    const [categoriesResult, dishesResult] = await Promise.all([
+      me.db
+        .from("menu_categories")
+        .select("id,restaurant_id,nom,ordre")
+        .in("restaurant_id", restaurantIds)
+        .eq("actif", true)
+        .order("ordre"),
+      me.db
+        .from("plats")
+        .select("id,restaurant_id,categorie_id,nom,description,ingredients,portion,prix,prix_promo,promotion_debut,promotion_fin,mis_en_avant,photo_url,disponible,temps_preparation,archived_at")
+        .in("restaurant_id", restaurantIds)
+        .is("archived_at", null)
+        .eq("disponible", true)
+        .order("nom"),
+    ]);
+    if (categoriesResult.error || dishesResult.error) throw new Error("Impossible de charger les menus");
+
+    const categoriesById = new Map((categoriesResult.data ?? []).map((category) => [category.id, category.nom]));
+    const restaurantsById = new Map(restaurantRows.map((restaurant) => [restaurant.id, restaurant]));
+    return {
+      restaurants: restaurantRows,
+      dishes: (dishesResult.data ?? []).flatMap((dish) => {
+        const restaurant = restaurantsById.get(dish.restaurant_id);
+        return restaurant ? [{
+          ...dish,
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.nom,
+          restaurantOpen: restaurant.ouvert,
+          categoryName: dish.categorie_id ? categoriesById.get(dish.categorie_id) ?? null : null,
+        }] : [];
+      }),
+    };
+  });
+
 export const createRestaurantOrder = createServerFn({ method: "POST" })
   .inputValidator((value) =>
     z
@@ -397,14 +469,7 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
     ) {
       throw new Error("Réponse invalide lors de la création de la commande");
     }
-    if (managesRestaurant) {
-      try {
-        const { deliverDriverPush } = await import("@/lib/driver-push");
-        await deliverDriverPush(ref);
-      } catch (error) {
-        console.error("Restaurateur order notification pending retry", error);
-      }
-    }
+    await notifyRestaurantOrderPushes(ref);
     return { id, ref, goods, fee };
   });
 
@@ -427,6 +492,7 @@ export const confirmRestaurantPayment = createServerFn({ method: "POST" })
       .select("id");
     if (error) throw new Error("Impossible de confirmer ce paiement");
     if (!rows?.length) throw new Error("Référence absente ou paiement déjà confirmé");
+    await notifyAccountPushes();
     return { ok: true };
   });
 
@@ -450,12 +516,13 @@ export const restaurantAction = createServerFn({ method: "POST" })
       ...(data.minutes !== undefined ? { _minutes: data.minutes } : {}),
     });
     if (error) throw new Error(error.message);
+    await notifyAccountPushes();
     if (data.action === "prete") {
       try {
         const { deliverDriverPush } = await import("@/lib/driver-push");
         await deliverDriverPush();
       } catch (error) {
-        console.error("Restaurant order notification pending retry", error);
+        console.error("Restaurant driver notification pending retry", error);
       }
     }
     return { ok: true };

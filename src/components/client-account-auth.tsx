@@ -26,6 +26,15 @@ function getRateLimitSeconds(reason: unknown) {
   return match ? Number(match[1]) : 0;
 }
 
+function authErrorMessage(reason: unknown, fallback: string) {
+  if (!(reason instanceof Error)) return fallback;
+  const message = reason.message.trim();
+  if (!message || /^(?:<!doctype\s+html|<html\b)/i.test(message) || message === "HTTPError") {
+    return fallback;
+  }
+  return message;
+}
+
 export function ClientAccountAuth({
   initialView,
   initialError = "",
@@ -136,7 +145,7 @@ export function ClientAccountAuth({
     } catch (reason) {
       const delay = getRateLimitSeconds(reason);
       if (delay > 0) setCooldownSeconds(delay);
-      else setError(reason instanceof Error ? reason.message : "Connexion impossible, réessayez.");
+      else setError(authErrorMessage(reason, "Connexion impossible. Réessayez dans quelques instants."));
     } finally {
       setBusy(false);
     }
@@ -197,7 +206,7 @@ export function ClientAccountAuth({
       const delay = getRateLimitSeconds(reason);
       if (delay > 0) setCooldownSeconds(delay);
       else
-        setError(reason instanceof Error ? reason.message : "Vérification impossible, réessayez.");
+        setError(authErrorMessage(reason, "Vérification impossible. Réessayez dans quelques instants."));
     } finally {
       setBusy(false);
     }
