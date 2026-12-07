@@ -1,9 +1,10 @@
 import { Buffer } from "node:buffer";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { db, deliverDriverPush } = vi.hoisted(() => ({
+const { db, deliverDriverPush, deliverAccountPush } = vi.hoisted(() => ({
   db: { from: vi.fn(), rpc: vi.fn(), storage: { from: vi.fn() } },
   deliverDriverPush: vi.fn(),
+  deliverAccountPush: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-start", () => ({
@@ -16,6 +17,7 @@ vi.mock("@tanstack/react-start", () => ({
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
 vi.mock("@/lib/driver-push", () => ({ deliverDriverPush }));
+vi.mock("@/lib/account-push", () => ({ deliverAccountPush }));
 
 import {
   createRestaurant,
@@ -640,6 +642,33 @@ describe("Restaurant module", () => {
         _action: "accepter",
       }),
     );
+  });
+
+  it("requires administrator approval to refuse or cancel a restaurant order", async () => {
+    db.from.mockReturnValueOnce({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: async () => ({
+            data: {
+              role: "restaurateur",
+              name: "Restaurant",
+              active: true,
+              restaurant_id: "11111111-1111-1111-1111-111111111111",
+            },
+          }),
+        }),
+      }),
+    });
+
+    await expect(restaurantAction({
+      data: {
+        code: "RESTO",
+        orderId: "33333333-3333-3333-3333-333333333333",
+        action: "refuser",
+      },
+    })).rejects.toThrow("contactez l’administrateur");
+
+    expect(db.rpc).not.toHaveBeenCalled();
   });
 
   it("saves dish details and assigns a restaurant-owned category", async () => {

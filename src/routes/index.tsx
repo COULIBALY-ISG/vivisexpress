@@ -5,6 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import {
   acceptOrder,
   assignOrderToDriver,
+  cancelActiveOrder,
   listActiveOrders,
   createCourse,
   getClientSpending,
@@ -1945,12 +1946,12 @@ function RestaurantDesk({
   }, [code, onProfileUpdated]);
 
   const queuedKey = "vivis_restaurant_offline_actions";
-  const queueAction = (payload: { code: string; orderId: string; action: "accepter" | "refuser" | "preparer" | "prete"; minutes?: number }) => {
+  const queueAction = (payload: { code: string; orderId: string; action: "accepter" | "preparer" | "prete"; minutes?: number }) => {
     const queue = JSON.parse(localStorage.getItem(queuedKey) || "[]");
     queue.push(payload);
     localStorage.setItem(queuedKey, JSON.stringify(queue));
   };
-  const runAction = async (orderId: string, action: "accepter" | "refuser" | "preparer" | "prete") => {
+  const runAction = async (orderId: string, action: "accepter" | "preparer" | "prete") => {
     const payload = {
       code,
       orderId,
@@ -1989,6 +1990,7 @@ function RestaurantDesk({
       if (!queue.length) return;
       const remaining = [];
       for (const payload of queue) {
+        if (payload.action === "refuser") continue;
         try { await act({ data: payload }); } catch { remaining.push(payload); }
       }
       localStorage.setItem(queuedKey, JSON.stringify(remaining));
@@ -2582,10 +2584,13 @@ function RestaurantDesk({
         <Button className="mb-3 w-full" onClick={() => setOrdering(true)}>
           <Plus className="size-4" /> Passer une commande
         </Button>
+        {orders.some((order) => !["annulee", "livree", "payee", "cloturee"].includes(order.status)) && (
+          <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Pour demander l’annulation d’une commande, appelez l’administrateur. Aucune commande ne peut être annulée depuis cet espace.</p>
+        )}
         {orders.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande client pour le moment.</p>}
         {orders.map((o) => (
           <div key={o.id} className="border-b py-3 last:border-0">
-            <div className="flex justify-between gap-2"><b>{o.ref}</b><span className="text-xs text-primary">{o.statut_preparation}</span></div>
+            <div className="flex justify-between gap-2"><b>{o.ref}</b><span className="text-xs text-primary">{o.status === "annulee" ? "Annulée par l’administrateur" : o.statut_preparation}</span></div>
             <p className="text-sm">{o.client_name}{role === "restaurateur_equipe" || o.goods === undefined ? "" : ` · ${fcfa(o.goods)}`}</p>
             <p className="mt-1 text-xs text-muted-foreground">
               {paymentDescription(o.paiement_mode, o.payment_method) ?? "Mode de paiement non renseigné"}
@@ -2606,9 +2611,9 @@ function RestaurantDesk({
               </div>
             )}
             {o.statut_preparation === "recue" && (
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <Button disabled={!!busy} onClick={() => runAction(o.id, "accepter")} className="bg-success text-success-foreground">Accepter</Button>
-                <Button disabled={!!busy} variant="destructive" onClick={() => runAction(o.id, "refuser")}>Refuser</Button>
+              <div className="mt-2 space-y-2">
+                <Button disabled={!!busy} onClick={() => runAction(o.id, "accepter")} className="w-full bg-success text-success-foreground">Accepter</Button>
+                <p className="rounded-xl bg-muted p-2 text-xs text-muted-foreground">Si vous ne pouvez pas traiter cette commande, appelez l’administrateur pour demander son annulation.</p>
               </div>
             )}
             {o.statut_preparation === "acceptee" && (
@@ -2635,6 +2640,9 @@ function RestaurantDesk({
         ))}
       </Card>
       <Card title={`Mes commandes lancées (${placedOrders.length})`}>
+        {placedOrders.some((order) => !["annulee", "livree", "payee", "cloturee"].includes(order.status)) && (
+          <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Pour annuler une commande lancée depuis ce compte, appelez l’administrateur.</p>
+        )}
         {placedOrders.length === 0 ? (
           <p className="text-sm text-muted-foreground">Les commandes passées depuis ce compte apparaîtront ici.</p>
         ) : placedOrders.map((order) => (
@@ -5225,6 +5233,7 @@ function AdminOrders({ session }: { session: Session }) {
   const loadCodes = useServerFn(listCodes);
   const loadActiveOrders = useServerFn(listActiveOrders);
   const assign = useServerFn(assignOrderToDriver);
+  const cancel = useServerFn(cancelActiveOrder);
   const setGpsTracking = useServerFn(setOrderGpsTracking);
   const [drivers, setDrivers] = useState<{ code: string; name: string }[]>([]);
   const [orders, setOrders] = useState<
@@ -5253,6 +5262,7 @@ function AdminOrders({ session }: { session: Session }) {
   const [ordersError, setOrdersError] = useState("");
   const [loading, setLoading] = useState(true);
   const [gpsBusy, setGpsBusy] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -5358,11 +5368,27 @@ function AdminOrders({ session }: { session: Session }) {
     }
   };
 
+  const cancelOrder = async (order: (typeof orders)[number]) => {
+    if (!window.confirm(`Annuler la commande ${order.ref} ? Elle sera retirée des commandes en cours, mais restera dans l’historique.`)) return;
+    setCancelling(order.id);
+    setOrdersError("");
+    try {
+      await cancel({ data: { code: session.code, orderId: order.id } });
+      setOrders((current) => current.filter((item) => item.id !== order.id));
+      toast.success(`${order.ref} annulée`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible d’annuler la commande");
+    } finally {
+      setCancelling(null);
+    }
+  };
+
   const unassignedCount = orders.filter(
     (order) => order.status === "nouvelle" && !order.driver_code,
   ).length;
   const statusLabels: Record<string, string> = {
     bon: "Bon en attente de facture",
+    restaurant_recue: "En attente du restaurant",
     nouvelle: "À attribuer",
     acceptee: "Acceptée",
     en_preparation: "En préparation",
@@ -5395,6 +5421,7 @@ function AdminOrders({ session }: { session: Session }) {
           {ordersError}
         </p>
       )}
+      {orders.length > 0 && <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Seul l’administrateur peut annuler une commande en cours. Les commandes terminées restent dans l’historique.</p>}
       {loading && <p className="text-sm text-muted-foreground">Chargement des commandes…</p>}
       {!loading && orders.length === 0 && !ordersError && (
         <p className="text-sm text-muted-foreground">Aucune commande en cours.</p>
@@ -5411,9 +5438,20 @@ function AdminOrders({ session }: { session: Session }) {
                   {new Date(order.created_at).toLocaleString("fr-FR")}
                 </p>
               </div>
-              <span className="rounded-full bg-muted px-3 py-1 text-xs font-semibold">
-                {statusLabels[order.status] ?? order.status.replaceAll("_", " ")}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-muted px-3 py-1 text-xs font-semibold">
+                  {statusLabels[order.status] ?? order.status.replaceAll("_", " ")}
+                </span>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={cancelling !== null || assigning !== null}
+                  onClick={() => void cancelOrder(order)}
+                  aria-label={`Annuler la commande ${order.ref}`}
+                >
+                  {cancelling === order.id ? "Annulation…" : "Annuler"}
+                </Button>
+              </div>
             </div>
             {order.driver_name && (
               <p className="mt-2 text-sm">Livreur : <span className="font-semibold">{order.driver_name}</span></p>
@@ -5711,7 +5749,7 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
                   if (window.confirm(`Retirer cette commande de ${targetName} ? La commande et sa trace administrative resteront conservées.`))
                     void changeHistoryAction(o, "deleted");
                 }}>
-                {admin ? "Retirer de cet historique" : "Supprimer de mon historique"}
+                {admin ? "Retirer de cet historique" : "Masquer de mon historique"}
               </Button>
             </div>
           )}
@@ -6059,6 +6097,9 @@ function ClientTrack({ store, session }: { store: Store; session: Session }) {
   return (
     <Card title="Mes commandes et livraisons">
       {store.orders.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande pour le moment.</p>}
+      {store.orders.some((order) => ["bon", "en_attente", "en_livraison"].includes(order.status)) && (
+        <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Pour demander l’annulation d’une commande en cours, appelez l’administrateur. La masquer de l’historique ne l’annule pas.</p>
+      )}
       {store.orders.map((o) => (
         <div key={o.id} className="border-b py-3 last:border-0 text-sm">
           <div className="flex items-start justify-between gap-2">

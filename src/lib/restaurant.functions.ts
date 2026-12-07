@@ -469,7 +469,7 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
     ) {
       throw new Error("Réponse invalide lors de la création de la commande");
     }
-    await notifyRestaurantOrderPushes(ref);
+    await notifyRestaurantOrderPushes(me.role === "client" ? undefined : ref);
     return { id, ref, goods, fee };
   });
 
@@ -509,6 +509,9 @@ export const restaurantAction = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const me = await identify(data.code);
+    if (data.action === "refuser") {
+      throw new Error("Pour demander l’annulation ou le refus d’une commande, contactez l’administrateur.");
+    }
     const { error } = await me.db.rpc("restaurant_action", {
       _code: data.code,
       _order_id: data.orderId,

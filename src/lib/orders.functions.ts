@@ -8,6 +8,17 @@ import type { Database } from "@/integrations/supabase/types";
 
 const lineSchema = z.object({ productId: z.string().max(64), qty: z.number().int().min(0).max(10000) });
 const codeSchema = z.string().min(1).max(64);
+const ACTIVE_ORDER_STATUSES = [
+  "bon",
+  "restaurant_recue",
+  "nouvelle",
+  "acceptee",
+  "en_preparation",
+  "prete",
+  "chauffeur_assigne",
+  "retiree",
+  "en_livraison",
+] as const;
 const ADMIN_HISTORY_OWNER = "__ADMIN__";
 const positionSchema = {
   address: z.string().trim().max(200).default(""),
@@ -439,7 +450,7 @@ export const listActiveOrders = createServerFn({ method: "POST" })
       const { data: rows, error } = await me.db
         .from("orders")
         .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,lat,lng,gps_tracking_enabled,driver_lat,driver_lng,driver_location_updated_at")
-        .in("status", ["bon", "nouvelle", "acceptee", "en_preparation", "prete", "chauffeur_assigne", "retiree", "en_livraison"])
+        .in("status", [...ACTIVE_ORDER_STATUSES])
         .order("created_at")
         .order("id")
         .range(offset, offset + 499);
@@ -464,6 +475,41 @@ export const listActiveOrders = createServerFn({ method: "POST" })
       }
     }
     return activeOrders.map((order) => ({ ...order, gps_track: gpsTracks.get(order.id) ?? [] }));
+  });
+
+export const cancelActiveOrder = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema, orderId: z.string().uuid() }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+
+    const { data: order, error: readError } = await me.db.from("orders")
+      .select("id,ref,kind,status")
+      .eq("id", data.orderId)
+      .maybeSingle();
+    if (readError) throw new Error("Impossible de vérifier cette commande");
+    if (!order || !ACTIVE_ORDER_STATUSES.some((status) => status === order.status)) {
+      throw new Error("Cette commande n'est plus en cours et ne peut pas être annulée");
+    }
+
+    const { data: cancelled, error } = await me.db.from("orders")
+      .update({
+        status: "annulee",
+        ...(order.kind === "restaurant" ? { statut_preparation: "annulee" } : {}),
+        gps_tracking_enabled: false,
+        driver_lat: null,
+        driver_lng: null,
+        driver_location_updated_at: null,
+      })
+      .eq("id", data.orderId)
+      .eq("status", order.status)
+      .select("id,ref")
+      .maybeSingle();
+    if (error) throw new Error("Impossible d'annuler cette commande");
+    if (!cancelled) throw new Error("La commande a changé d'état. Actualisez la liste et réessayez.");
+
+    await notifyOrderPushes();
+    return { ok: true, ref: cancelled.ref };
   });
 
 export type OrderNotificationEvent = Database["public"]["Tables"]["admin_order_events"]["Row"];

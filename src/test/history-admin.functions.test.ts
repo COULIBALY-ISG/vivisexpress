@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { db, deliver } = vi.hoisted(() => ({
+const { db, deliver, deliverAccount } = vi.hoisted(() => ({
   db: { from: vi.fn(), rpc: vi.fn() },
   deliver: vi.fn(),
+  deliverAccount: vi.fn(),
 }));
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => ({
@@ -14,10 +15,12 @@ vi.mock("@tanstack/react-start", () => ({
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
 vi.mock("@/lib/driver-push", () => ({ deliverDriverPush: deliver }));
+vi.mock("@/lib/account-push", () => ({ deliverAccountPush: deliverAccount }));
 
 import {
   acceptOrder,
   assignOrderToDriver,
+  cancelActiveOrder,
   getDriverAvailability,
   listActiveOrders,
   listOrderNotifications,
@@ -43,6 +46,17 @@ function ownedOrder(result: unknown) {
   query.select.mockReturnValue(query);
   query.eq.mockReturnValue(query);
   query.maybeSingle.mockResolvedValue(result);
+  return query;
+}
+
+function metricsResetQuery() {
+  const query = {
+    select: vi.fn(),
+    order: vi.fn(),
+    limit: vi.fn(),
+    maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+  };
+  for (const method of [query.select, query.order, query.limit]) method.mockReturnValue(query);
   return query;
 }
 
@@ -154,7 +168,7 @@ describe("Personal history and admin dispatch", () => {
     ordersQuery.select.mockReturnValue(ordersQuery);
     ordersQuery.order.mockReturnValue(ordersQuery);
     ordersQuery.eq.mockReturnValue(ordersQuery);
-    db.from.mockReturnValueOnce(ordersQuery).mockReturnValueOnce(driverQuery);
+    db.from.mockReturnValueOnce(metricsResetQuery()).mockReturnValueOnce(ordersQuery).mockReturnValueOnce(driverQuery);
 
     await expect(listOrders({ data: { code: "ADMIN-TEST", driverCode: "L1" } })).resolves.toEqual([]);
 
@@ -245,9 +259,98 @@ describe("Personal history and admin dispatch", () => {
 
     expect(db.from).toHaveBeenCalledWith("orders");
     expect(ordersQuery.in).toHaveBeenCalledWith("status", expect.arrayContaining([
-      "bon", "nouvelle", "acceptee", "en_preparation", "prete", "chauffeur_assigne", "retiree", "en_livraison",
+      "bon", "restaurant_recue", "nouvelle", "acceptee", "en_preparation", "prete", "chauffeur_assigne", "retiree", "en_livraison",
     ]));
     expect(ordersQuery.in).not.toHaveBeenCalledWith("kind", expect.anything());
+  });
+
+  it("lets only the administrator cancel an active order and preserves its history", async () => {
+    const orderId = "123e4567-e89b-12d3-a456-426614174000";
+    const orderRead = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { id: orderId, ref: "REST-123", kind: "restaurant", status: "en_preparation" },
+        error: null,
+      }),
+    };
+    orderRead.select.mockReturnValue(orderRead);
+    orderRead.eq.mockReturnValue(orderRead);
+    const orderUpdate = {
+      update: vi.fn(),
+      eq: vi.fn(),
+      select: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: { id: orderId, ref: "REST-123" }, error: null }),
+    };
+    orderUpdate.update.mockReturnValue(orderUpdate);
+    orderUpdate.eq.mockReturnValue(orderUpdate);
+    orderUpdate.select.mockReturnValue(orderUpdate);
+    db.from.mockReturnValueOnce(orderRead).mockReturnValueOnce(orderUpdate);
+
+    await expect(cancelActiveOrder({ data: { code: "ADMIN-TEST", orderId } }))
+      .resolves.toEqual({ ok: true, ref: "REST-123" });
+
+    expect(orderUpdate.update).toHaveBeenCalledWith(expect.objectContaining({
+      status: "annulee",
+      statut_preparation: "annulee",
+      gps_tracking_enabled: false,
+    }));
+    expect(orderUpdate.eq).toHaveBeenCalledWith("status", "en_preparation");
+    expect(deliverAccount).toHaveBeenCalledOnce();
+  });
+
+  it("allows cancellation of an un-invoiced purchase order while retaining its kind", async () => {
+    const orderId = "123e4567-e89b-12d3-a456-426614174000";
+    const orderRead = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { id: orderId, ref: "BON-123", kind: "bon", status: "bon" },
+        error: null,
+      }),
+    };
+    orderRead.select.mockReturnValue(orderRead);
+    orderRead.eq.mockReturnValue(orderRead);
+    const orderUpdate = {
+      update: vi.fn(),
+      eq: vi.fn(),
+      select: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: { id: orderId, ref: "BON-123" }, error: null }),
+    };
+    orderUpdate.update.mockReturnValue(orderUpdate);
+    orderUpdate.eq.mockReturnValue(orderUpdate);
+    orderUpdate.select.mockReturnValue(orderUpdate);
+    db.from.mockReturnValueOnce(orderRead).mockReturnValueOnce(orderUpdate);
+
+    await expect(cancelActiveOrder({ data: { code: "ADMIN-TEST", orderId } }))
+      .resolves.toEqual({ ok: true, ref: "BON-123" });
+
+    expect(orderUpdate.update).toHaveBeenCalledWith(expect.objectContaining({ status: "annulee" }));
+    expect(orderUpdate.update).not.toHaveBeenCalledWith(expect.objectContaining({ kind: expect.anything() }));
+    expect(orderUpdate.eq).toHaveBeenCalledWith("status", "bon");
+  });
+
+  it("does not cancel a completed order or allow a client to cancel", async () => {
+    const orderId = "123e4567-e89b-12d3-a456-426614174000";
+    const completedOrder = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: { id: orderId, ref: "REST-123", kind: "restaurant", status: "livree" },
+        error: null,
+      }),
+    };
+    completedOrder.select.mockReturnValue(completedOrder);
+    completedOrder.eq.mockReturnValue(completedOrder);
+    db.from.mockReturnValueOnce(completedOrder);
+
+    await expect(cancelActiveOrder({ data: { code: "ADMIN-TEST", orderId } }))
+      .rejects.toThrow("n'est plus en cours");
+    expect(db.from).toHaveBeenCalledTimes(1);
+
+    identifyAs("client");
+    await expect(cancelActiveOrder({ data: { code: "CL1", orderId } }))
+      .rejects.toThrow("Réservé à l'administrateur");
   });
 
   it("scopes order notifications for a client to only the client's orders", async () => {
@@ -323,7 +426,7 @@ describe("Personal history and admin dispatch", () => {
     };
     for (const method of [ordersQuery.select, ordersQuery.order, ordersQuery.limit, ordersQuery.eq, ordersQuery.or])
       method.mockReturnValue(ordersQuery);
-    db.from.mockReturnValueOnce(ordersQuery);
+    db.from.mockReturnValueOnce(metricsResetQuery()).mockReturnValueOnce(ordersQuery);
 
     await expect(listOrders({ data: { code: "L1" } })).resolves.toEqual([]);
 
@@ -388,6 +491,7 @@ describe("Personal history and admin dispatch", () => {
     expect(secondPage.range).toHaveBeenCalledWith(500, 999);
     expect(firstPage.in).toHaveBeenCalledWith("status", [
       "bon",
+      "restaurant_recue",
       "nouvelle",
       "acceptee",
       "en_preparation",
