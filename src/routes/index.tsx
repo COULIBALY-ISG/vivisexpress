@@ -105,7 +105,7 @@ import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
-import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload } from "lucide-react";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -609,6 +609,7 @@ function RestaurantBrowse({
   const [showcaseDishes, setShowcaseDishes] = useState<RestaurantShowcaseDish[]>([]);
   const [showcaseLoading, setShowcaseLoading] = useState(Boolean(code));
   const [browseCategory, setBrowseCategory] = useState("all");
+  const [dishSearch, setDishSearch] = useState("");
   const [selected, setSelected] = useState<RestaurantSummary | null>(null);
   const [menu, setMenu] = useState<RestaurantMenu>({ categories: [], dishes: [] });
   const [menuLoading, setMenuLoading] = useState(false);
@@ -840,7 +841,18 @@ function RestaurantBrowse({
     const price = getRestaurantDishPrice(dish);
     return dish.prix > 0 && price < dish.prix;
   });
-  const categoryShowcaseDishes = showcaseDishes.filter((dish) => matchesClientDishCategory(dish, browseCategory));
+  const normalizedDishSearch = dishSearch.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const categoryShowcaseDishes = showcaseDishes.filter((dish) => {
+    if (!matchesClientDishCategory(dish, browseCategory)) return false;
+    if (!normalizedDishSearch) return true;
+    const searchableText = [dish.nom, dish.description, dish.ingredients, dish.restaurantName, dish.categoryName]
+      .filter(Boolean)
+      .join(" ")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+    return searchableText.includes(normalizedDishSearch);
+  });
   const promotionalDishIds = new Set(promotionalShowcaseDishes.map((dish) => dish.id));
   const categoryPromotionalDishes = categoryShowcaseDishes.filter((dish) => promotionalDishIds.has(dish.id));
   const bannerDish = categoryPromotionalDishes[0]
@@ -984,7 +996,9 @@ function RestaurantBrowse({
   if (code && !ownRestaurantMode && !selected) {
     const bannerPromotion = bannerDiscount > 0;
     const categoryLabel = CLIENT_DISH_CATEGORIES.find((category) => category.id === browseCategory)?.label ?? "Plats";
-    const dishSectionTitle = browseCategory === "all"
+    const dishSectionTitle = normalizedDishSearch
+      ? "Résultats de recherche"
+      : browseCategory === "all"
       ? promotionalShowcaseDishes.length > 0 ? "Offres et plats du moment" : "Plats à découvrir"
       : categoryLabel;
     const openRestaurant = (restaurantId: string) => {
@@ -995,6 +1009,28 @@ function RestaurantBrowse({
     return (
       <div role="region" aria-label="Découvrir les restaurants et leurs plats" className="space-y-6">
         {loadError && <p role="alert" className="rounded-2xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
+
+        <div role="search" className="relative">
+          <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" />
+          <input
+            type="search"
+            aria-label="Rechercher un plat ou un restaurant"
+            placeholder="Rechercher un plat ou un restaurant"
+            value={dishSearch}
+            onChange={(event) => setDishSearch(event.target.value)}
+            className="h-12 w-full rounded-2xl border border-border/70 bg-card pl-12 pr-12 text-sm shadow-sm outline-none transition placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary"
+          />
+          {dishSearch && (
+            <button
+              type="button"
+              aria-label="Effacer la recherche"
+              onClick={() => setDishSearch("")}
+              className="absolute right-2 top-1/2 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            >
+              <X aria-hidden="true" className="size-4" />
+            </button>
+          )}
+        </div>
 
         <section aria-labelledby="client-offers-title" className="space-y-3">
           <div className="flex items-center justify-between gap-3">
@@ -1030,7 +1066,7 @@ function RestaurantBrowse({
             </div>
           ) : (
             <div className="rounded-3xl border bg-card p-5 text-sm text-muted-foreground">
-              {loadError ? "Les menus ne sont pas disponibles pour le moment." : showcaseDishes.length === 0 ? "Les menus des restaurants apparaîtront ici dès leur publication." : `Aucun plat dans la catégorie « ${categoryLabel} » pour le moment.`}
+              {loadError ? "Les menus ne sont pas disponibles pour le moment." : showcaseDishes.length === 0 ? "Les menus des restaurants apparaîtront ici dès leur publication." : normalizedDishSearch ? `Aucun résultat pour « ${dishSearch.trim()} ».` : `Aucun plat dans la catégorie « ${categoryLabel} » pour le moment.`}
             </div>
           )}
         </section>
@@ -1070,7 +1106,7 @@ function RestaurantBrowse({
             <div role="status" aria-label="Chargement des plats" className="h-64 motion-safe:animate-pulse rounded-3xl bg-muted"><span className="sr-only">Chargement des plats…</span></div>
           ) : visibleShowcaseDishes.length === 0 ? (
             <p className="rounded-2xl border bg-card p-4 text-sm text-muted-foreground">
-              {showcaseDishes.length === 0 ? "Aucun plat n’est disponible pour le moment." : "Aucun plat dans cette catégorie pour le moment."}
+              {showcaseDishes.length === 0 ? "Aucun plat n’est disponible pour le moment." : normalizedDishSearch ? `Aucun résultat pour « ${dishSearch.trim()} ».` : "Aucun plat dans cette catégorie pour le moment."}
             </p>
           ) : (
             <div ref={showcaseRail} role="region" aria-label="Plats en promotion et à l’affiche" className="restaurant-dish-rail showcase-dish-rail -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
