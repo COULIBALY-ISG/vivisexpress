@@ -841,17 +841,19 @@ function RestaurantBrowse({
     const price = getRestaurantDishPrice(dish);
     return dish.prix > 0 && price < dish.prix;
   });
-  const normalizedDishSearch = dishSearch.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const normalizeSearchText = (value: string | null | undefined) => (value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const normalizedDishSearch = normalizeSearchText(dishSearch.trim());
   const matchesDishSearch = (dish: RestaurantShowcaseDish) => {
-    const searchableText = [dish.nom, dish.description, dish.ingredients, dish.restaurantName, dish.categoryName]
-      .filter(Boolean)
-      .join(" ")
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase();
+    const searchableText = normalizeSearchText([dish.nom, dish.description, dish.ingredients, dish.restaurantName, dish.categoryName].filter(Boolean).join(" "));
     return searchableText.includes(normalizedDishSearch);
   };
   const searchResults = normalizedDishSearch ? showcaseDishes.filter(matchesDishSearch) : [];
+  const restaurantSearchResults = normalizedDishSearch
+    ? restaurants.filter((restaurant) => normalizeSearchText([restaurant.nom, restaurant.description, restaurant.quartier].filter(Boolean).join(" ")).includes(normalizedDishSearch))
+    : [];
   const categoryShowcaseDishes = showcaseDishes.filter((dish) => {
     if (normalizedDishSearch) return matchesDishSearch(dish);
     return matchesClientDishCategory(dish, browseCategory);
@@ -1042,13 +1044,38 @@ function RestaurantBrowse({
             <div id="client-dish-search-results" role="region" aria-label="Résultats de recherche" className="absolute inset-x-0 top-full z-30 mt-2 overflow-hidden rounded-2xl border border-border bg-card p-2 shadow-lg">
               {showcaseLoading ? (
                 <p role="status" className="px-3 py-4 text-sm text-muted-foreground">Recherche des plats…</p>
-              ) : searchResults.length === 0 ? (
+              ) : searchResults.length === 0 && restaurantSearchResults.length === 0 ? (
                 <p aria-live="polite" className="px-3 py-4 text-sm text-muted-foreground">Aucun résultat pour « {dishSearch.trim()} ».</p>
               ) : (
                 <>
-                  <ul role="listbox" aria-label="Plats correspondants" className="max-h-72 overflow-y-auto">
+                  <ul role="listbox" aria-label="Restaurants et plats correspondants" className="max-h-80 overflow-y-auto">
+                    {restaurantSearchResults.length > 0 && <li role="presentation" className="px-3 pb-1 pt-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">Restaurants</li>}
+                    {restaurantSearchResults.slice(0, 5).map((restaurant) => (
+                      <li key={`restaurant-${restaurant.id}`} role="presentation">
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected="false"
+                          onClick={() => {
+                            setDishSearch("");
+                            openRestaurant(restaurant.id);
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-3 rounded-xl p-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                        >
+                          <span className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-muted">
+                            {restaurant.logo_url ? <img src={restaurant.logo_url} alt="" loading="lazy" className="size-full object-cover" /> : <UtensilsCrossed aria-hidden="true" className="size-5 text-muted-foreground" />}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-bold text-foreground">{restaurant.nom}</span>
+                            <span className="block truncate text-xs text-muted-foreground">Restaurant{restaurant.quartier ? ` · ${restaurant.quartier}` : ""}</span>
+                          </span>
+                          <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                        </button>
+                      </li>
+                    ))}
+                    {searchResults.length > 0 && <li role="presentation" className="px-3 pb-1 pt-2 text-xs font-bold uppercase tracking-wide text-muted-foreground">Plats</li>}
                     {searchResults.slice(0, 5).map((dish) => (
-                      <li key={dish.id} role="presentation">
+                      <li key={`dish-${dish.id}`} role="presentation">
                         <button
                           type="button"
                           role="option"
@@ -1071,7 +1098,7 @@ function RestaurantBrowse({
                       </li>
                     ))}
                   </ul>
-                  {searchResults.length > 5 && <p className="px-3 pb-2 pt-1 text-xs text-muted-foreground">{searchResults.length} plats trouvés · les autres résultats sont affichés plus bas.</p>}
+                  {(searchResults.length > 5 || restaurantSearchResults.length > 5) && <p className="px-3 pb-2 pt-1 text-xs text-muted-foreground">Affinez votre recherche pour voir plus de résultats.</p>}
                 </>
               )}
             </div>
