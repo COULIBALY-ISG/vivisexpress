@@ -39,7 +39,7 @@ Le client actuel est une application web React/TanStack Start installable en PWA
 Configurez ces secrets uniquement côté serveur dans l’environnement de déploiement :
 
 - `FIREBASE_SERVICE_ACCOUNT_JSON` — JSON minifié d’un compte de service Firebase autorisé à envoyer des messages FCM. Attribuez-lui le rôle Firebase Cloud Messaging API Admin ; ne placez jamais cette clé dans une variable `VITE_*` ni dans Git.
-- `PUSH_CRON_SECRET` — secret aléatoire partagé avec la tâche planifiée qui appelle les endpoints ci-dessous.
+- `PUSH_CRON_SECRET` — secret aléatoire identique dans Vercel Production et dans les secrets GitHub Actions du dépôt (`Settings → Secrets and variables → Actions`).
 - `PUSH_CRON_SECRET_PREVIOUS` — facultatif, pour faire tourner le secret sans interrompre une tâche planifiée déjà configurée.
 - l’URL Supabase et la clé secrète/service role existante
 
@@ -50,7 +50,7 @@ Configurez ces valeurs publiques Firebase Web Push comme variables d’environne
 - `VITE_FIREBASE_PROJECT_ID`
 - `VITE_FIREBASE_VAPID_KEY`
 
-L’utilisateur doit activer les notifications depuis sa session et accepter la demande du navigateur/OS. Faites appeler chaque minute ces endpoints POST par une tâche planifiée avec l’en-tête `Authorization: Bearer <PUSH_CRON_SECRET>` :
+L’utilisateur doit activer les notifications depuis sa session et accepter la demande du navigateur/OS. Le workflow `.github/workflows/push-notification-retries.yml` appelle ces endpoints POST toutes les cinq minutes avec l’en-tête `Authorization: Bearer <PUSH_CRON_SECRET>`. Il traite les commandes sans livreur puis relance les files clients et livreurs. Le plan Vercel Hobby ne permet pas des Cron Vercel plus fréquents qu’une fois par jour, d’où l’usage de GitHub Actions pour ce rythme.
 
 - `/api/public/jobs/account-notifications` — relance les notifications persistantes des comptes
 - `/api/public/jobs/driver-notifications` — relance la file de notifications des livreurs

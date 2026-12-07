@@ -1,0 +1,40 @@
+name: Retry push notifications
+
+on:
+  schedule:
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: push-notification-retries
+  cancel-in-progress: false
+
+jobs:
+  retry-queues:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Process notification queues
+        env:
+          PUSH_CRON_SECRET: ${{ secrets.PUSH_CRON_SECRET }}
+        run: |
+          set -eu
+          if [ -z "${PUSH_CRON_SECRET:-}" ]; then
+            echo "Missing PUSH_CRON_SECRET repository secret" >&2
+            exit 1
+          fi
+
+          for endpoint in unaccepted-orders account-notifications driver-notifications; do
+            status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              --connect-timeout 10 --max-time 40 --retry 2 --retry-delay 2 --retry-all-errors \
+              --request POST \
+              --header "Authorization: Bearer ${PUSH_CRON_SECRET}" \
+              "https://vivisexpress.vercel.app/api/public/jobs/${endpoint}")"
+            case "$status" in
+              2??) ;;
+              *)
+                echo "Notification queue endpoint ${endpoint} returned HTTP ${status}" >&2
+                exit 1
+                ;;
+            esac
+          done
