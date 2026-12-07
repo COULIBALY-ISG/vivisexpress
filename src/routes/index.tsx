@@ -17,6 +17,8 @@ import {
   listHistoryActions,
   markPaid,
   getWallets,
+  getMetricsResetAt,
+  resetAdminCounters,
   getDeliverySettings,
   getDriverAvailability,
   saveDeliverySettings,
@@ -57,6 +59,8 @@ import { PublicServices } from "@/components/public-services";
 import { AccordionGroup, AccordionSection } from "@/components/accordion-section";
 import { RotatingFoodImage } from "@/components/rotating-food-image";
 import { ClientAccountAuth } from "@/components/client-account-auth";
+import { ClientProfilePage } from "@/components/client-profile";
+import { getCustomerProfile } from "@/lib/customer-profile.functions";
 import { Inventory } from "@/components/inventory";
 import { MenuImportDialog } from "@/components/menu-import-dialog";
 import { Wallets } from "@/components/wallets";
@@ -177,7 +181,7 @@ function useStore() {
     setOrders((os) => os.map((x) => (x.id === o.id ? { ...o, status: "payee", fee, paidAt: new Date().toLocaleTimeString("fr-FR") } : x)));
   };
 
-  return { products, setProducts, inventoryLoading, setInventoryLoading, inventoryError, setInventoryError, orders, setOrders, depots, setDepots, tiers, setTiers, driverShare, setDriverShare, ledger, alerts, setAlerts, confirmWave };
+  return { products, setProducts, inventoryLoading, setInventoryLoading, inventoryError, setInventoryError, orders, setOrders, depots, setDepots, tiers, setTiers, driverShare, setDriverShare, ledger, setLedger, alerts, setAlerts, confirmWave };
 }
 
 function App() {
@@ -267,6 +271,7 @@ function App() {
     <Shell
       user={user}
       store={store}
+        onUserNameChange={(name) => setUser((current) => current ? { ...current, name } : current)}
       onLogout={async () => {
         if (user.accountAuthenticated) {
           const { error } = await supabase.auth.signOut();
@@ -632,6 +637,7 @@ function RestaurantBrowse({
   const [menuError, setMenuError] = useState("");
   const [busy, setBusy] = useState(false);
   const menuRails = useRef<Record<string, HTMLDivElement | null>>({});
+  const showcaseRail = useRef<HTMLDivElement | null>(null);
   const ownRestaurantMode = ownRestaurant !== undefined;
   const ownRestaurantId = ownRestaurant?.id;
   const ownRestaurantName = ownRestaurant?.nom;
@@ -847,7 +853,47 @@ function RestaurantBrowse({
   const visibleShowcaseDishes = [
     ...categoryPromotionalDishes,
     ...categoryShowcaseDishes.filter((dish) => !promotionalDishIds.has(dish.id)),
-  ].slice(0, 12);
+  ];
+  useEffect(() => {
+    const rail = showcaseRail.current;
+    if (!rail || !code || ownRestaurantMode || selected || showcaseLoading || visibleShowcaseDishes.length < 2) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    let pauseUntil = 0;
+    const pauseBriefly = () => { pauseUntil = Date.now() + 5000; };
+    const pauseForKeyboard = () => { pauseUntil = Number.POSITIVE_INFINITY; };
+    const resumeAfterKeyboard = () => { pauseUntil = Date.now() + 5000; };
+    const advance = () => {
+      if (document.hidden || Date.now() < pauseUntil) return;
+      const firstCard = rail.firstElementChild as HTMLElement | null;
+      const maxScrollLeft = rail.scrollWidth - rail.clientWidth;
+      if (!firstCard || maxScrollLeft <= 1) return;
+
+      if (rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 2) {
+        rail.scrollTo({ left: 0, behavior: "smooth" });
+        return;
+      }
+
+      const gap = Number.parseFloat(window.getComputedStyle(rail).columnGap) || 0;
+      const step = firstCard.getBoundingClientRect().width + gap;
+      rail.scrollBy({ left: Math.min(step, maxScrollLeft - rail.scrollLeft), behavior: "smooth" });
+    };
+
+    const intervalId = window.setInterval(advance, 4000);
+    rail.addEventListener("pointerdown", pauseBriefly);
+    rail.addEventListener("wheel", pauseBriefly, { passive: true });
+    rail.addEventListener("touchstart", pauseBriefly, { passive: true });
+    rail.addEventListener("focusin", pauseForKeyboard);
+    rail.addEventListener("focusout", resumeAfterKeyboard);
+    return () => {
+      window.clearInterval(intervalId);
+      rail.removeEventListener("pointerdown", pauseBriefly);
+      rail.removeEventListener("wheel", pauseBriefly);
+      rail.removeEventListener("touchstart", pauseBriefly);
+      rail.removeEventListener("focusin", pauseForKeyboard);
+      rail.removeEventListener("focusout", resumeAfterKeyboard);
+    };
+  }, [browseCategory, code, ownRestaurantMode, selected, showcaseLoading, visibleShowcaseDishes.length]);
   const locateDeliveryAddress = () => {
     if (!navigator.geolocation) {
       setPositionMessage("Le GPS n'est pas disponible sur ce téléphone.");
@@ -965,13 +1011,13 @@ function RestaurantBrowse({
             <div role="status" aria-label="Chargement des plats" className="h-36 motion-safe:animate-pulse rounded-3xl bg-muted"><span className="sr-only">Chargement des plats…</span></div>
           ) : bannerDish ? (
             <div className="relative isolate min-h-36 overflow-hidden rounded-3xl bg-primary text-primary-foreground shadow-soft">
-              {bannerDish.photo_url && <img src={bannerDish.photo_url} alt="" loading="lazy" className="absolute inset-y-0 right-0 h-full w-[54%] object-cover" />}
-              <span aria-hidden="true" className="absolute inset-0 bg-gradient-to-r from-primary via-primary/90 to-primary/10" />
+              {bannerDish.photo_url && <img src={bannerDish.photo_url} alt="" loading="lazy" className="absolute inset-y-0 right-0 z-[1] h-full w-[54%] object-cover" />}
+              <span aria-hidden="true" className="absolute inset-0 z-0 bg-gradient-to-r from-primary via-primary/90 to-primary/10" />
               <div className="relative z-10 flex min-h-36 max-w-[72%] flex-col items-start justify-center p-5">
                 <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] opacity-90">
                   {bannerPromotion ? "Offre en cours" : bannerDish.mis_en_avant ? "À l’affiche" : "Les bonnes tables de Korhogo"}
                 </p>
-                <h3 className="mt-1 text-2xl font-black leading-tight">
+                <h3 className={`mt-1 text-2xl font-black leading-tight ${bannerPromotion ? "promotion-banner-discount" : ""}`}>
                   {bannerPromotion ? `${bannerDiscount} % de réduction` : "Les saveurs de Korhogo"}
                 </h3>
                 <p className="mt-1 line-clamp-1 text-sm font-semibold opacity-90">
@@ -1027,7 +1073,7 @@ function RestaurantBrowse({
               {showcaseDishes.length === 0 ? "Aucun plat n’est disponible pour le moment." : "Aucun plat dans cette catégorie pour le moment."}
             </p>
           ) : (
-            <div className="restaurant-dish-rail -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
+            <div ref={showcaseRail} role="region" aria-label="Plats en promotion et à l’affiche" className="restaurant-dish-rail showcase-dish-rail -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 sm:mx-0 sm:px-0">
               {visibleShowcaseDishes.map((dish) => {
                 const price = getRestaurantDishPrice(dish);
                 const isPromotion = dish.prix > 0 && price < dish.prix;
@@ -3503,6 +3549,7 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
   livreur: [{ id: "courses", label: "Courses", icon: Truck }, { id: "wallet", label: "Wallet", icon: Wallet }, { id: "profile", label: "Profil", icon: UserRound }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "carte", label: "Itinéraire", icon: MapPin }, { id: "historique", label: "Historique", icon: History }],
   client: [
     { id: "commander", label: "Restaurants", icon: ShoppingBag },
+    { id: "profil", label: "Profil", icon: UserRound },
     { id: "adresse", label: "Adresse GPS", icon: MapPin },
     { id: "colis", label: "Colis", icon: Package },
     { id: "suivi", label: "Suivi", icon: Truck },
@@ -3512,7 +3559,7 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
   restaurant: [{ id: "lancer", label: "Repas", icon: UtensilsCrossed }, { id: "bon", label: "Provisions", icon: ClipboardList }, { id: "commander", label: "Catalogue", icon: ShoppingBag }, { id: "suivi", label: "Suivi", icon: Package }, { id: "historique", label: "Historique", icon: History }],
   restaurateur: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-clients", label: "Clients", icon: UserRound }, { id: "restaurant-profile", label: "Profil", icon: Settings }, { id: "restaurant-sales", label: "Ventes", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
   restaurateur_equipe: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-clients", label: "Clients", icon: UserRound }, { id: "historique", label: "Historique", icon: History }],
-  particulier: [{ id: "colis", label: "Nouveau colis", icon: Package }, { id: "suivi", label: "Suivi", icon: Truck }, { id: "historique", label: "Historique", icon: History }],
+  particulier: [{ id: "colis", label: "Nouveau colis", icon: Package }, { id: "profil", label: "Profil", icon: UserRound }, { id: "suivi", label: "Suivi", icon: Truck }, { id: "historique", label: "Historique", icon: History }],
 };
 
 const ORDER_STATUS_LABELS: Record<string, string> = {
@@ -3587,7 +3634,7 @@ async function showForegroundPush(payload: import("firebase/messaging").MessageP
   });
 }
 
-function Shell({ user, store, onLogout }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void }) {
+function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void; onUserNameChange: (name: string) => void }) {
   const tabs = TABS[user.role];
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
   const navRef = useRef<HTMLElement | null>(null);
@@ -3599,6 +3646,8 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
   const saveDriverAvailability = useServerFn(setDriverAvailability);
   const loadCustomerLocation = useServerFn(getCustomerDeliveryLocation);
   const saveCustomerLocationFn = useServerFn(saveCustomerDeliveryLocation);
+  const loadCustomerProfile = useServerFn(getCustomerProfile);
+  const [customerProfilePhotoUrl, setCustomerProfilePhotoUrl] = useState<string | null>(null);
   const loadOrderNotifications = useServerFn(listOrderNotifications);
   const loadSupplierStockNotifications = useServerFn(listSupplierStockNotifications);
   const loadNotificationReadState = useServerFn(getNotificationReadState);
@@ -3670,6 +3719,18 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
       .finally(() => { if (active) setCustomerLocationLoading(false); });
     return () => { active = false; };
   }, [loadCustomerLocation, user.code, user.role]);
+  useEffect(() => {
+    if (!["client", "particulier"].includes(user.role)) {
+      setCustomerProfilePhotoUrl(null);
+      return;
+    }
+    let active = true;
+    setCustomerProfilePhotoUrl(null);
+    void loadCustomerProfile({ data: { code: user.code } })
+      .then((profile) => { if (active) setCustomerProfilePhotoUrl(profile.photoUrl); })
+      .catch(() => { if (active) setCustomerProfilePhotoUrl(null); });
+    return () => { active = false; };
+  }, [loadCustomerProfile, user.code, user.role]);
   const saveCustomerLocation = async (location: CustomerDeliveryLocation) => {
     const saved = await saveCustomerLocationFn({ data: { code: user.code, ...location } });
     setCustomerLocation(saved);
@@ -4013,9 +4074,28 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
                 </span>
               )
             )}
+            {["client", "particulier"].includes(user.role) && (
+              <button
+                type="button"
+                aria-label="Ouvrir mon profil"
+                onClick={() => setTab("profil")}
+                className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-hero-foreground/30 bg-hero-foreground/15 text-hero-foreground shadow-sm"
+              >
+                {customerProfilePhotoUrl ? (
+                  <img
+                    src={customerProfilePhotoUrl}
+                    alt=""
+                    onError={() => setCustomerProfilePhotoUrl(null)}
+                    className="size-full object-cover"
+                  />
+                ) : (
+                  <UserRound className="size-6" aria-hidden="true" />
+                )}
+              </button>
+            )}
             <div className="min-w-0">
               <p className="text-xs uppercase tracking-widest opacity-80">{user.role}</p>
-              <h2 className="truncate text-xl font-bold">{user.name}</h2>
+              <h2 className={`truncate text-xl font-bold ${user.role === "client" ? "client-header-name" : ""}`}>{user.name}</h2>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -4149,6 +4229,13 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         {tab === "commandes" && user.role === "admin" && <AdminOrders session={session} />}
         {tab === "drivers" && user.role === "admin" && <AdminDrivers admin={user.code} />}
         {tab === "profile" && user.role === "livreur" && <DriverProfilePage code={user.code} />}
+        {tab === "profil" && ["client", "particulier"].includes(user.role) && (
+          <ClientProfilePage
+            code={user.code}
+            onNameUpdated={onUserNameChange}
+            onPhotoUpdated={setCustomerProfilePhotoUrl}
+          />
+        )}
         {tab === "restaurants" && <AdminRestaurants admin={user.code} />}
         {tab === "carnet" && user.role === "admin" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
         {tab === "restaurant-clients" && (user.role === "restaurateur" || user.role === "restaurateur_equipe") && <AddressBook code={user.code} title="Clients fréquents" />}
@@ -4159,7 +4246,10 @@ function Shell({ user, store, onLogout }: { user: { role: Role; name: string; co
         {tab === "factures" && <Invoices store={store} />}
         {tab === "stocks" && <Inventory products={store.products} depots={store.depots} code={user.code} only={user.role === "fournisseur" ? "d2" : undefined} loading={store.inventoryLoading} error={store.inventoryError} refresh={refreshInventory} />}
         {tab === "carte" && <MapView store={store} route={user.role === "livreur"} session={session} />}
-        {tab === "regles" && <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare={user.role === "admin"} />}
+        {tab === "regles" && <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare={user.role === "admin"} refreshAfterCounterReset={async () => {
+          store.setLedger({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
+          await Promise.all([refresh(), refreshWallets()]);
+        }} />}
         {tab === "api" && <ApiPanel />}
         {(tab === "restaurant-commandes" || tab === "restaurant-menu" || tab === "restaurant-sales" || tab === "restaurant-profile") && (
           <RestaurantDesk
@@ -4648,12 +4738,29 @@ function MapView({ store, route, session }: { store: Store; route?: boolean | un
   );
 }
 
-function Rules({ store, code, shareError, canManageShare }: { store: Store; code: string; shareError: string; canManageShare: boolean }) {
+function Rules({ store, code, shareError, canManageShare, refreshAfterCounterReset }: { store: Store; code: string; shareError: string; canManageShare: boolean; refreshAfterCounterReset: () => Promise<void> }) {
   const save = useServerFn(saveDeliverySettings);
+  const resetCounters = useServerFn(resetAdminCounters);
+  const loadMetricsResetAt = useServerFn(getMetricsResetAt);
   const [driverSharePercent, setDriverSharePercent] = useState(Math.round(store.driverShare * 100));
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [resetAt, setResetAt] = useState<string | null>(null);
+  const [resetSetupError, setResetSetupError] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void loadMetricsResetAt({ data: { code } })
+      .then(({ resetAt: savedResetAt }) => { if (active) { setResetAt(savedResetAt); setResetSetupError(""); } })
+      .catch((reason) => {
+        if (active) {
+          setResetAt(null);
+          setResetSetupError(reason instanceof Error ? reason.message : "La migration de remise à zéro n'est pas appliquée.");
+        }
+      });
+    return () => { active = false; };
+  }, [code, loadMetricsResetAt]);
   useEffect(() => {
     if (!dirty) setDriverSharePercent(Math.round(store.driverShare * 100));
   }, [store.driverShare, dirty]);
@@ -4672,6 +4779,20 @@ function Rules({ store, code, shareError, canManageShare }: { store: Store; code
       setError(e instanceof Error ? e.message : "Impossible d'enregistrer la répartition");
     } finally {
       setSaving(false);
+    }
+  };
+  const submitCounterReset = async () => {
+    if (!window.confirm("Remettre à zéro les compteurs de commandes, d’historique, de statistiques et de portefeuilles ? Les anciennes commandes et leurs écritures seront conservées dans les archives.")) return;
+    setResetBusy(true);
+    try {
+      const result = await resetCounters({ data: { code } });
+      setResetAt(result.resetAt);
+      toast.success("Compteurs remis à zéro. L’historique précédent est conservé dans les archives.");
+      void refreshAfterCounterReset().catch(() => toast.error("Compteurs remis à zéro, mais certaines données affichées n’ont pas pu être actualisées."));
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Remise à zéro impossible");
+    } finally {
+      setResetBusy(false);
     }
   };
   return (
@@ -4693,6 +4814,16 @@ function Rules({ store, code, shareError, canManageShare }: { store: Store; code
           {error && <p role="alert" className="mt-2 text-sm text-destructive">{error}</p>}
           <Button className="mt-3 w-full" disabled={saving || !dirty} onClick={() => void submit()}>
             {saving ? "Enregistrement…" : "Enregistrer la répartition"}
+          </Button>
+        </Card>
+      )}
+      {canManageShare && (
+        <Card title="Paramètres avancés · Remise à zéro">
+          <p className="text-sm">Les compteurs repartent à zéro à partir de maintenant. Les commandes, paiements et écritures antérieurs restent conservés dans les archives.</p>
+          <p className="mt-2 text-xs text-muted-foreground">{resetAt ? `Dernière remise à zéro : ${new Date(resetAt).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}` : "Aucune remise à zéro enregistrée."}</p>
+          {resetSetupError && <p role="alert" className="mt-2 text-sm text-destructive">{resetSetupError}</p>}
+          <Button className="mt-3 w-full" variant="outline" disabled={resetBusy || Boolean(resetSetupError)} onClick={() => void submitCounterReset()}>
+            {resetBusy ? "Remise à zéro…" : "Remettre les compteurs à zéro"}
           </Button>
         </Card>
       )}
@@ -5241,6 +5372,7 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
   const saveHistoryAction = useServerFn(setHistoryAction);
   const loadHistoryOrders = useServerFn(listOrders);
   const loadCodes = useServerFn(listCodes);
+  const loadMetricsResetAt = useServerFn(getMetricsResetAt);
   const [actor, setActor] = useState("");
   const [only, setOnly] = useState("");
   const [historyFilter, setHistoryFilter] = useState<"active" | "archived" | "deleted">("active");
@@ -5251,8 +5383,16 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
   const [historyDrivers, setHistoryDrivers] = useState<{ code: string; name: string }[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [metricsResetAt, setMetricsResetAt] = useState<string | null>(null);
   const admin = user.role === "admin";
   const customer = ["client", "restaurant", "particulier"].includes(user.role);
+  useEffect(() => {
+    let active = true;
+    void loadMetricsResetAt({ data: { code: session.code } })
+      .then(({ resetAt }) => { if (active) setMetricsResetAt(resetAt); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [loadMetricsResetAt, session.code]);
   useEffect(() => {
     if (!admin) return;
     let active = true;
@@ -5386,7 +5526,8 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
     const action = o.dbId ? historyActions[o.dbId] : undefined;
     if (historyFilter === "deleted") return action === "deleted";
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Abidjan", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-    const isOldOrder = !!o.createdAt && Date.parse(o.createdAt) < Date.parse(`${today}T00:00:00.000Z`);
+    const archiveCutoff = metricsResetAt ?? `${today}T00:00:00.000Z`;
+    const isOldOrder = !!o.createdAt && Date.parse(o.createdAt) < Date.parse(archiveCutoff);
     if (historyFilter === "archived") return isOldOrder || !!o.archivedAt || action === "archived";
     return !isOldOrder && !o.archivedAt && action !== "deleted" && action !== "archived";
   });

@@ -14,6 +14,7 @@ export type WalletOrder = {
   delivery_vivis_amount?: number | null;
   delivery_distributor_amount?: number | null;
   paid_at: string | null;
+  created_at?: string | null;
 };
 export type WalletDriver = { code: string; name: string; active: boolean };
 export type WalletAdjustmentAction = "credit" | "debit" | "reset" | "reversal";
@@ -51,7 +52,9 @@ export function summarizeWallets(
   drivers: WalletDriver[],
   driverShare = 0.7,
   adjustments: WalletAdjustment[] = [],
+  metricsResetAt: string | null = null,
 ) {
+  const metricsResetTime = metricsResetAt ? new Date(metricsResetAt).getTime() : Number.NEGATIVE_INFINITY;
   const wallets = new Map(drivers.map((d) => [d.code, {
     ...d, earnings: 0, pending: 0, vivis: 0, vivisPending: 0, paid: 0,
     transactions: [] as WalletTransaction[],
@@ -69,6 +72,22 @@ export function summarizeWallets(
     orderCorrectionBalance.set(sourceOrder, (orderCorrectionBalance.get(sourceOrder) ?? 0) + adjustment.amount);
   }
   const reversedAdjustments = new Set(adjustments.flatMap((a) => a.source_adjustment_id ? [a.source_adjustment_id] : []));
+  const ordersById = new Map(orders.map((order) => [order.id, order]));
+  const adjustmentsById = new Map(adjustments.map((adjustment) => [adjustment.id, adjustment]));
+  const isInCurrentMetrics = (adjustment: WalletAdjustment, seen = new Set<string>()): boolean => {
+    if (new Date(adjustment.created_at).getTime() < metricsResetTime || seen.has(adjustment.id)) return false;
+    if (adjustment.source_order_id) {
+      const order = ordersById.get(adjustment.source_order_id);
+      return Boolean(order && new Date(order.paid_at ?? order.created_at ?? "").getTime() >= metricsResetTime);
+    }
+    if (adjustment.source_adjustment_id) {
+      const source = adjustmentsById.get(adjustment.source_adjustment_id);
+      if (!source) return false;
+      seen.add(adjustment.id);
+      return isInCurrentMetrics(source, seen);
+    }
+    return true;
+  };
   const resetAt = new Map<string, number>();
   const chronologicalAdjustments = [...adjustments].sort((a, b) => a.created_at.localeCompare(b.created_at));
   for (const adjustment of chronologicalAdjustments) {
@@ -85,7 +104,11 @@ export function summarizeWallets(
       wallets.set(o.driver_code, w);
     }
     const currentSplit = splitOrderFee(o.fee, driverShare, o.kind as OrderKind);
-    if (o.status === "acceptee") { w.pending += currentSplit.driver; w.vivisPending += currentSplit.vivis; continue; }
+    if (o.status === "acceptee") {
+      const createdAt = o.created_at ? new Date(o.created_at).getTime() : Number.NEGATIVE_INFINITY;
+      if (createdAt >= metricsResetTime) { w.pending += currentSplit.driver; w.vivisPending += currentSplit.vivis; }
+      continue;
+    }
     if (o.delivery_driver_amount == null || o.delivery_vivis_amount == null || o.delivery_distributor_amount == null) {
       throw new Error(`Répartition financière absente pour la commande ${o.ref}`);
     }
@@ -94,16 +117,21 @@ export function summarizeWallets(
       vivis: o.delivery_vivis_amount,
       distributor: o.delivery_distributor_amount,
     };
-    w.earnings += s.driver; w.vivis += s.vivis; w.paid += 1; distributor += s.distributor;
+    const afterMetricsReset = new Date(o.paid_at ?? o.created_at ?? "").getTime() >= metricsResetTime;
+    if (afterMetricsReset) {
+      w.earnings += s.driver; w.vivis += s.vivis; w.paid += 1; distributor += s.distributor;
+    }
     const commission = o.kind === "restaurant" ? o.commission_vivis ?? 0 : 0;
-    w.vivis += commission;
-    restaurantCommission += commission;
+    if (afterMetricsReset) {
+      w.vivis += commission;
+      restaurantCommission += commission;
+    }
     w.transactions.push({
       id: o.id, ref: o.ref, date: o.paid_at, driver: s.driver, vivis: s.vivis + commission,
       action: "order", sourceOrderId: o.id, reversed: (orderCorrectionBalance.get(o.id) ?? 0) !== 0,
-      neutralized: !o.paid_at
+      neutralized: new Date(o.paid_at ?? o.created_at ?? "").getTime() < metricsResetTime || (!o.paid_at
         ? resetAt.has(o.driver_code)
-        : new Date(o.paid_at).getTime() <= (resetAt.get(o.driver_code) ?? -Infinity),
+        : new Date(o.paid_at).getTime() <= (resetAt.get(o.driver_code) ?? -Infinity)),
     });
   }
   const adminPersonal = { balance: 0, transactions: [] as WalletTransaction[] };
@@ -122,10 +150,12 @@ export function summarizeWallets(
       ...(adjustment.source_order_id ? { sourceOrderId: adjustment.source_order_id } : {}),
       adjustmentId: adjustment.id,
       reversed: reversedAdjustments.has(adjustment.id),
-      neutralized: new Date(adjustment.created_at).getTime() < (resetAt.get(adjustment.owner_code) ?? -Infinity),
+      neutralized: !isInCurrentMetrics(adjustment)
+        || new Date(adjustment.created_at).getTime() < (resetAt.get(adjustment.owner_code) ?? -Infinity),
     };
+    const adjustmentInCurrentMetrics = isInCurrentMetrics(adjustment);
     if (adjustment.owner_code === "__ADMIN__") {
-      adminPersonal.balance += adjustment.amount;
+      if (adjustmentInCurrentMetrics) adminPersonal.balance += adjustment.amount;
       adminPersonal.transactions.push(transaction);
       continue;
     }
@@ -137,7 +167,7 @@ export function summarizeWallets(
       };
       wallets.set(adjustment.owner_code, wallet);
     }
-    wallet.earnings += adjustment.amount;
+    if (adjustmentInCurrentMetrics) wallet.earnings += adjustment.amount;
     wallet.transactions.push(transaction);
   }
   adminPersonal.transactions.sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));

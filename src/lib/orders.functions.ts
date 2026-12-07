@@ -45,6 +45,44 @@ async function readDeliveryDriverShare(db: SupabaseClient<Database>) {
   return data.driver_share_percent;
 }
 
+function metricsResetSchemaMissing(error: { code?: string; message: string }) {
+  return error.code === "42P01"
+    || error.code === "PGRST205"
+    || (error.message.includes("admin_counter_resets") && /does not exist|could not find|schema cache/i.test(error.message));
+}
+
+async function readMetricsResetAt(db: SupabaseClient<Database>, allowMissingTable = true) {
+  const { data, error } = await db.from("admin_counter_resets")
+    .select("created_at").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (error && metricsResetSchemaMissing(error)) {
+    if (allowMissingTable) return null;
+    throw new Error("La migration Supabase 20261207120000_admin_metrics_reset.sql n'est pas appliquée. Appliquez les migrations Supabase puis réessayez.");
+  }
+  if (error) throw new Error("Impossible de charger le point de remise à zéro des compteurs");
+  return data?.created_at ?? null;
+}
+
+export const getMetricsResetAt = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    return { resetAt: await readMetricsResetAt(me.db, false) };
+  });
+
+export const resetAdminCounters = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+    const { data: reset, error } = await me.db.from("admin_counter_resets")
+      .insert({ admin_code: me.code }).select("created_at").single();
+    if (error && metricsResetSchemaMissing(error)) {
+      throw new Error("La migration Supabase 20261207120000_admin_metrics_reset.sql n'est pas appliquée. Appliquez les migrations Supabase puis réessayez.");
+    }
+    if (error || !reset) throw new Error(error?.message || "Impossible de remettre les compteurs à zéro");
+    return { resetAt: reset.created_at };
+  });
+
 const isCustomer = (role: string) => ["client", "restaurant", "particulier"].includes(role);
 const isRestaurant = (role: string) => ["client", "restaurant"].includes(role);
 
@@ -72,9 +110,10 @@ export const getWallets = createServerFn({ method: "POST" })
     const me = await identify(data.code);
     if (me.role !== "admin" && me.role !== "livreur") throw new Error("Accès aux portefeuilles refusé");
     const driverSharePercent = await readDeliveryDriverShare(me.db);
+    const metricsResetAt = await readMetricsResetAt(me.db);
     const orders: WalletOrder[] = [];
     for (let offset = 0; ; offset += 500) {
-      let q = me.db.from("orders").select("id,ref,driver_code,driver_name,status,fee,kind,commission_vivis,paid_at,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount")
+      let q = me.db.from("orders").select("id,ref,driver_code,driver_name,status,fee,kind,commission_vivis,paid_at,created_at,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount")
         .in("status", ["payee", "acceptee"]).order("paid_at", { ascending: false, nullsFirst: false }).order("id").range(offset, offset + 499);
       if (me.role === "livreur") q = q.eq("driver_code", me.code);
       const { data: rows, error } = await q;
@@ -102,7 +141,7 @@ export const getWallets = createServerFn({ method: "POST" })
       adjustments.push(...(rows ?? []));
       if (!rows || rows.length < 500) break;
     }
-    return summarizeWallets(orders, drivers, driverSharePercent / 100, adjustments);
+    return summarizeWallets(orders, drivers, driverSharePercent / 100, adjustments, metricsResetAt);
   });
 
 const walletAdjustmentSchema = z.object({
@@ -131,14 +170,19 @@ export const adjustWallet = createServerFn({ method: "POST" })
     if (data.action !== "reversal" && (data.orderId || data.adjustmentId)) {
       throw new Error("La correction demandée n'est pas valide");
     }
-    const { data: amount, error } = await me.db.rpc("admin_wallet_adjustment", {
-      _owner_code: ownerCode,
-      _action: data.action,
-      _amount: data.amount ?? null,
-      _reason: data.reason,
-      _source_order_id: data.orderId ?? null,
-      _source_adjustment_id: data.adjustmentId ?? null,
-    });
+    const { data: amount, error } = data.action === "reset"
+      ? await me.db.rpc("admin_wallet_reset_since_metrics", {
+          _owner_code: ownerCode,
+          _reason: data.reason,
+        })
+      : await me.db.rpc("admin_wallet_adjustment", {
+          _owner_code: ownerCode,
+          _action: data.action,
+          _amount: data.amount ?? null,
+          _reason: data.reason,
+          _source_order_id: data.orderId ?? null,
+          _source_adjustment_id: data.adjustmentId ?? null,
+        });
     if (error) throw new Error(error.message || "Impossible d'enregistrer l'ajustement du portefeuille");
     if (typeof amount !== "number") throw new Error("Le serveur n'a pas confirmé l'ajustement du portefeuille");
     return { amount };
@@ -175,16 +219,18 @@ export const getClientSpending = createServerFn({ method: "POST" })
     try {
       const me = await identify(data.code);
       if (me.role !== "client") throw new Error("Réservé aux clients");
+      const metricsResetAt = await readMetricsResetAt(me.db);
 
       const orders: CustomerSpendingOrder[] = [];
       for (let offset = 0; ; offset += 500) {
-        const { data: rows, error } = await me.db.from("orders")
+        let query = me.db.from("orders")
           .select("goods,fee,kind,created_at,paid_at")
           .eq("client_code", me.code)
           .eq("status", "payee")
           .order("paid_at", { ascending: true })
-          .order("id")
-          .range(offset, offset + 499);
+          .order("id");
+        if (metricsResetAt) query = query.gte("paid_at", metricsResetAt);
+        const { data: rows, error } = await query.range(offset, offset + 499);
         if (error) throw new Error("Impossible de charger vos dépenses");
         orders.push(...(rows ?? []).map((row) => ({
           status: "payee" as const,
@@ -210,12 +256,8 @@ export const listOrders = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     if (data.driverCode && me.role !== "admin") throw new Error("Réservé à l'administrateur");
+    const metricsResetAt = await readMetricsResetAt(me.db);
     let q = me.db.from("orders").select("*").order("created_at", { ascending: false }).order("id");
-    if (!data.includeArchived && !data.driverCode && isCustomer(me.role)) {
-      const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Abidjan", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-      const midnight = `${day}T00:00:00.000Z`;
-      q = q.or(`created_at.gte.${midnight},status.in.(nouvelle,restaurant_recue,acceptee,chauffeur_assigne,retiree,livree,bon)`);
-    }
     if (data.driverCode && data.driverCode !== "__ALL__") {
       const driverCode = data.driverCode.toUpperCase();
       await verifyHistoryDriver(me.db, driverCode);
@@ -231,6 +273,17 @@ export const listOrders = createServerFn({ method: "POST" })
       q = q.eq("restaurant_id", me.restaurantId).eq("type_commande", "restaurant");
     }
     else if (me.role !== "admin") return [];
+    if (!data.includeArchived && !data.driverCode) {
+      let recentSince = metricsResetAt;
+      if (isCustomer(me.role)) {
+        const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Abidjan", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+        const midnight = `${day}T00:00:00.000Z`;
+        recentSince = !recentSince || recentSince < midnight ? midnight : recentSince;
+      }
+      if (recentSince) {
+        q = q.or(`created_at.gte.${recentSince},status.in.(nouvelle,restaurant_recue,acceptee,chauffeur_assigne,retiree,livree,bon)`);
+      }
+    }
     let rows: Awaited<ReturnType<typeof q.range>>["data"];
     if (data.driverCode || data.includeArchived) {
       rows = [];

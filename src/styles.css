@@ -235,6 +235,22 @@ h3 {
   -webkit-text-fill-color: transparent;
 }
 
+[data-theme="terracotta"] h3.promotion-banner-discount {
+  background-image: linear-gradient(100deg, #00c853 0%, #050505 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+[data-theme="terracotta"] header h2.client-header-name {
+  background-image: linear-gradient(100deg, #00c853 0%, #050505 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
 @utility bg-hero { background-image: var(--gradient-hero); color: var(--hero-foreground); }
 @utility shadow-soft { box-shadow: var(--shadow-soft); }
 .hero-slogan {
@@ -475,6 +491,15 @@ h3 {
 }
 .restaurant-dish-rail { scrollbar-width: none; }
 .restaurant-dish-rail::-webkit-scrollbar { display: none; }
+.showcase-dish-rail {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-color: var(--primary) transparent;
+  scrollbar-width: thin;
+}
+.showcase-dish-rail::-webkit-scrollbar { display: block; height: 6px; }
+.showcase-dish-rail::-webkit-scrollbar-thumb { border-radius: 999px; background: var(--primary); }
+.showcase-dish-rail::-webkit-scrollbar-track { background: transparent; }
 .shell-nav {
   scrollbar-width: none;
   -ms-overflow-style: none;

@@ -76,7 +76,9 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
         normalizedPhone(metadataText(metadata, "phone")) ||
         data.profile?.phone ||
         "";
-      const name = [familyName, givenName].filter(Boolean).join(" ");
+      const name = data.profile
+        ? [familyName, givenName].filter(Boolean).join(" ")
+        : metadataText(metadata, "full_name") || [familyName, givenName].filter(Boolean).join(" ");
       if (!familyName || !givenName || !phone) {
         throw new Error(
           "Le nom, le prénom et le téléphone sont nécessaires pour votre compte client.",

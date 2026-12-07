@@ -3,6 +3,24 @@ export type Json = string | number | boolean | null | { [key: string]: Json | un
 export type Database = {
   public: {
     Tables: {
+      admin_counter_resets: {
+        Row: {
+          admin_code: string;
+          created_at: string;
+          id: string;
+        };
+        Insert: {
+          admin_code: string;
+          created_at?: string;
+          id?: string;
+        };
+        Update: {
+          admin_code?: string;
+          created_at?: string;
+          id?: string;
+        };
+        Relationships: [];
+      };
       access_codes: {
         Row: {
           account_email: string | null;
@@ -12,6 +30,7 @@ export type Database = {
           available: boolean;
           code: string;
           created_at: string;
+          customer_profile_photo_path: string | null;
           driver_birth_date: string | null;
           driver_affiliation: string;
           driver_emergency_name: string | null;
@@ -46,6 +65,7 @@ export type Database = {
           available?: boolean;
           code: string;
           created_at?: string;
+          customer_profile_photo_path?: string | null;
           driver_birth_date?: string | null;
           driver_affiliation?: string;
           driver_emergency_name?: string | null;
@@ -79,6 +99,7 @@ export type Database = {
           available?: boolean;
           code?: string;
           created_at?: string;
+          customer_profile_photo_path?: string | null;
           driver_birth_date?: string | null;
           driver_affiliation?: string;
           driver_emergency_name?: string | null;
@@ -1456,6 +1477,10 @@ export type Database = {
           _source_adjustment_id?: string | null;
           _source_order_id?: string | null;
         };
+        Returns: number;
+      };
+      admin_wallet_reset_since_metrics: {
+        Args: { _owner_code: string; _reason: string };
         Returns: number;
       };
       admin_record_driver_payout: {
