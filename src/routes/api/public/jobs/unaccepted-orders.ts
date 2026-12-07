@@ -1,11 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { authenticateCronRequest } from "@/integrations/supabase/cron-auth";
+import { authenticatePushCronRequest } from "@/lib/push-cron-auth.server";
 
 export const Route = createFileRoute("/api/public/jobs/unaccepted-orders")({
   server: {
     handlers: {
       POST: async ({ request }) => {
-        const authFailure = await authenticateCronRequest(request);
+        const authFailure = await authenticatePushCronRequest(request);
         if (authFailure) return authFailure;
         const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
         const { error: expirationError } = await db.rpc("expirer_commandes_restaurant");

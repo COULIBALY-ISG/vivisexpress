@@ -1,11 +1,11 @@
 import { getApps, initializeApp } from "firebase/app";
 import { getMessaging, getToken, isSupported, onMessage, type MessagePayload } from "firebase/messaging";
 
-const appId = import.meta.env["VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_APP_ID"];
-const vapidKey = import.meta.env["VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_VAPID_KEY"];
+const appId = import.meta.env["VITE_FIREBASE_APP_ID"];
+const vapidKey = import.meta.env["VITE_FIREBASE_VAPID_KEY"];
 const firebaseConfig = {
-  apiKey: import.meta.env["VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_WEB_API_KEY"],
-  projectId: import.meta.env["VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_PROJECT_ID"],
+  apiKey: import.meta.env["VITE_FIREBASE_API_KEY"],
+  projectId: import.meta.env["VITE_FIREBASE_PROJECT_ID"],
   appId,
   messagingSenderId: appId?.split(":")[1] ?? "",
 };

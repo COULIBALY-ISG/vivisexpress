@@ -1,7 +1,10 @@
 import { createServerOnlyFn } from "@tanstack/react-start";
 import type { Json } from "@/integrations/supabase/types";
-
-const GATEWAY_URL = "https://connector-gateway.lovable.dev/firebase_messaging/v1/projects/_/messages:send";
+import {
+  ensureFirebaseMessagingConfigured,
+  isUnregisteredFirebaseToken,
+  sendFirebaseMessage,
+} from "@/lib/firebase-messaging.server";
 export const URGENT_ANDROID_CHANNEL_ID = "urgent_alerts_channel";
 
 function stringData(value: Json): Record<string, string> {
@@ -13,9 +16,7 @@ function stringData(value: Json): Record<string, string> {
 }
 
 export const deliverAccountPush = createServerOnlyFn(async () => {
-  const key = process.env["LOVABLE_API_KEY"];
-  const connectionKey = process.env["FIREBASE_MESSAGING_API_KEY"];
-  if (!key || !connectionKey) throw new Error("Notifications Firebase non configurées");
+  await ensureFirebaseMessagingConfigured();
 
   const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
   const { data: jobs, error } = await db.rpc("claim_account_push");
@@ -71,15 +72,7 @@ export const deliverAccountPush = createServerOnlyFn(async () => {
         },
       };
 
-      const response = await fetch(GATEWAY_URL, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${key}`,
-          "X-Connection-Api-Key": connectionKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ message }),
-      });
+      const response = await sendFirebaseMessage(message);
 
       if (response.ok) {
         const { error: saveError } = await db.from("account_push_queue").update({
@@ -92,15 +85,15 @@ export const deliverAccountPush = createServerOnlyFn(async () => {
         return;
       }
 
-      const body = await response.text();
+      const body = response.body;
       console.error(`Account push failed [${response.status}]: ${body}`);
-      const staleToken = body.includes("UNREGISTERED") || (response.status === 400 && body.includes("INVALID_ARGUMENT"));
+      const staleToken = isUnregisteredFirebaseToken(body);
       if (staleToken) {
         await db.from("push_tokens").delete().eq("token", job.token);
         await db.from("account_push_queue").delete().eq("token", job.token);
         return;
       }
-      if (staleToken || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) {
         await db.from("account_push_queue").delete().eq("id", job.id);
         return;
       }

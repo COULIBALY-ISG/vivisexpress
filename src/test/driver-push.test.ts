@@ -1,8 +1,17 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 
-const { db } = vi.hoisted(() => ({ db: { rpc: vi.fn(), from: vi.fn() } }));
+const { db, ensureFirebase, sendFirebaseMessage } = vi.hoisted(() => ({
+  db: { rpc: vi.fn(), from: vi.fn() },
+  ensureFirebase: vi.fn(),
+  sendFirebaseMessage: vi.fn(),
+}));
 vi.mock("@tanstack/react-start", () => ({ createServerOnlyFn: (fn: unknown) => fn }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
+vi.mock("@/lib/firebase-messaging.server", () => ({
+  ensureFirebaseMessagingConfigured: ensureFirebase,
+  isUnregisteredFirebaseToken: (body: string) => body.includes("UNREGISTERED"),
+  sendFirebaseMessage,
+}));
 import { deliverDriverPush } from "@/lib/driver-push";
 
 const job = {
@@ -17,12 +26,10 @@ const job = {
 };
 const update = vi.fn();
 const remove = vi.fn();
-const transport = vi.fn();
 beforeEach(() => {
   vi.resetAllMocks();
-  vi.stubEnv("LOVABLE_API_KEY", "test-key");
-  vi.stubEnv("FIREBASE_MESSAGING_API_KEY", "test-connection");
-  vi.stubGlobal("fetch", transport);
+  ensureFirebase.mockResolvedValue(undefined);
+  sendFirebaseMessage.mockResolvedValue({ ok: true, status: 200, body: "" });
   db.rpc.mockResolvedValue({ data: [job], error: null });
   update.mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: null }) });
   remove.mockReturnValue({ eq: vi.fn().mockResolvedValue({ error: null }) });
@@ -49,25 +56,24 @@ afterEach(() => {
 });
 
 it("sends a high-priority notification without relying on an open browser", async () => {
-  transport.mockResolvedValue({ ok: true });
   expect(await deliverDriverPush("CMD-TEST")).toEqual({ sent: 1, processed: 1 });
   expect(db.rpc).toHaveBeenCalledWith("claim_driver_push", { _ref: "CMD-TEST" });
-  const payload = JSON.parse(transport.mock.calls[0]?.[1].body);
-  expect(payload.message.token).toBe("test-device");
-  expect(payload.message.webpush.headers.Urgency).toBe("high");
-  expect(payload.message.webpush.notification.requireInteraction).toBe(true);
+  const payload = sendFirebaseMessage.mock.calls[0]?.[0];
+  expect(payload.token).toBe("test-device");
+  expect(payload.webpush.headers.Urgency).toBe("high");
+  expect(payload.webpush.notification.requireInteraction).toBe(true);
   expect(update).toHaveBeenCalledWith({ delivered_at: expect.any(String) });
 });
 
 it("retries temporary provider failures without marking them delivered", async () => {
-  transport.mockResolvedValue({ ok: false, status: 429, text: async () => "quota" });
+  sendFirebaseMessage.mockResolvedValue({ ok: false, status: 429, body: "quota" });
   expect((await deliverDriverPush()).sent).toBe(0);
   expect(update).toHaveBeenCalledWith({ next_attempt_at: expect.any(String) });
   expect(remove).not.toHaveBeenCalled();
 });
 
 it("removes unregistered devices rather than repeatedly retrying", async () => {
-  transport.mockResolvedValue({ ok: false, status: 404, text: async () => "UNREGISTERED" });
+  sendFirebaseMessage.mockResolvedValue({ ok: false, status: 404, body: "UNREGISTERED" });
   await deliverDriverPush();
   expect(db.from).toHaveBeenCalledWith("push_tokens");
   expect(remove).toHaveBeenCalledTimes(2);
@@ -85,7 +91,7 @@ it("does not notify disabled drivers", async () => {
     delete: remove,
   });
   await deliverDriverPush();
-  expect(transport).not.toHaveBeenCalled();
+  expect(sendFirebaseMessage).not.toHaveBeenCalled();
 });
 
 it("does not notify drivers who have gone offline", async () => {
@@ -100,6 +106,6 @@ it("does not notify drivers who have gone offline", async () => {
     delete: remove,
   });
   await deliverDriverPush();
-  expect(transport).not.toHaveBeenCalled();
+  expect(sendFirebaseMessage).not.toHaveBeenCalled();
   expect(remove).toHaveBeenCalledOnce();
 });

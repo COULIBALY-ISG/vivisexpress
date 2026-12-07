@@ -1,9 +1,12 @@
 import { createServerOnlyFn } from "@tanstack/react-start";
+import {
+  ensureFirebaseMessagingConfigured,
+  isUnregisteredFirebaseToken,
+  sendFirebaseMessage,
+} from "@/lib/firebase-messaging.server";
 
 export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
-  const key = process.env["LOVABLE_API_KEY"];
-  const connectionKey = process.env["FIREBASE_MESSAGING_API_KEY"];
-  if (!key || !connectionKey) throw new Error("Notifications Firebase non configurées");
+  await ensureFirebaseMessagingConfigured();
   const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
   const { data: jobs, error } = await db.rpc("claim_driver_push", ref ? { _ref: ref } : {});
   if (error) throw new Error(error.message);
@@ -22,46 +25,42 @@ export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
       }
       const title = assignedOffer ? "VIVIS — Course attribuée" : "VIVIS — Nouvelle course";
       const body = `${job.ref} · ${job.client_name} · Livraison : ${job.fee} F CFA`;
-      const response = await fetch("https://connector-gateway.lovable.dev/firebase_messaging/v1/projects/_/messages:send", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${key}`, "X-Connection-Api-Key": connectionKey, "Content-Type": "application/json" },
-        body: JSON.stringify({ message: {
-          token: job.token,
-          notification: { title, body },
-          data: { path: "/", orderId: job.order_id, notificationTag: `driver-${job.id}` },
-          android: {
-            priority: "high",
-            notification: {
-              channel_id: "urgent_alerts_channel",
-              notification_priority: "PRIORITY_MAX",
-              visibility: "PUBLIC",
-              default_sound: true,
-              default_vibrate_timings: true,
-              sticky: true,
-            },
+      const response = await sendFirebaseMessage({
+        token: job.token,
+        notification: { title, body },
+        data: { path: "/", orderId: job.order_id, notificationTag: `driver-${job.id}` },
+        android: {
+          priority: "high",
+          notification: {
+            channel_id: "urgent_alerts_channel",
+            notification_priority: "PRIORITY_MAX",
+            visibility: "PUBLIC",
+            default_sound: true,
+            default_vibrate_timings: true,
+            sticky: true,
           },
-          apns: {
-            headers: { "apns-priority": "10", "apns-push-type": "alert" },
-            payload: { aps: {
-              alert: { title, body },
-              sound: "default",
-              "interruption-level": "time-sensitive",
-            } },
+        },
+        apns: {
+          headers: { "apns-priority": "10", "apns-push-type": "alert" },
+          payload: { aps: {
+            alert: { title, body },
+            sound: "default",
+            "interruption-level": "time-sensitive",
+          } },
+        },
+        webpush: {
+          headers: { Urgency: "high", TTL: "86400" },
+          notification: {
+            icon: "/favicon.png",
+            badge: "/favicon.png",
+            tag: `driver-${job.id}`,
+            requireInteraction: true,
+            renotify: true,
+            vibrate: [250, 100, 250],
+            silent: false,
+            data: { path: "/", orderId: job.order_id },
           },
-          webpush: {
-            headers: { Urgency: "high", TTL: "86400" },
-            notification: {
-              icon: "/favicon.png",
-              badge: "/favicon.png",
-              tag: `driver-${job.id}`,
-              requireInteraction: true,
-              renotify: true,
-              vibrate: [250, 100, 250],
-              silent: false,
-              data: { path: "/", orderId: job.order_id },
-            },
-          },
-        } }),
+        },
       });
       if (response.ok) {
         const { error: saveError } = await db.from("driver_push_queue").update({ delivered_at: new Date().toISOString() }).eq("id", job.id);
@@ -69,9 +68,9 @@ export const deliverDriverPush = createServerOnlyFn(async (ref?: string) => {
         sent++;
         return;
       }
-      const responseBody = await response.text();
+      const responseBody = response.body;
       console.error(`FCM send failed [${response.status}]: ${responseBody}`);
-      const stale = responseBody.includes("UNREGISTERED") || (response.status === 400 && responseBody.includes("INVALID_ARGUMENT"));
+      const stale = isUnregisteredFirebaseToken(responseBody);
       if (stale) await db.from("push_tokens").delete().eq("token", job.token);
       if (stale || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
         await db.from("driver_push_queue").delete().eq("id", job.id);

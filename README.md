@@ -30,7 +30,7 @@ Set these server variables in Lovable Cloud or in `.env`:
 - `SUPABASE_URL`
 - `SUPABASE_PUBLISHABLE_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`
-- `LOVABLE_API_KEY` est utilisé par le serveur pour envoyer les notifications Firebase des comptes et des livreurs ; l’import du menu n’utilise aucun fournisseur IA.
+- Les notifications push sont envoyées directement par Firebase Cloud Messaging HTTP v1 ; l’import du menu n’utilise aucun fournisseur IA.
 
 ## Notifications push persistantes
 
@@ -38,19 +38,19 @@ Le client actuel est une application web React/TanStack Start installable en PWA
 
 Configurez ces secrets uniquement côté serveur dans l’environnement de déploiement :
 
-- `LOVABLE_API_KEY`
-- `FIREBASE_MESSAGING_API_KEY`
-- `LOVABLE_CRON_SECRET`
+- `FIREBASE_SERVICE_ACCOUNT_JSON` — JSON minifié d’un compte de service Firebase autorisé à envoyer des messages FCM. Attribuez-lui le rôle Firebase Cloud Messaging API Admin ; ne placez jamais cette clé dans une variable `VITE_*` ni dans Git.
+- `PUSH_CRON_SECRET` — secret aléatoire partagé avec la tâche planifiée qui appelle les endpoints ci-dessous.
+- `PUSH_CRON_SECRET_PREVIOUS` — facultatif, pour faire tourner le secret sans interrompre une tâche planifiée déjà configurée.
 - l’URL Supabase et la clé secrète/service role existante
 
 Configurez ces valeurs publiques Firebase Web Push comme variables d’environnement au moment du build (le préfixe `VITE_` est volontaire) :
 
-- `VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_APP_ID`
-- `VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_WEB_API_KEY`
-- `VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_PROJECT_ID`
-- `VITE_LOVABLE_CONNECTOR_FIREBASE_MESSAGING_VAPID_KEY`
+- `VITE_FIREBASE_APP_ID`
+- `VITE_FIREBASE_API_KEY`
+- `VITE_FIREBASE_PROJECT_ID`
+- `VITE_FIREBASE_VAPID_KEY`
 
-L’utilisateur doit activer les notifications depuis sa session et accepter la demande du navigateur/OS. Faites appeler chaque minute ces endpoints POST par une tâche planifiée avec l’en-tête `Authorization: Bearer <LOVABLE_CRON_SECRET>` :
+L’utilisateur doit activer les notifications depuis sa session et accepter la demande du navigateur/OS. Faites appeler chaque minute ces endpoints POST par une tâche planifiée avec l’en-tête `Authorization: Bearer <PUSH_CRON_SECRET>` :
 
 - `/api/public/jobs/account-notifications` — relance les notifications persistantes des comptes
 - `/api/public/jobs/driver-notifications` — relance la file de notifications des livreurs
@@ -63,7 +63,7 @@ Si une application Android/iOS native est ajoutée, complétez ces réglages de 
 - **Android :** ajoutez le `google-services.json` de l’application Firebase ; demandez `POST_NOTIFICATIONS` à l’exécution sous Android 13+ ; créez `urgent_alerts_channel` avant le premier envoi avec `IMPORTANCE_HIGH`/importance maximale, le son par défaut, la vibration et l’affichage public sur l’écran verrouillé ; définissez `com.google.firebase.messaging.default_notification_channel_id` à exactement `urgent_alerts_channel` dans `AndroidManifest.xml`.
 - **iOS :** ajoutez le `GoogleService-Info.plist` de l’application Firebase à la cible iOS et téléversez une clé d’authentification APNs dans Firebase Console ; activez dans Xcode **Push Notifications**, **Background Modes → Remote notifications** et **Time Sensitive Notifications** ; demandez à l’application native les autorisations alerte, badge, son et interruption « time-sensitive ».
 
-Les payloads serveur incluent déjà l’identifiant de canal Android correspondant, la haute priorité Android, la priorité APNs 10, une alerte explicite, le son par défaut et le niveau d’interruption « time-sensitive ». Aucun paquet npm supplémentaire n’est nécessaire ; le paquet `firebase` déjà installé fournit le Web Push.
+Les payloads serveur incluent déjà l’identifiant de canal Android correspondant, la haute priorité Android, la priorité APNs 10, une alerte explicite, le son par défaut et le niveau d’interruption « time-sensitive ». L’application signe côté serveur un JWT avec `FIREBASE_SERVICE_ACCOUNT_JSON`, échange ce JWT contre un jeton OAuth de courte durée, puis appelle directement l’API FCM HTTP v1. Aucun secret d’envoi n’est envoyé au navigateur.
 
 Menu import can prefill categories and dishes from a local CSV file, or use a PDF/photo
 as a reference while the restaurateur enters the menu manually. CSV and document

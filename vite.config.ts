@@ -18,10 +18,9 @@ const localServerEnvMode = process.argv.some(
 const localServerEnv = loadEnv(localServerEnvMode, process.cwd(), "");
 const serverOnlyEnvironmentNames = new Set([
   "ADMIN_CODE",
-  "FIREBASE_MESSAGING_API_KEY",
-  "LOVABLE_API_KEY",
-  "LOVABLE_CRON_SECRET",
-  "LOVABLE_CRON_SECRET_PREVIOUS",
+  "FIREBASE_SERVICE_ACCOUNT_JSON",
+  "PUSH_CRON_SECRET",
+  "PUSH_CRON_SECRET_PREVIOUS",
   "SUPABASE_PUBLISHABLE_KEY",
   "SUPABASE_SECRET_KEY",
   "SUPABASE_SERVICE_ROLE_KEY",
