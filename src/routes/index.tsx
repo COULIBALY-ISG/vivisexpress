@@ -965,13 +965,13 @@ function RestaurantBrowse({
             <div role="status" aria-label="Chargement des plats" className="h-36 motion-safe:animate-pulse rounded-3xl bg-muted"><span className="sr-only">Chargement des plats…</span></div>
           ) : bannerDish ? (
             <div className="relative isolate min-h-36 overflow-hidden rounded-3xl bg-primary text-primary-foreground shadow-soft">
-              {bannerDish.photo_url && <img src={bannerDish.photo_url} alt="" loading="lazy" className="absolute inset-y-0 right-0 h-full w-[54%] object-cover" />}
-              <span aria-hidden="true" className="absolute inset-0 bg-gradient-to-r from-primary via-primary/90 to-primary/10" />
-              <div className="relative z-10 flex min-h-36 max-w-[72%] flex-col items-start justify-center p-5">
+              {bannerDish.photo_url && <img src={bannerDish.photo_url} alt="" loading="lazy" className="absolute inset-y-0 right-0 z-10 h-full w-[54%] object-cover object-center [mask-image:linear-gradient(to_right,transparent_0%,black_22%)] drop-shadow-xl" />}
+              <span aria-hidden="true" className="absolute inset-0 z-0 bg-gradient-to-r from-primary via-primary/90 to-primary/10" />
+              <div className="relative z-20 flex min-h-36 max-w-[72%] flex-col items-start justify-center p-5">
                 <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] opacity-90">
                   {bannerPromotion ? "Offre en cours" : bannerDish.mis_en_avant ? "À l’affiche" : "Les bonnes tables de Korhogo"}
                 </p>
-                <h3 className="mt-1 text-2xl font-black leading-tight">
+                <h3 className={`mt-1 text-2xl font-black leading-tight ${bannerPromotion ? "text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.5)]" : ""}`}>
                   {bannerPromotion ? `${bannerDiscount} % de réduction` : "Les saveurs de Korhogo"}
                 </h3>
                 <p className="mt-1 line-clamp-1 text-sm font-semibold opacity-90">
