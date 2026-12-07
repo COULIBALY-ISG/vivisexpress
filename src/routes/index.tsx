@@ -971,8 +971,12 @@ function RestaurantBrowse({
                 <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] opacity-90">
                   {bannerPromotion ? "Offre en cours" : bannerDish.mis_en_avant ? "À l’affiche" : "Les bonnes tables de Korhogo"}
                 </p>
-                <h3 className={`mt-1 text-2xl font-black leading-tight ${bannerPromotion ? "text-white [text-shadow:0_2px_8px_rgba(0,0,0,0.5)]" : ""}`}>
-                  {bannerPromotion ? `${bannerDiscount} % de réduction` : "Les saveurs de Korhogo"}
+                <h3 className="mt-1 text-2xl font-black leading-tight">
+                  {bannerPromotion ? (
+                    <span className="inline-block rounded-lg border border-white/70 bg-white px-2 py-0.5 text-green-800 shadow-sm">
+                      {bannerDiscount} % de réduction
+                    </span>
+                  ) : "Les saveurs de Korhogo"}
                 </h3>
                 <p className="mt-1 line-clamp-1 text-sm font-semibold opacity-90">
                   {bannerDish.nom} · {bannerDish.restaurantName}
