@@ -329,13 +329,31 @@ export const listOrders = createServerFn({ method: "POST" })
       }
     }
     const restaurantIds = rows.filter((row) => row.type_commande === "restaurant").map((row) => row.id);
-    const restaurantLines: { order_id: string; nom_plat: string; quantite: number }[] = [];
+    const restaurantLines: { order_id: string; plat_id: string; nom_plat: string; quantite: number }[] = [];
     for (let offset = 0; offset < restaurantIds.length; offset += 500) {
       const ids = restaurantIds.slice(offset, offset + 500);
       const { data: lines, error: linesError } = await me.db.from("commande_lignes")
-        .select("order_id,nom_plat,quantite").in("order_id", ids).order("created_at");
+        .select("order_id,plat_id,nom_plat,quantite").in("order_id", ids).order("created_at");
       if (linesError) throw new Error("Impossible de charger le détail des commandes restaurant");
       restaurantLines.push(...(lines ?? []));
+    }
+    const ratedOrderIds = isCustomer(me.role)
+      ? rows.filter((row) => row.kind === "restaurant" && row.type_commande === "restaurant").map((row) => row.id)
+      : [];
+    const restaurantReviews: {
+      order_id: string;
+      dish_id: string | null;
+      rating: number;
+      review: string | null;
+    }[] = [];
+    for (let offset = 0; offset < ratedOrderIds.length; offset += 500) {
+      const ids = ratedOrderIds.slice(offset, offset + 500);
+      const { data: reviews, error: reviewsError } = await me.db.from("restaurant_reviews")
+        .select("order_id,dish_id,rating,review")
+        .eq("client_code", me.code)
+        .in("order_id", ids);
+      if (reviewsError) throw new Error("Impossible de charger vos avis restaurant");
+      restaurantReviews.push(...(reviews ?? []));
     }
     const visibleGpsOrderIds = rows.filter((row) => row.gps_tracking_enabled && (
       me.role === "admin"
@@ -374,6 +392,15 @@ export const listOrders = createServerFn({ method: "POST" })
         : r.description,
       ...(isCustomer(me.role) && r.type_commande === "restaurant"
         ? { deliveryConfirmationCode: r.code_confirmation_livraison }
+        : {}),
+      ...(isCustomer(me.role) && r.kind === "restaurant" && r.type_commande === "restaurant"
+        ? {
+            restaurantId: r.restaurant_id,
+            restaurantItems: restaurantLines.filter((line) => line.order_id === r.id)
+              .map((line) => ({ dishId: line.plat_id, name: line.nom_plat, quantity: line.quantite })),
+            restaurantReviews: restaurantReviews.filter((review) => review.order_id === r.id)
+              .map(({ dish_id, rating, review }) => ({ dishId: dish_id, rating, review })),
+          }
         : {}),
       ...(me.role === "livreur" || me.role === "restaurateur" || me.role === "restaurateur_equipe"
         ? { code_confirmation_livraison: null }
@@ -888,4 +915,85 @@ export const rateOrder = createServerFn({ method: "POST" })
       .eq("id", data.id).eq("client_code", me.code).eq("status", "payee").is("rating", null).select("id");
     if (error) throw new Error("Impossible d'enregistrer l'avis");
     return { ok: rows.length > 0 };
+  });
+
+export const rateRestaurantOrder = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({
+    code: codeSchema,
+    orderId: z.string().uuid(),
+    restaurantRating: z.number().int().min(1).max(5).optional(),
+    restaurantReview: z.string().trim().max(500).default(""),
+    dishes: z.array(z.object({
+      dishId: z.string().uuid(),
+      rating: z.number().int().min(1).max(5),
+      review: z.string().trim().max(500).default(""),
+    })).max(50).default([]),
+  }).superRefine((value, context) => {
+    if (value.restaurantRating === undefined && value.dishes.length === 0) {
+      context.addIssue({ code: "custom", message: "Choisissez au moins une note" });
+    }
+    const dishIds = value.dishes.map((dish) => dish.dishId);
+    if (new Set(dishIds).size !== dishIds.length) {
+      context.addIssue({ code: "custom", message: "Un plat ne peut être noté qu'une fois par commande" });
+    }
+  }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (!isCustomer(me.role)) throw new Error("Réservé aux clients");
+    const { data: order, error: orderError } = await me.db.from("orders")
+      .select("id,client_code,status,kind,type_commande,restaurant_id")
+      .eq("id", data.orderId)
+      .eq("client_code", me.code)
+      .maybeSingle();
+    if (orderError || !order) throw new Error("Commande introuvable");
+    if (order.status !== "payee" || order.kind !== "restaurant" || order.type_commande !== "restaurant" || !order.restaurant_id) {
+      throw new Error("Les avis sont disponibles après le paiement d'une commande restaurant");
+    }
+
+    const { data: lines, error: linesError } = await me.db.from("commande_lignes")
+      .select("plat_id")
+      .eq("order_id", order.id);
+    if (linesError) throw new Error("Impossible de vérifier les plats commandés");
+    const orderedDishIds = new Set((lines ?? []).map((line) => line.plat_id));
+    if (data.dishes.some((dish) => !orderedDishIds.has(dish.dishId))) {
+      throw new Error("Vous pouvez noter uniquement les plats de cette commande");
+    }
+
+    const { data: existing, error: existingError } = await me.db.from("restaurant_reviews")
+      .select("dish_id")
+      .eq("order_id", order.id)
+      .eq("client_code", me.code);
+    if (existingError) throw new Error("Impossible de vérifier les avis déjà enregistrés");
+    const existingDishIds = new Set((existing ?? []).map((review) => review.dish_id));
+    if (data.restaurantRating !== undefined && existingDishIds.has(null)) {
+      throw new Error("Votre avis sur ce restaurant est déjà enregistré");
+    }
+    if (data.dishes.some((dish) => existingDishIds.has(dish.dishId))) {
+      throw new Error("Un avis pour ce plat est déjà enregistré");
+    }
+
+    const reviews = [
+      ...(data.restaurantRating === undefined ? [] : [{
+        order_id: order.id,
+        client_code: me.code,
+        restaurant_id: order.restaurant_id,
+        dish_id: null,
+        rating: data.restaurantRating,
+        review: data.restaurantReview || null,
+      }]),
+      ...data.dishes.map((dish) => ({
+        order_id: order.id,
+        client_code: me.code,
+        restaurant_id: order.restaurant_id!,
+        dish_id: dish.dishId,
+        rating: dish.rating,
+        review: dish.review || null,
+      })),
+    ];
+    const { error: insertError } = await me.db.from("restaurant_reviews").insert(reviews);
+    if (insertError) {
+      if (insertError.code === "23505") throw new Error("Un de ces avis a déjà été enregistré");
+      throw new Error("Impossible d'enregistrer les avis");
+    }
+    return { restaurantSaved: data.restaurantRating !== undefined, dishesSaved: data.dishes.map((dish) => dish.dishId) };
   });

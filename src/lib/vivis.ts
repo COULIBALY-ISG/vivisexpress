@@ -79,6 +79,9 @@ export type Order = {
   adminAssignedAt?: string | null;
   rating?: number | null;
   review?: string | null;
+  restaurantId?: string | null;
+  restaurantItems?: { dishId: string; name: string; quantity: number }[];
+  restaurantReviews?: { dishId: string | null; rating: number; review: string | null }[];
   refusals?: { driver: string; reason: string; at: string }[];
   driverCode?: string | null;
   dbId?: string;

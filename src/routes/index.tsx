@@ -26,6 +26,7 @@ import {
   setDriverAvailability,
   setHistoryAction,
   rateOrder,
+  rateRestaurantOrder,
   refuseOrder,
   REFUSAL_REASONS,
   type OrderNotificationEvent,
@@ -5403,6 +5404,103 @@ function RateOrder({ o, session }: { o: Order; session: Session }) {
   );
 }
 
+function RateRestaurantOrder({ o, session }: { o: Order; session: Session }) {
+  const rate = useServerFn(rateRestaurantOrder);
+  const savedReviews = o.restaurantReviews ?? [];
+  const savedRestaurant = savedReviews.find((item) => item.dishId === null);
+  const dishes = [...(o.restaurantItems ?? []).reduce((byId, item) => {
+    const existing = byId.get(item.dishId);
+    byId.set(item.dishId, existing
+      ? { ...existing, quantity: existing.quantity + item.quantity }
+      : { ...item });
+    return byId;
+  }, new Map<string, { dishId: string; name: string; quantity: number }>()).values()];
+  const initialDishRatings = new Map(savedReviews.filter((item) => item.dishId !== null).map((item) => [item.dishId!, item]));
+  const [restaurantStars, setRestaurantStars] = useState(0);
+  const [restaurantComment, setRestaurantComment] = useState("");
+  const [dishStars, setDishStars] = useState<Record<string, number>>({});
+  const [dishComments, setDishComments] = useState<Record<string, string>>({});
+  const [restaurantSaved, setRestaurantSaved] = useState(!!savedRestaurant);
+  const [restaurantReview, setRestaurantReview] = useState(savedRestaurant);
+  const [savedDishRatings, setSavedDishRatings] = useState(initialDishRatings);
+  const [savedDishIds, setSavedDishIds] = useState(() => new Set(initialDishRatings.keys()));
+  const [busy, setBusy] = useState(false);
+  if (o.status !== "payee" || o.kind !== "restaurant" || !o.dbId || !o.restaurantId || dishes.length === 0) return null;
+  const send = async () => {
+    const selectedDishes = dishes.filter((dish) => !savedDishIds.has(dish.dishId) && (dishStars[dish.dishId] ?? 0) > 0);
+    const selectedRestaurantRating = !restaurantSaved ? restaurantStars : 0;
+    if (!selectedRestaurantRating && selectedDishes.length === 0) return;
+    setBusy(true);
+    try {
+      const result = await rate({ data: {
+        code: session.code,
+        orderId: o.dbId,
+        ...(!selectedRestaurantRating ? {} : { restaurantRating: selectedRestaurantRating, restaurantReview: restaurantComment.trim() }),
+        dishes: selectedDishes.map((dish) => ({
+          dishId: dish.dishId,
+          rating: dishStars[dish.dishId],
+          review: (dishComments[dish.dishId] ?? "").trim(),
+        })),
+      } });
+      if (result.restaurantSaved) {
+        setRestaurantSaved(true);
+        setRestaurantReview({ dishId: null, rating: selectedRestaurantRating, review: restaurantComment.trim() || null });
+      }
+      if (result.dishesSaved.length) {
+        setSavedDishIds((current) => new Set([...current, ...result.dishesSaved]));
+        setSavedDishRatings((current) => {
+          const next = new Map(current);
+          for (const dish of selectedDishes) next.set(dish.dishId, {
+            dishId: dish.dishId,
+            rating: dishStars[dish.dishId],
+            review: (dishComments[dish.dishId] ?? "").trim() || null,
+          });
+          return next;
+        });
+      }
+      toast.success("Merci, vos notes ont été enregistrées !");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible d’enregistrer vos notes");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const stars = (value: number, onChange: (rating: number) => void, label: string) => (
+    <div className="flex gap-1" role="group" aria-label={label}>
+      {[1, 2, 3, 4, 5].map((n) => <button key={n} type="button" aria-label={`${n} étoile${n > 1 ? "s" : ""}`} aria-pressed={n === value}
+        onClick={() => onChange(n)} className={`text-xl ${n <= value ? "text-primary" : "text-muted-foreground/40"}`}>★</button>)}
+    </div>
+  );
+  const input = "mt-1 w-full rounded-lg border bg-card px-2 py-1.5 text-xs";
+  return (
+    <section className="mt-2 space-y-2 rounded-xl bg-muted p-2.5" aria-label="Noter le restaurant et les plats">
+      <div className="rounded-lg bg-card/70 p-2">
+        <p className="text-xs font-semibold">Notez le restaurant</p>
+        {restaurantReview
+          ? <p className="text-xs text-muted-foreground">Votre note : <span className="text-primary">{"★".repeat(restaurantReview.rating)}{"☆".repeat(5 - restaurantReview.rating)}</span>{restaurantReview.review ? ` · « ${restaurantReview.review} »` : ""}</p>
+          : restaurantSaved
+            ? <p className="text-xs text-muted-foreground">Votre note a été enregistrée.</p>
+            : <>{stars(restaurantStars, setRestaurantStars, "Note du restaurant")}{restaurantStars > 0 && <textarea value={restaurantComment} onChange={(event) => setRestaurantComment(event.target.value)} maxLength={500} rows={2} placeholder="Votre commentaire (facultatif)" className={input} />}</>}
+      </div>
+      {dishes.map((dish) => {
+        const saved = savedDishRatings.get(dish.dishId);
+        const isSaved = savedDishIds.has(dish.dishId);
+        return <div key={dish.dishId} className="rounded-lg bg-card/70 p-2">
+          <p className="text-xs font-semibold">{dish.name}{dish.quantity > 1 ? ` × ${dish.quantity}` : ""}</p>
+          {saved
+            ? <p className="text-xs text-muted-foreground">Votre note : <span className="text-primary">{"★".repeat(saved.rating)}{"☆".repeat(5 - saved.rating)}</span>{saved.review ? ` · « ${saved.review} »` : ""}</p>
+            : isSaved
+              ? <p className="text-xs text-muted-foreground">Votre note a été enregistrée.</p>
+              : <>{stars(dishStars[dish.dishId] ?? 0, (value) => setDishStars((current) => ({ ...current, [dish.dishId]: value })), `Note de ${dish.name}`)}
+                {(dishStars[dish.dishId] ?? 0) > 0 && <textarea value={dishComments[dish.dishId] ?? ""} onChange={(event) => setDishComments((current) => ({ ...current, [dish.dishId]: event.target.value }))} maxLength={500} rows={2} placeholder="Votre commentaire (facultatif)" className={input} />}</>}
+        </div>;
+      })}
+      {(!restaurantSaved || dishes.some((dish) => !savedDishIds.has(dish.dishId))) && <button disabled={busy || ((restaurantSaved || !restaurantStars) && !dishes.some((dish) => !savedDishIds.has(dish.dishId) && (dishStars[dish.dishId] ?? 0) > 0))}
+        onClick={() => void send()} className="w-full rounded-lg bg-primary py-2 text-xs font-bold text-primary-foreground disabled:opacity-60">{busy ? "Enregistrement…" : "Envoyer mes notes sélectionnées"}</button>}
+    </section>
+  );
+}
+
 function AdminOrders({ session }: { session: Session }) {
   const loadCodes = useServerFn(listCodes);
   const loadActiveOrders = useServerFn(listActiveOrders);
@@ -5762,7 +5860,8 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
           createdAt: r.created_at, archivedAt: r.archived_at, paymentMode: r.paiement_mode as PaymentTiming,
           paymentMethod: r.payment_method as PaymentMethod | null, paymentStatus: r.paiement_statut,
           paymentReference: r.payment_reference, driverCode: r.driver_code, acceptedAt: r.accepted_at,
-          adminAssignedAt: r.admin_assigned_at, rating: r.rating, review: r.review, refusals: r.refusals,
+           adminAssignedAt: r.admin_assigned_at, rating: r.rating, review: r.review, refusals: r.refusals,
+           restaurantId: r.restaurantId, restaurantItems: r.restaurantItems, restaurantReviews: r.restaurantReviews,
           ...(r.paid_at ? { paidAt: new Date(r.paid_at).toLocaleTimeString("fr-FR") } : {}),
         } as Order)));
         setHistoryError("");
@@ -5908,6 +6007,7 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
             </ul>
           )}
           {customer && <RateOrder o={o} session={session} />}
+          {customer && <RateRestaurantOrder o={o} session={session} />}
           {user.role === "livreur" && o.rating ? <p className="text-xs">Avis client : {"★".repeat(o.rating)}{"☆".repeat(5 - o.rating)}{o.review ? ` · « ${o.review} »` : ""}</p> : null}
           {o.dbId && (!admin || historyTarget !== "__ALL__") && (
             <div className="mt-2 flex gap-2">

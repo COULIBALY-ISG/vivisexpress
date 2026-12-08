@@ -811,6 +811,61 @@ export type Database = {
           },
         ];
       };
+      restaurant_reviews: {
+        Row: {
+          client_code: string;
+          created_at: string;
+          dish_id: string | null;
+          id: string;
+          order_id: string;
+          rating: number;
+          restaurant_id: string;
+          review: string | null;
+        };
+        Insert: {
+          client_code: string;
+          created_at?: string;
+          dish_id?: string | null;
+          id?: string;
+          order_id: string;
+          rating: number;
+          restaurant_id: string;
+          review?: string | null;
+        };
+        Update: {
+          client_code?: string;
+          created_at?: string;
+          dish_id?: string | null;
+          id?: string;
+          order_id?: string;
+          rating?: number;
+          restaurant_id?: string;
+          review?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "restaurant_reviews_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "restaurant_reviews_restaurant_id_fkey";
+            columns: ["restaurant_id"];
+            isOneToOne: false;
+            referencedRelation: "restaurants";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "restaurant_reviews_dish_id_fkey";
+            columns: ["dish_id"];
+            isOneToOne: false;
+            referencedRelation: "plats";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       orders: {
         Row: {
           accepted_at: string | null;
