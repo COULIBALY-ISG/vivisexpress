@@ -3657,7 +3657,13 @@ const WELCOME: Record<Role, string> = {
 };
 
 const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
-  admin: [{ id: "codes", label: "Codes", icon: KeyRound }, { id: "commandes", label: "Commandes", icon: ClipboardList }, { id: "drivers", label: "Livreurs", icon: Truck }, { id: "restaurants", label: "Restaurants", icon: ShoppingBag }, { id: "carnet", label: "Carnet", icon: UserRound }, { id: "paiements", label: "Paiements", icon: Wallet }, { id: "wallet", label: "Portefeuilles", icon: Wallet }, { id: "tarifs", label: "Tarifs", icon: MapPin }, { id: "regles", label: "Réglages", icon: Settings }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
+  admin: [
+    { id: "commandes", label: "Commandes", icon: ClipboardList },
+    { id: "drivers", label: "Livreurs", icon: Truck },
+    { id: "restaurants", label: "Restaurants", icon: ShoppingBag },
+    { id: "finances", label: "Finances", icon: Wallet },
+    { id: "plus", label: "Plus", icon: Settings },
+  ],
   distributeur: [
     { id: "bons", label: "Bons", icon: ClipboardList }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "factures", label: "Factures", icon: Receipt },
     { id: "stocks", label: "Stocks", icon: Boxes }, { id: "carte", label: "Carte", icon: MapPin }, { id: "regles", label: "Règles", icon: Settings },
@@ -3684,6 +3690,17 @@ const CLIENT_PROFILE_SECTIONS = [
   { id: "stats", label: "Stats", icon: BarChart3 },
 ] as const;
 type ClientProfileSection = (typeof CLIENT_PROFILE_SECTIONS)[number]["id"];
+
+const ADMIN_PLUS_SECTIONS = [
+  { id: "regles", label: "Réglages", icon: Settings },
+  { id: "tarifs", label: "Tarifs", icon: MapPin },
+  { id: "codes", label: "Codes", icon: KeyRound },
+  { id: "carnet", label: "Carnet", icon: UserRound },
+  { id: "stats", label: "Stats", icon: BarChart3 },
+  { id: "historique", label: "Historique", icon: History },
+] as const;
+type AdminPlusSection = (typeof ADMIN_PLUS_SECTIONS)[number]["id"];
+type AdminFinanceSection = "paiements" | "portefeuilles";
 
 const ORDER_STATUS_LABELS: Record<string, string> = {
   bon: "Bon en attente de facture",
@@ -3761,6 +3778,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const tabs = TABS[user.role];
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
   const [clientProfileSection, setClientProfileSection] = useState<ClientProfileSection>("account");
+  const [adminFinanceSection, setAdminFinanceSection] = useState<AdminFinanceSection>("paiements");
+  const [adminPlusSection, setAdminPlusSection] = useState<AdminPlusSection>("regles");
   const navRef = useRef<HTMLElement | null>(null);
   const [restaurantProfile, setRestaurantProfile] = useState<RestaurantProfile | null>(null);
   const showRestaurantIdentity = user.role === "restaurateur" || user.role === "restaurateur_equipe";
@@ -3800,6 +3819,13 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const [availabilityError, setAvailabilityError] = useState("");
   const canViewWallets = user.role === "admin" || user.role === "livreur";
   const setDriverShare = store.setDriverShare;
+  const activeInnerSection = user.role === "client" && tab === "profil"
+    ? clientProfileSection
+    : user.role === "admin" && tab === "finances"
+      ? adminFinanceSection
+      : user.role === "admin" && tab === "plus"
+        ? adminPlusSection
+        : "";
   useEffect(() => {
     if (!tabs.some(({ id }) => id === tab)) setTab(tabs[0]?.id ?? "historique");
   }, [tab, tabs]);
@@ -4351,7 +4377,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
           <p className="mt-1 text-sm text-muted-foreground">{WELCOME[user.role]}</p>
         </div>
-        <AccordionGroup key={`${tab}-${user.role === "client" && tab === "profil" ? clientProfileSection : ""}`}>
+        <AccordionGroup key={`${tab}-${activeInnerSection}`}>
         {tab === "codes" && <AdminCodes admin={user.code} />}
         {tab === "commandes" && user.role === "admin" && <AdminOrders session={session} />}
         {tab === "drivers" && user.role === "admin" && <AdminDrivers admin={user.code} />}
@@ -4421,16 +4447,62 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             {clientProfileSection === "stats" && <ClientSpendingStats code={user.code} />}
           </section>
         )}
+        {tab === "finances" && user.role === "admin" && (
+          <section className="space-y-4">
+            <nav aria-label="Rubriques des finances" className="grid grid-cols-2 gap-2 rounded-2xl border bg-card p-1.5">
+              {([
+                { id: "paiements", label: "Paiements" },
+                { id: "portefeuilles", label: "Portefeuilles" },
+              ] as const).map((section) => (
+                <button
+                  key={section.id}
+                  type="button"
+                  aria-pressed={adminFinanceSection === section.id}
+                  onClick={() => setAdminFinanceSection(section.id)}
+                  className={`rounded-xl px-3 py-2.5 text-sm font-semibold transition-colors ${adminFinanceSection === section.id ? "bg-primary/10 text-primary" : "text-muted-foreground hover:text-foreground"}`}
+                >
+                  {section.label}
+                </button>
+              ))}
+            </nav>
+            {adminFinanceSection === "paiements" && <DriverPayments code={user.code} summary={walletSummary} refreshSummary={refreshWallets} />}
+            {adminFinanceSection === "portefeuilles" && <Wallets summary={walletSummary} admin adminCode={user.code} loading={walletLoading} error={walletError} refresh={refreshWallets} />}
+          </section>
+        )}
+        {tab === "plus" && user.role === "admin" && (
+          <section className="space-y-4">
+            <nav aria-label="Rubriques supplémentaires de l’administration" className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {ADMIN_PLUS_SECTIONS.map((section) => (
+                <button
+                  key={section.id}
+                  type="button"
+                  aria-pressed={adminPlusSection === section.id}
+                  onClick={() => setAdminPlusSection(section.id)}
+                  className={`flex min-h-16 items-center gap-2 rounded-2xl border px-3 py-3 text-left text-sm font-semibold transition-colors ${adminPlusSection === section.id ? "border-primary/30 bg-primary/10 text-primary" : "bg-card text-muted-foreground hover:text-foreground"}`}
+                >
+                  <section.icon className="size-4 shrink-0" aria-hidden="true" />
+                  {section.label}
+                </button>
+              ))}
+            </nav>
+            {adminPlusSection === "regles" && <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare refreshAfterCounterReset={async () => {
+              store.setLedger({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
+              await Promise.all([refresh(), refreshWallets()]);
+            }} />}
+            {adminPlusSection === "tarifs" && <DeliveryPricingAdmin code={user.code} />}
+            {adminPlusSection === "codes" && <AdminCodes admin={user.code} />}
+            {adminPlusSection === "carnet" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
+            {adminPlusSection === "stats" && <Stats store={store} walletSummary={walletSummary} />}
+            {adminPlusSection === "historique" && <OrderHistory store={store} user={user} session={session} />}
+          </section>
+        )}
         {tab === "restaurants" && <AdminRestaurants admin={user.code} />}
-        {tab === "carnet" && user.role === "admin" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
         {tab === "restaurant-clients" && (user.role === "restaurateur" || user.role === "restaurateur_equipe") && <AddressBook code={user.code} title="Clients fréquents" />}
-        {tab === "paiements" && user.role === "admin" && <DriverPayments code={user.code} summary={walletSummary} refreshSummary={refreshWallets} />}
-        {tab === "tarifs" && user.role === "admin" && <DeliveryPricingAdmin code={user.code} />}
-        {tab === "stats" && user.role !== "client" && (user.role === "livreur" ? <DriverStats store={store} code={user.code} /> : <Stats store={store} walletSummary={walletSummary} />)}
+        {tab === "stats" && user.role !== "client" && user.role !== "admin" && (user.role === "livreur" ? <DriverStats store={store} code={user.code} /> : <Stats store={store} walletSummary={walletSummary} />)}
         {tab === "factures" && <Invoices store={store} />}
         {tab === "stocks" && <Inventory products={store.products} depots={store.depots} code={user.code} only={user.role === "fournisseur" ? "d2" : undefined} loading={store.inventoryLoading} error={store.inventoryError} refresh={refreshInventory} />}
         {tab === "carte" && <MapView store={store} route={user.role === "livreur"} session={session} />}
-        {tab === "regles" && <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare={user.role === "admin"} refreshAfterCounterReset={async () => {
+        {tab === "regles" && user.role !== "admin" && <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare={false} refreshAfterCounterReset={async () => {
           store.setLedger({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
           await Promise.all([refresh(), refreshWallets()]);
         }} />}
@@ -4444,8 +4516,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           />
         )}
         {tab === "courses" && <Courses store={store} session={session} />}
-        {tab === "historique" && user.role !== "client" && <OrderHistory store={store} user={user} session={session} />}
-        {tab === "wallet" && canViewWallets && <Wallets summary={walletSummary} admin={user.role === "admin"} adminCode={user.role === "admin" ? user.code : undefined} loading={walletLoading} error={walletError} refresh={refreshWallets} />}
+        {tab === "historique" && user.role !== "client" && user.role !== "admin" && <OrderHistory store={store} user={user} session={session} />}
+        {tab === "wallet" && canViewWallets && user.role !== "admin" && <Wallets summary={walletSummary} admin={false} loading={walletLoading} error={walletError} refresh={refreshWallets} />}
         {tab === "commander" && user.role === "client" && (
           <>
             <RestaurantBrowse
@@ -4477,11 +4549,11 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
         </AccordionGroup>
       </main>
-      <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${user.role === "client" ? "max-w-[40rem] justify-between overflow-hidden" : "max-w-[26rem] justify-start overflow-x-auto snap-x snap-mandatory"} -translate-x-1/2 gap-1 scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
+      <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${["client", "admin"].includes(user.role) ? "max-w-[40rem] justify-between overflow-hidden" : "max-w-[26rem] justify-start overflow-x-auto snap-x snap-mandatory"} -translate-x-1/2 gap-1 scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
         <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
         <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/2 rounded-t-[1.75rem] bg-gradient-to-b from-background/50 to-transparent" />
         {tabs.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={tab === t.id} className={`shell-nav-button relative flex ${user.role === "client" ? "min-w-0 flex-1 px-1 text-[10px]" : "min-w-[4rem] shrink-0 snap-center px-2 text-[11px]"} flex-col items-center gap-0.5 whitespace-nowrap rounded-[1.25rem] py-1.5 font-semibold transition-all duration-300 ${tab === t.id ? "shell-nav-active bg-primary/15 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,var(--background)_80%,transparent)] ring-1 ring-primary/20" : "text-muted-foreground hover:text-foreground"}`}>
+          <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={tab === t.id} className={`shell-nav-button relative flex ${["client", "admin"].includes(user.role) ? "min-w-0 flex-1 px-1 text-[10px]" : "min-w-[4rem] shrink-0 snap-center px-2 text-[11px]"} flex-col items-center gap-0.5 whitespace-nowrap rounded-[1.25rem] py-1.5 font-semibold transition-all duration-300 ${tab === t.id ? "shell-nav-active bg-primary/15 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,var(--background)_80%,transparent)] ring-1 ring-primary/20" : "text-muted-foreground hover:text-foreground"}`}>
             <t.icon className={`shell-nav-icon size-5 transition-transform duration-300 ${tab === t.id ? "scale-110" : ""}`} />{t.label}
           </button>
         ))}
