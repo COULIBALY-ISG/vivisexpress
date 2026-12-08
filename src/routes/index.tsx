@@ -70,7 +70,13 @@ import { AddressBook } from "@/components/address-book";
 import { DeliveryPricingAdmin } from "@/components/delivery-pricing-admin";
 import { DriverPayments } from "@/components/driver-payments";
 import { OrderGpsMap } from "@/components/order-gps-map";
-import { listActiveDeliveryNeighborhoods, quoteDeliveryZoneRate } from "@/lib/admin-operations.functions";
+import {
+  getWhatsAppSupportSettings,
+  listActiveDeliveryNeighborhoods,
+  quoteDeliveryZoneRate,
+  saveWhatsAppSupportSettings,
+  type WhatsAppSupportSettings,
+} from "@/lib/admin-operations.functions";
 import { normalizeNeighborhood, type DeliveryRateQuote } from "@/lib/delivery-pricing";
 import type { WalletSummary } from "@/lib/wallets";
 import { composeDeliveryAddress, splitDeliveryAddress } from "@/lib/delivery-address";
@@ -107,7 +113,7 @@ import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
-import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X } from "lucide-react";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -127,6 +133,24 @@ export const Route = createFileRoute("/")({
   }),
   component: App,
 });
+
+function WhatsAppSupportLink({ phoneNumber, message, children, className }: { phoneNumber: string; message: string; children: string; className: string }) {
+  const number = phoneNumber.replace(/\D/g, "");
+  if (!number) return null;
+  return (
+    <a
+      href={`https://wa.me/${number}?text=${encodeURIComponent(message)}`}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={className}
+    >
+      <span aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-[#25D366] text-white">
+        <Phone className="size-3" />
+      </span>
+      {children}
+    </a>
+  );
+}
 
 type Store = ReturnType<typeof useStore>;
 type AppUser = { role: Role; name: string; code: string; accountAuthenticated?: true };
@@ -1706,11 +1730,15 @@ function RestaurantDesk({
   code,
   role,
   tab,
+  whatsAppSupportPhone,
+  whatsAppGreeting,
   onProfileUpdated,
 }: {
   code: string;
   role: Role;
   tab: string;
+  whatsAppSupportPhone: string;
+  whatsAppGreeting: string;
   onProfileUpdated?: (profile: RestaurantProfile) => void;
 }) {
   const loadOrders = useServerFn(listRestaurantOrders);
@@ -2599,7 +2627,16 @@ function RestaurantDesk({
       <Card title={`Commandes entrantes (${orders.filter((o) => o.statut_preparation === "recue").length})`}>
         {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
         {orders.some((order) => !["annulee", "livree", "payee", "cloturee"].includes(order.status)) && (
-          <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Pour demander l’annulation d’une commande, appelez l’administrateur. Aucune commande ne peut être annulée depuis cet espace.</p>
+          <div className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">
+            <p>Pour demander l’annulation d’une commande, contactez l’administrateur. Aucune commande ne peut être annulée depuis cet espace.</p>
+            <WhatsAppSupportLink
+              phoneNumber={whatsAppSupportPhone}
+              message={`${whatsAppGreeting}\n\nJe suis le restaurant ${restaurantProfile?.nom ?? ""} et je souhaite demander l’annulation d’une commande. Pouvez-vous m’aider ?`}
+              className="mt-2 inline-flex min-h-9 items-center gap-2 rounded-lg border border-[#25D366]/30 bg-[#25D366]/10 px-3 py-1.5 font-semibold text-[#128C7E] hover:bg-[#25D366]/15"
+            >
+              Contacter le support
+            </WhatsAppSupportLink>
+          </div>
         )}
         {orders.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande client pour le moment.</p>}
         {orders.map((o) => (
@@ -3811,7 +3848,9 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const loadCustomerLocation = useServerFn(getCustomerDeliveryLocation);
   const saveCustomerLocationFn = useServerFn(saveCustomerDeliveryLocation);
   const loadCustomerProfile = useServerFn(getCustomerProfile);
+  const loadWhatsAppSupport = useServerFn(getWhatsAppSupportSettings);
   const [customerProfilePhotoUrl, setCustomerProfilePhotoUrl] = useState<string | null>(null);
+  const [whatsAppSupport, setWhatsAppSupport] = useState<WhatsAppSupportSettings | null>(null);
   const loadOrderNotifications = useServerFn(listOrderNotifications);
   const loadSupplierStockNotifications = useServerFn(listSupplierStockNotifications);
   const loadNotificationReadState = useServerFn(getNotificationReadState);
@@ -3835,6 +3874,18 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const lastSeenStockEventId = useRef(0);
   const notificationProducts = useRef(store.products);
   useEffect(() => { notificationProducts.current = store.products; }, [store.products]);
+  useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      try {
+        const settings = await loadWhatsAppSupport({ data: { code: user.code } });
+        if (active) setWhatsAppSupport(settings);
+      } catch { /* Keep the current support button state if settings cannot be refreshed. */ }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 30_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [loadWhatsAppSupport, user.code]);
   const [deliveryShareError, setDeliveryShareError] = useState("");
   const [driverAvailable, setDriverAvailable] = useState<boolean | null>(null);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
@@ -4478,7 +4529,14 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             )}
             {clientProfileSection === "history" && <OrderHistory store={store} user={user} session={session} />}
             {clientProfileSection === "stats" && <ClientSpendingStats code={user.code} />}
-            <div className="border-t pt-4">
+            <div className="space-y-3 border-t pt-4">
+              <WhatsAppSupportLink
+                phoneNumber={whatsAppSupport?.enabled ? whatsAppSupport.phoneNumber : ""}
+                message={whatsAppSupport?.greeting.trim() || "Bonjour, j'ai besoin d'aide concernant ma commande."}
+                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#25D366]/30 bg-[#25D366]/10 px-4 py-2.5 text-sm font-semibold text-[#128C7E] hover:bg-[#25D366]/15"
+              >
+                Contacter le service client
+              </WhatsAppSupportLink>
               <Button variant="outline" onClick={onLogout} className="w-full text-destructive hover:text-destructive">
                 <LogOut className="size-4" />Se déconnecter
               </Button>
@@ -4523,10 +4581,13 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 </button>
               ))}
             </nav>
-            {adminPlusSection === "regles" && <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare refreshAfterCounterReset={async () => {
-              store.setLedger({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
-              await Promise.all([refresh(), refreshWallets()]);
-            }} />}
+            {adminPlusSection === "regles" && <>
+              <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare refreshAfterCounterReset={async () => {
+                store.setLedger({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
+                await Promise.all([refresh(), refreshWallets()]);
+              }} />
+              <WhatsAppSupportAdmin code={user.code} onSaved={setWhatsAppSupport} />
+            </>}
             {adminPlusSection === "tarifs" && <DeliveryPricingAdmin code={user.code} />}
             {adminPlusSection === "codes" && <AdminCodes admin={user.code} />}
             {adminPlusSection === "carnet" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
@@ -4550,6 +4611,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             code={user.code}
             role={user.role}
             tab={tab}
+            whatsAppSupportPhone={whatsAppSupport?.enabled ? whatsAppSupport.phoneNumber : ""}
+            whatsAppGreeting={whatsAppSupport?.greeting.trim() || "Bonjour, j'ai besoin d'aide concernant ma commande."}
             onProfileUpdated={setRestaurantProfile}
           />
         )}
@@ -5034,6 +5097,89 @@ function MapView({ store, route, session }: { store: Store; route?: boolean | un
         {route && <g><circle cx={dest.x} cy={dest.y} r="3" fill="var(--accent)" /><text x={dest.x + 4} y={dest.y + 1.5} fontSize="3.5">{active?.client ?? "Client"}</text></g>}
       </svg>
       {route && active && <p className="mt-3 text-sm">≈ 3,2 km · 9 min en moto depuis <b>{from.name}</b></p>}
+    </Card>
+  );
+}
+
+function WhatsAppSupportAdmin({ code, onSaved }: { code: string; onSaved: (settings: WhatsAppSupportSettings) => void }) {
+  const load = useServerFn(getWhatsAppSupportSettings);
+  const save = useServerFn(saveWhatsAppSupportSettings);
+  const [enabled, setEnabled] = useState(false);
+  const [phoneNumber, setPhoneNumber] = useState("");
+  const [greeting, setGreeting] = useState("Bonjour, j'ai besoin d'aide concernant ma commande.");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    void load({ data: { code } })
+      .then((settings) => {
+        if (!active) return;
+        setEnabled(settings.enabled);
+        setPhoneNumber(settings.phoneNumber);
+        setGreeting(settings.greeting);
+        setError("");
+      })
+      .catch((reason) => {
+        if (active) setError(reason instanceof Error ? reason.message : "Impossible de charger les réglages WhatsApp.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [code, load, reloadKey]);
+
+  const submit = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const settings = await save({ data: { code, enabled, phoneNumber, greeting } });
+      setEnabled(settings.enabled);
+      setPhoneNumber(settings.phoneNumber);
+      setGreeting(settings.greeting);
+      onSaved(settings);
+      toast.success("Paramètres WhatsApp enregistrés");
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "Impossible d'enregistrer les réglages WhatsApp.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Card title="Service Client WhatsApp">
+      <p className="-mt-2 mb-4 text-sm text-muted-foreground">Configurez le contact et le message qui seront utilisés par les clients et les restaurants.</p>
+      {loading ? <p className="text-sm text-muted-foreground">Chargement des réglages…</p> : <>
+        <label className="flex items-center justify-between gap-4 rounded-xl bg-muted p-3">
+          <span>
+            <span className="block text-sm font-semibold">Activer le service client WhatsApp</span>
+            <span className="mt-0.5 block text-xs text-muted-foreground">Désactivé, les boutons WhatsApp sont masqués dans l’application.</span>
+          </span>
+          <input type="checkbox" role="switch" aria-label="Activer le service client WhatsApp" checked={enabled}
+            onChange={(event) => setEnabled(event.target.checked)} className="size-5 shrink-0 accent-primary" />
+        </label>
+        <label className="mt-3 block text-sm font-semibold">
+          Numéro WhatsApp Business
+          <input type="tel" inputMode="tel" autoComplete="tel" value={phoneNumber} maxLength={30}
+            onChange={(event) => setPhoneNumber(event.target.value.replace(/[^\d+\s()-]/g, ""))}
+            placeholder="2250700000000" className="mt-1 w-full rounded-xl border bg-background px-3 py-2.5 font-normal" />
+          <span className="mt-1 block text-xs font-normal text-muted-foreground">Format international, avec ou sans +. Les espaces et signes seront supprimés à l’enregistrement.</span>
+        </label>
+        <label className="mt-3 block text-sm font-semibold">
+          Message d’accueil pré-rempli
+          <textarea value={greeting} onChange={(event) => setGreeting(event.target.value)} maxLength={500} rows={3}
+            placeholder="Bonjour, j'ai besoin d'aide concernant ma commande."
+            className="mt-1 w-full rounded-xl border bg-background px-3 py-2.5 font-normal" />
+        </label>
+        {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+        <Button disabled={saving || loading} onClick={() => void submit()} className="mt-4 w-full">
+          {saving ? "Enregistrement…" : "Enregistrer les réglages WhatsApp"}
+        </Button>
+        {!loading && error && <Button variant="outline" onClick={() => setReloadKey((current) => current + 1)} className="mt-2 w-full">Réessayer le chargement</Button>}
+      </>}
     </Card>
   );
 }

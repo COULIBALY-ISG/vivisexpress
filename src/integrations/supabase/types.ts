@@ -1340,6 +1340,33 @@ export type Database = {
         };
         Relationships: [];
       };
+      support_settings: {
+        Row: {
+          id: number;
+          updated_at: string;
+          updated_by: string;
+          whatsapp_enabled: boolean;
+          whatsapp_greeting: string;
+          whatsapp_number: string;
+        };
+        Insert: {
+          id: number;
+          updated_at?: string;
+          updated_by?: string;
+          whatsapp_enabled?: boolean;
+          whatsapp_greeting?: string;
+          whatsapp_number?: string;
+        };
+        Update: {
+          id?: number;
+          updated_at?: string;
+          updated_by?: string;
+          whatsapp_enabled?: boolean;
+          whatsapp_greeting?: string;
+          whatsapp_number?: string;
+        };
+        Relationships: [];
+      };
       reversements_restaurants: {
         Row: {
           commission: number;

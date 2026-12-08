@@ -37,6 +37,66 @@ async function requireCode(code: string) {
   return { role: data.role, code: data.code, restaurantId: data.restaurant_id, db };
 }
 
+export type WhatsAppSupportSettings = {
+  enabled: boolean;
+  phoneNumber: string;
+  greeting: string;
+};
+
+const defaultWhatsAppSupportSettings: WhatsAppSupportSettings = {
+  enabled: false,
+  phoneNumber: "",
+  greeting: "Bonjour, j'ai besoin d'aide concernant ma commande.",
+};
+
+export const getWhatsAppSupportSettings = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({ code: codeSchema }).parse(input))
+  .handler(async ({ data }) => {
+    const { db } = await requireCode(data.code);
+    const { data: row, error } = await db.from("support_settings")
+      .select("whatsapp_enabled,whatsapp_number,whatsapp_greeting")
+      .eq("id", 1)
+      .maybeSingle();
+    if (error) throw new Error("Impossible de charger les paramètres WhatsApp");
+    if (!row) return defaultWhatsAppSupportSettings;
+    return {
+      enabled: row.whatsapp_enabled,
+      phoneNumber: row.whatsapp_number,
+      greeting: row.whatsapp_greeting,
+    };
+  });
+
+export const saveWhatsAppSupportSettings = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({
+    code: codeSchema,
+    enabled: z.boolean(),
+    phoneNumber: z.string().trim().max(30),
+    greeting: z.string().trim().max(500),
+  }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const phoneNumber = data.phoneNumber.replace(/\D/g, "");
+    if (phoneNumber && !/^[1-9]\d{7,14}$/.test(phoneNumber)) {
+      throw new Error("Saisissez un numéro international valide, par exemple 2250700000000");
+    }
+    if (data.enabled && !phoneNumber) throw new Error("Saisissez le numéro WhatsApp Business avant d'activer le service");
+    const db = await getDb();
+    const { data: row, error } = await db.from("support_settings").upsert({
+      id: 1,
+      whatsapp_enabled: data.enabled,
+      whatsapp_number: phoneNumber,
+      whatsapp_greeting: data.greeting.trim(),
+      updated_at: new Date().toISOString(),
+      updated_by: "ADMIN",
+    }, { onConflict: "id" }).select("whatsapp_enabled,whatsapp_number,whatsapp_greeting").single();
+    if (error || !row) throw new Error("Impossible d'enregistrer les paramètres WhatsApp");
+    return {
+      enabled: row.whatsapp_enabled,
+      phoneNumber: row.whatsapp_number,
+      greeting: row.whatsapp_greeting,
+    } satisfies WhatsAppSupportSettings;
+  });
+
 export const listDeliveryZoneRates = createServerFn({ method: "POST" })
   .inputValidator((input) => z.object({ code: codeSchema }).parse(input))
   .handler(async ({ data }) => {
