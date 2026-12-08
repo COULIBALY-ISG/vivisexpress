@@ -106,7 +106,7 @@ import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
-import { Bell, BarChart3, Boxes, CheckCircle2, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X } from "lucide-react";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Plug, Receipt, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -610,6 +610,7 @@ function RestaurantBrowse({
   const [showcaseDishes, setShowcaseDishes] = useState<RestaurantShowcaseDish[]>([]);
   const [showcaseLoading, setShowcaseLoading] = useState(Boolean(code));
   const [browseCategory, setBrowseCategory] = useState("all");
+  const [categoriesExpanded, setCategoriesExpanded] = useState(false);
   const [dishSearch, setDishSearch] = useState("");
   const [selected, setSelected] = useState<RestaurantSummary | null>(null);
   const [menu, setMenu] = useState<RestaurantMenu>({ categories: [], dishes: [] });
@@ -1146,8 +1147,8 @@ function RestaurantBrowse({
         </section>
 
         <section aria-label="Catégories de plats" className="rounded-3xl border border-border/70 bg-card p-2 text-foreground shadow-sm">
-          <div className="grid grid-cols-4 gap-x-2 gap-y-2">
-            {CLIENT_DISH_CATEGORIES.map((category) => {
+          <div id="client-dish-categories" className="grid grid-cols-4 gap-x-2 gap-y-2">
+            {CLIENT_DISH_CATEGORIES.slice(0, categoriesExpanded ? CLIENT_DISH_CATEGORIES.length : 4).map((category) => {
               const active = browseCategory === category.id;
               return (
                 <button
@@ -1166,6 +1167,16 @@ function RestaurantBrowse({
               );
             })}
           </div>
+          <button
+            type="button"
+            aria-expanded={categoriesExpanded}
+            aria-controls="client-dish-categories"
+            onClick={() => setCategoriesExpanded((expanded) => !expanded)}
+            className="mt-1 flex w-full items-center justify-center gap-1 rounded-xl py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            {categoriesExpanded ? "Afficher moins" : "Voir les autres catégories"}
+            <ChevronDown aria-hidden="true" className={`size-4 transition-transform ${categoriesExpanded ? "rotate-180" : ""}`} />
+          </button>
         </section>
 
         <section aria-labelledby="client-dishes-title" className="space-y-3">
