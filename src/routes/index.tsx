@@ -3794,6 +3794,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const navRef = useRef<HTMLElement | null>(null);
   const [restaurantProfile, setRestaurantProfile] = useState<RestaurantProfile | null>(null);
   const showRestaurantIdentity = user.role === "restaurateur" || user.role === "restaurateur_equipe";
+  const compactHeaderIdentity = user.role === "client" || user.role === "restaurateur";
   const loadWallets = useServerFn(getWallets);
   const loadDeliverySettings = useServerFn(getDeliverySettings);
   const loadDriverAvailability = useServerFn(getDriverAvailability);
@@ -4219,7 +4220,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     <div className={`relative isolate mx-auto min-h-screen ${user.role === "client" ? "max-w-2xl" : "max-w-md"} bg-background pb-24`}>
       {user.role === "livreur" && <DriverGpsTracker code={user.code} orders={store.orders} />}
       <img src={vivisLogo} alt="" aria-hidden width={1024} height={1024} className={`pointer-events-none fixed left-1/2 top-[55%] z-40 w-[90vw] ${user.role === "client" ? "max-w-2xl" : "max-w-md"} -translate-x-1/2 -translate-y-1/2 select-none opacity-[0.14]`} />
-      <header className="bg-hero px-5 pb-6 pt-6 rounded-b-[2rem]">
+      <header className={`bg-hero px-5 ${compactHeaderIdentity ? "pb-4 pt-4 rounded-b-[1.5rem]" : "pb-6 pt-6 rounded-b-[2rem]"}`}>
         <div className="flex items-center justify-between">
           <div className="flex min-w-0 items-center gap-3">
             {showRestaurantIdentity && (
@@ -4227,10 +4228,10 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 <img
                   src={restaurantProfile.logo_url}
                   alt=""
-                  className="size-12 shrink-0 rounded-2xl border border-hero-foreground/20 object-cover shadow-sm"
+                  className={`${compactHeaderIdentity ? "size-10" : "size-12"} shrink-0 rounded-2xl border border-hero-foreground/20 object-cover shadow-sm`}
                 />
               ) : (
-                <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl border border-hero-foreground/20 bg-primary/15 text-hero-foreground">
+                <span className={`flex ${compactHeaderIdentity ? "size-10" : "size-12"} shrink-0 items-center justify-center rounded-2xl border border-hero-foreground/20 bg-primary/15 text-hero-foreground`}>
                   <UtensilsCrossed size={23} aria-hidden="true" />
                 </span>
               )
@@ -4243,7 +4244,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                   if (user.role === "client") setClientProfileSection("account");
                   setTab("profil");
                 }}
-                className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-hero-foreground/30 bg-hero-foreground/15 text-hero-foreground shadow-sm"
+                className={`flex ${compactHeaderIdentity ? "size-10" : "size-12"} shrink-0 items-center justify-center overflow-hidden rounded-full border border-hero-foreground/30 bg-hero-foreground/15 text-hero-foreground shadow-sm`}
               >
                 {customerProfilePhotoUrl ? (
                   <img
@@ -4258,12 +4259,12 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
               </button>
             )}
             <div className="min-w-0">
-              <p className="text-xs uppercase tracking-widest opacity-80">{user.role}</p>
-              <h2 className={`truncate text-xl font-bold ${user.role === "client" ? "client-header-name" : ""}`}>{user.name}</h2>
+              {!compactHeaderIdentity && <p className="text-xs uppercase tracking-widest opacity-80">{user.role}</p>}
+              <h2 className={`truncate font-bold ${compactHeaderIdentity ? "text-lg leading-tight text-neutral-950" : "text-xl"}`}>{user.name}</h2>
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <ThemeToggle onHero />
+            {!compactHeaderIdentity && <ThemeToggle onHero />}
             <div className="relative">
               <button
                 type="button"
@@ -4327,7 +4328,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 </section>
               )}
             </div>
-            <button onClick={onLogout} aria-label="Déconnexion"><LogOut className="size-5" /></button>
+            {!compactHeaderIdentity && <button onClick={onLogout} aria-label="Déconnexion"><LogOut className="size-5" /></button>}
           </div>
         </div>
         {user.role === "livreur" && <p className="mt-4 text-3xl font-extrabold">{walletSummary ? fcfa(walletSummary.driver) : "…"}<span className="ml-2 text-sm font-medium opacity-80">wallet</span></p>}
@@ -4456,6 +4457,11 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             )}
             {clientProfileSection === "history" && <OrderHistory store={store} user={user} session={session} />}
             {clientProfileSection === "stats" && <ClientSpendingStats code={user.code} />}
+            <div className="border-t pt-4">
+              <Button variant="outline" onClick={onLogout} className="w-full text-destructive hover:text-destructive">
+                <LogOut className="size-4" />Se déconnecter
+              </Button>
+            </div>
           </section>
         )}
         {tab === "finances" && user.role === "admin" && (
@@ -4525,6 +4531,20 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             tab={tab}
             onProfileUpdated={setRestaurantProfile}
           />
+        )}
+        {tab === "restaurant-profile" && user.role === "restaurateur" && (
+          <section aria-label="Préférences et compte" className="mt-4 space-y-3">
+            <div className="flex items-center justify-between gap-4 rounded-3xl border bg-card p-4 shadow-sm">
+              <div>
+                <h3 className="font-semibold">Apparence</h3>
+                <p className="mt-1 text-sm text-muted-foreground">Changer le thème de l’application.</p>
+              </div>
+              <ThemeToggle />
+            </div>
+            <Button variant="outline" onClick={onLogout} className="w-full text-destructive hover:text-destructive">
+              <LogOut className="size-4" />Se déconnecter
+            </Button>
+          </section>
         )}
         {tab === "courses" && <Courses store={store} session={session} />}
         {tab === "historique" && user.role !== "client" && user.role !== "admin" && <OrderHistory store={store} user={user} session={session} />}
