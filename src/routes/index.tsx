@@ -1448,7 +1448,7 @@ function RestaurantBrowse({
                           </div>
                           {dish.options.length > 0 && (
                             <details className="text-xs">
-                              <summary className="cursor-pointer font-semibold text-primary">Personnaliser le plat</summary>
+                              <summary className="cursor-pointer font-semibold text-primary">Choisir mes accompagnements</summary>
                               <div className="mt-2 space-y-1.5">
                                 {dish.options.map((option) => {
                                   const checked = (selectedOptions[dish.id] ?? []).includes(option.id);
