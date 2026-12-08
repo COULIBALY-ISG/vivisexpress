@@ -2273,11 +2273,10 @@ function RestaurantDesk({
       finally { setBusy(null); }
     };
     return (
-      <Card title="Menu">
-        {loadError && <p role="alert" className="mb-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
+      <div className="space-y-3">
         {role === "restaurateur" && (
           <>
-            <div className="mb-3 flex justify-end">
+            <div className="flex justify-end rounded-3xl border bg-card p-4 shadow-sm">
               <Button type="button" variant="secondary" onClick={() => setMenuImportOpen(true)}>
                 <Upload aria-hidden="true" /> Importer un menu
               </Button>
@@ -2291,7 +2290,7 @@ function RestaurantDesk({
           </>
         )}
         {role !== "restaurateur_equipe" && (
-          <details ref={dishFormRef} className="mb-4 overflow-hidden rounded-2xl border bg-card">
+          <details ref={dishFormRef} className="overflow-hidden rounded-3xl border bg-card shadow-sm">
             <summary className="cursor-pointer bg-muted/60 px-4 py-3 font-bold">{editingDishId ? "Modifier le plat" : "Ajouter un plat"}</summary>
             <div className="space-y-3 p-3">
               <div className="grid grid-cols-[1fr_110px] gap-2">
@@ -2468,6 +2467,8 @@ function RestaurantDesk({
             </div>
           </details>
         )}
+      <Card title="Menu existant">
+        {loadError && <p role="alert" className="mb-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
         {activeDishes.length === 0 && <p className="py-3 text-sm text-muted-foreground">Aucun plat actif dans le menu.</p>}
         {activeDishes.map((dish) => (
           <div key={dish.id} className="flex items-center justify-between border-b py-2.5 last:border-0">
@@ -2586,6 +2587,7 @@ function RestaurantDesk({
           </details>
         )}
       </Card>
+      </div>
     );
   }
 
