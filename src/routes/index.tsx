@@ -3819,6 +3819,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const [stockNotificationUnreadCount, setStockNotificationUnreadCount] = useState(0);
   const [storeAlertsSeenCount, setStoreAlertsSeenCount] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const notificationsRootRef = useRef<HTMLDivElement | null>(null);
   const latestOrderEventId = useRef(0);
   const lastSeenOrderEventId = useRef(0);
   const latestStockEventId = useRef(0);
@@ -3838,6 +3839,17 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       : user.role === "admin" && tab === "plus"
         ? adminPlusSection
         : "";
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    const dismissOnOutsidePointer = (event: PointerEvent) => {
+      const root = notificationsRootRef.current;
+      if (root && event.target instanceof Node && !root.contains(event.target)) {
+        setNotificationsOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", dismissOnOutsidePointer);
+    return () => document.removeEventListener("pointerdown", dismissOnOutsidePointer);
+  }, [notificationsOpen]);
   useEffect(() => {
     if (!tabs.some(({ id }) => id === tab)) setTab(tabs[0]?.id ?? "historique");
   }, [tab, tabs]);
@@ -4265,7 +4277,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           </div>
           <div className="flex items-center gap-3">
             {!compactHeaderIdentity && <ThemeToggle onHero />}
-            <div className="relative">
+            <div ref={notificationsRootRef} className="relative">
               <button
                 type="button"
                 onClick={() => {
