@@ -3791,6 +3791,12 @@ async function showForegroundPush(payload: import("firebase/messaging").MessageP
 function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void; onUserNameChange: (name: string) => void }) {
   const tabs = TABS[user.role];
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
+  const [welcomeVisible, setWelcomeVisible] = useState(true);
+  useEffect(() => {
+    setWelcomeVisible(true);
+    const timer = window.setTimeout(() => setWelcomeVisible(false), 5000);
+    return () => window.clearTimeout(timer);
+  }, [user.code]);
   const [clientProfileSection, setClientProfileSection] = useState<ClientProfileSection>("account");
   const [adminFinanceSection, setAdminFinanceSection] = useState<AdminFinanceSection>("paiements");
   const [adminPlusSection, setAdminPlusSection] = useState<AdminPlusSection>("regles");
@@ -4400,7 +4406,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         <div className="mx-4 mt-4 rounded-2xl bg-accent p-3 text-sm font-semibold text-accent-foreground">⚠ Seuil critique — {store.alerts[0]}</div>
       )}
       <main className="space-y-4 p-4">
-        <div hidden={user.role === "client" && tab === "commander"} className="rounded-2xl border bg-card p-4 shadow-sm">
+        <div hidden={!welcomeVisible || (user.role === "client" && tab === "commander")} className="rounded-2xl border bg-card p-4 shadow-sm">
           <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
           <p className="mt-1 text-sm text-muted-foreground">{WELCOME[user.role]}</p>
         </div>
