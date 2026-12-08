@@ -3666,18 +3666,24 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
   livreur: [{ id: "courses", label: "Courses", icon: Truck }, { id: "wallet", label: "Wallet", icon: Wallet }, { id: "profile", label: "Profil", icon: UserRound }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "carte", label: "Itinéraire", icon: MapPin }, { id: "historique", label: "Historique", icon: History }],
   client: [
     { id: "commander", label: "Restaurants", icon: ShoppingBag },
-    { id: "profil", label: "Profil", icon: UserRound },
-    { id: "adresse", label: "Adresse GPS", icon: MapPin },
     { id: "colis", label: "Colis", icon: Package },
     { id: "suivi", label: "Suivi", icon: Truck },
-    { id: "historique", label: "Historique", icon: History },
-    { id: "stats", label: "Stats", icon: BarChart3 },
+    { id: "profil", label: "Profil", icon: UserRound },
   ],
   restaurant: [{ id: "lancer", label: "Repas", icon: UtensilsCrossed }, { id: "bon", label: "Provisions", icon: ClipboardList }, { id: "commander", label: "Catalogue", icon: ShoppingBag }, { id: "suivi", label: "Suivi", icon: Package }, { id: "historique", label: "Historique", icon: History }],
   restaurateur: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-clients", label: "Clients", icon: UserRound }, { id: "restaurant-profile", label: "Profil", icon: Settings }, { id: "restaurant-sales", label: "Ventes", icon: BarChart3 }, { id: "historique", label: "Historique", icon: History }],
   restaurateur_equipe: [{ id: "restaurant-commandes", label: "Commandes", icon: ClipboardList }, { id: "restaurant-menu", label: "Menu", icon: ShoppingBag }, { id: "restaurant-clients", label: "Clients", icon: UserRound }, { id: "historique", label: "Historique", icon: History }],
   particulier: [{ id: "colis", label: "Nouveau colis", icon: Package }, { id: "profil", label: "Profil", icon: UserRound }, { id: "suivi", label: "Suivi", icon: Truck }, { id: "historique", label: "Historique", icon: History }],
 };
+
+const CLIENT_PROFILE_SECTIONS = [
+  { id: "account", label: "Compte", icon: UserRound },
+  { id: "settings", label: "Paramètres", icon: Settings },
+  { id: "address", label: "Adresse GPS", icon: MapPin },
+  { id: "history", label: "Historique", icon: History },
+  { id: "stats", label: "Stats", icon: BarChart3 },
+] as const;
+type ClientProfileSection = (typeof CLIENT_PROFILE_SECTIONS)[number]["id"];
 
 const ORDER_STATUS_LABELS: Record<string, string> = {
   bon: "Bon en attente de facture",
@@ -3754,6 +3760,7 @@ async function showForegroundPush(payload: import("firebase/messaging").MessageP
 function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void; onUserNameChange: (name: string) => void }) {
   const tabs = TABS[user.role];
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
+  const [clientProfileSection, setClientProfileSection] = useState<ClientProfileSection>("account");
   const navRef = useRef<HTMLElement | null>(null);
   const [restaurantProfile, setRestaurantProfile] = useState<RestaurantProfile | null>(null);
   const showRestaurantIdentity = user.role === "restaurateur" || user.role === "restaurateur_equipe";
@@ -4195,7 +4202,10 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
               <button
                 type="button"
                 aria-label="Ouvrir mon profil"
-                onClick={() => setTab("profil")}
+                onClick={() => {
+                  if (user.role === "client") setClientProfileSection("account");
+                  setTab("profil");
+                }}
                 className="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-full border border-hero-foreground/30 bg-hero-foreground/15 text-hero-foreground shadow-sm"
               >
                 {customerProfilePhotoUrl ? (
@@ -4341,24 +4351,81 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
           <p className="mt-1 text-sm text-muted-foreground">{WELCOME[user.role]}</p>
         </div>
-        <AccordionGroup key={tab}>
+        <AccordionGroup key={`${tab}-${user.role === "client" && tab === "profil" ? clientProfileSection : ""}`}>
         {tab === "codes" && <AdminCodes admin={user.code} />}
         {tab === "commandes" && user.role === "admin" && <AdminOrders session={session} />}
         {tab === "drivers" && user.role === "admin" && <AdminDrivers admin={user.code} />}
         {tab === "profile" && user.role === "livreur" && <DriverProfilePage code={user.code} />}
-        {tab === "profil" && ["client", "particulier"].includes(user.role) && (
+        {tab === "profil" && user.role === "particulier" && (
           <ClientProfilePage
             code={user.code}
             onNameUpdated={onUserNameChange}
             onPhotoUpdated={setCustomerProfilePhotoUrl}
           />
         )}
+        {tab === "profil" && user.role === "client" && (
+          <section className="space-y-4">
+            <nav aria-label="Rubriques du profil" className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {CLIENT_PROFILE_SECTIONS.map((section) => (
+                <button
+                  key={section.id}
+                  type="button"
+                  aria-pressed={clientProfileSection === section.id}
+                  onClick={() => setClientProfileSection(section.id)}
+                  className={`flex min-h-16 items-center gap-2 rounded-2xl border px-3 py-3 text-left text-sm font-semibold transition-colors ${clientProfileSection === section.id ? "border-primary/30 bg-primary/10 text-primary" : "bg-card text-muted-foreground hover:text-foreground"}`}
+                >
+                  <section.icon className="size-4 shrink-0" aria-hidden="true" />
+                  {section.label}
+                </button>
+              ))}
+            </nav>
+            {clientProfileSection === "account" && (
+              <ClientProfilePage
+                code={user.code}
+                onNameUpdated={onUserNameChange}
+                onPhotoUpdated={setCustomerProfilePhotoUrl}
+              />
+            )}
+            {clientProfileSection === "settings" && (
+              <div className="space-y-3">
+                <section className="flex items-center justify-between gap-4 rounded-3xl border bg-card p-5 shadow-sm">
+                  <div>
+                    <h3 className="font-semibold">Apparence</h3>
+                    <p className="mt-1 text-sm text-muted-foreground">Changer le thème de l’application.</p>
+                  </div>
+                  <ThemeToggle />
+                </section>
+                <section className="space-y-4 rounded-3xl border bg-card p-5 shadow-sm">
+                  <div className="flex items-start gap-3">
+                    <Bell className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
+                    <div>
+                      <h3 className="font-semibold">Notifications</h3>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        {pushOn ? "Les notifications sont activées sur cet appareil." : "Recevez une alerte quand votre commande évolue."}
+                      </p>
+                    </div>
+                  </div>
+                  {!pushOn && <Button onClick={turnOnPush} variant="outline"><Bell className="size-4" />Activer les notifications</Button>}
+                </section>
+              </div>
+            )}
+            {clientProfileSection === "address" && (
+              <CustomerDeliveryLocationSettings
+                location={customerLocation}
+                loading={customerLocationLoading}
+                error={customerLocationError}
+                onSave={saveCustomerLocation}
+              />
+            )}
+            {clientProfileSection === "history" && <OrderHistory store={store} user={user} session={session} />}
+            {clientProfileSection === "stats" && <ClientSpendingStats code={user.code} />}
+          </section>
+        )}
         {tab === "restaurants" && <AdminRestaurants admin={user.code} />}
         {tab === "carnet" && user.role === "admin" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
         {tab === "restaurant-clients" && (user.role === "restaurateur" || user.role === "restaurateur_equipe") && <AddressBook code={user.code} title="Clients fréquents" />}
         {tab === "paiements" && user.role === "admin" && <DriverPayments code={user.code} summary={walletSummary} refreshSummary={refreshWallets} />}
         {tab === "tarifs" && user.role === "admin" && <DeliveryPricingAdmin code={user.code} />}
-        {tab === "stats" && user.role === "client" && <ClientSpendingStats code={user.code} />}
         {tab === "stats" && user.role !== "client" && (user.role === "livreur" ? <DriverStats store={store} code={user.code} /> : <Stats store={store} walletSummary={walletSummary} />)}
         {tab === "factures" && <Invoices store={store} />}
         {tab === "stocks" && <Inventory products={store.products} depots={store.depots} code={user.code} only={user.role === "fournisseur" ? "d2" : undefined} loading={store.inventoryLoading} error={store.inventoryError} refresh={refreshInventory} />}
@@ -4377,16 +4444,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           />
         )}
         {tab === "courses" && <Courses store={store} session={session} />}
-        {tab === "historique" && <OrderHistory store={store} user={user} session={session} />}
+        {tab === "historique" && user.role !== "client" && <OrderHistory store={store} user={user} session={session} />}
         {tab === "wallet" && canViewWallets && <Wallets summary={walletSummary} admin={user.role === "admin"} adminCode={user.role === "admin" ? user.code : undefined} loading={walletLoading} error={walletError} refresh={refreshWallets} />}
-        {tab === "adresse" && user.role === "client" && (
-          <CustomerDeliveryLocationSettings
-            location={customerLocation}
-            loading={customerLocationLoading}
-            error={customerLocationError}
-            onSave={saveCustomerLocation}
-          />
-        )}
         {tab === "commander" && user.role === "client" && (
           <>
             <RestaurantBrowse
@@ -4418,11 +4477,11 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
         </AccordionGroup>
       </main>
-      <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${user.role === "client" ? "max-w-[40rem]" : "max-w-[26rem]"} -translate-x-1/2 snap-x snap-mandatory justify-start gap-1 overflow-x-auto scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
+      <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${user.role === "client" ? "max-w-[40rem] justify-between overflow-hidden" : "max-w-[26rem] justify-start overflow-x-auto snap-x snap-mandatory"} -translate-x-1/2 gap-1 scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
         <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
         <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/2 rounded-t-[1.75rem] bg-gradient-to-b from-background/50 to-transparent" />
         {tabs.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={tab === t.id} className={`shell-nav-button relative flex min-w-[4rem] shrink-0 snap-center flex-col items-center gap-0.5 whitespace-nowrap rounded-[1.25rem] px-2 py-1.5 text-[11px] font-semibold transition-all duration-300 ${tab === t.id ? "shell-nav-active bg-primary/15 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,var(--background)_80%,transparent)] ring-1 ring-primary/20" : "text-muted-foreground hover:text-foreground"}`}>
+          <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={tab === t.id} className={`shell-nav-button relative flex ${user.role === "client" ? "min-w-0 flex-1 px-1 text-[10px]" : "min-w-[4rem] shrink-0 snap-center px-2 text-[11px]"} flex-col items-center gap-0.5 whitespace-nowrap rounded-[1.25rem] py-1.5 font-semibold transition-all duration-300 ${tab === t.id ? "shell-nav-active bg-primary/15 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,var(--background)_80%,transparent)] ring-1 ring-primary/20" : "text-muted-foreground hover:text-foreground"}`}>
             <t.icon className={`shell-nav-icon size-5 transition-transform duration-300 ${tab === t.id ? "scale-110" : ""}`} />{t.label}
           </button>
         ))}
