@@ -1146,8 +1146,8 @@ function RestaurantBrowse({
           )}
         </section>
 
-        <section aria-label="Catégories de plats" className="rounded-3xl border border-border/70 bg-card p-2 text-foreground shadow-sm">
-          <div id="client-dish-categories" className="grid grid-cols-4 gap-x-2 gap-y-2">
+        <section aria-label="Catégories de plats" className="rounded-2xl border border-border/70 bg-card p-1 text-foreground shadow-sm">
+          <div id="client-dish-categories" className="grid grid-cols-4 gap-x-1 gap-y-0">
             {CLIENT_DISH_CATEGORIES.slice(0, categoriesExpanded ? CLIENT_DISH_CATEGORIES.length : 4).map((category) => {
               const active = browseCategory === category.id;
               return (
@@ -1157,12 +1157,12 @@ function RestaurantBrowse({
                   aria-pressed={active}
                   aria-label={`Afficher les plats : ${category.label}`}
                   onClick={() => setBrowseCategory(category.id)}
-                  className={`group flex min-h-20 cursor-pointer flex-col items-center justify-center gap-1 rounded-xl px-1 py-1 text-center transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${active ? "bg-primary/10 text-primary" : "text-foreground hover:bg-muted"}`}
+                  className={`group flex min-h-12 cursor-pointer flex-col items-center justify-center gap-0 rounded-xl px-1 py-0.5 text-center transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${active ? "bg-primary/10 text-primary" : "text-foreground hover:bg-muted"}`}
                 >
-                  <span aria-hidden="true" className="text-[2.75rem] leading-none">
+                  <span aria-hidden="true" className="text-[1.75rem] leading-none">
                     {category.icon}
                   </span>
-                  <span className="max-w-full truncate text-xs font-semibold">{category.label}</span>
+                  <span className="max-w-full truncate text-[11px] font-semibold leading-tight">{category.label}</span>
                 </button>
               );
             })}
@@ -1172,10 +1172,10 @@ function RestaurantBrowse({
             aria-expanded={categoriesExpanded}
             aria-controls="client-dish-categories"
             onClick={() => setCategoriesExpanded((expanded) => !expanded)}
-            className="mt-1 flex w-full items-center justify-center gap-1 rounded-xl py-2 text-xs font-semibold text-primary transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+            className="mt-0 flex w-full items-center justify-center gap-1 rounded-xl py-1 text-[11px] font-semibold text-primary transition-colors hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             {categoriesExpanded ? "Afficher moins" : "Voir les autres catégories"}
-            <ChevronDown aria-hidden="true" className={`size-4 transition-transform ${categoriesExpanded ? "rotate-180" : ""}`} />
+            <ChevronDown aria-hidden="true" className={`size-3.5 transition-transform ${categoriesExpanded ? "rotate-180" : ""}`} />
           </button>
         </section>
 
