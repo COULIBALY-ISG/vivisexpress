@@ -2983,55 +2983,51 @@ function AdminCodes({ admin }: { admin: string }) {
       </Card>
       <Card title={`Codes d'accès (${rows.length})`}>
         {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun code pour l'instant.</p>}
-        {[...CODE_CATEGORIES, { id: "other", label: "Autres", roles: [] as string[] }].map((category) => {
-          const categoryRows = rows
-            .filter((row) => category.id === "other"
-              ? !CODE_CATEGORIES.some((group) => (group.roles as readonly string[]).includes(row.role))
-              : (category.roles as readonly string[]).includes(row.role))
-            .sort((a, b) => a.name.localeCompare(b.name, "fr"));
-          if (categoryRows.length === 0) return null;
-          return (
-            <section key={category.id} className="mb-4 last:mb-0">
-              <h4 className="border-b pb-2 text-sm font-bold text-primary">
+        <div className="space-y-2.5">
+          {[...CODE_CATEGORIES, { id: "other", label: "Autres", roles: [] as string[] }].map((category) => {
+            const categoryRows = rows
+              .filter((row) => category.id === "other"
+                ? !CODE_CATEGORIES.some((group) => (group.roles as readonly string[]).includes(row.role))
+                : (category.roles as readonly string[]).includes(row.role))
+              .sort((a, b) => a.name.localeCompare(b.name, "fr"));
+            if (categoryRows.length === 0) return null;
+            const expanded = !collapsedCategories[category.id];
+            return (
+              <section key={category.id} className="overflow-hidden rounded-2xl border border-primary/15 bg-card shadow-sm">
                 <button
                   type="button"
-                  aria-expanded={!collapsedCategories[category.id]}
+                  aria-expanded={expanded}
                   aria-controls={`access-code-category-${category.id}`}
-                  onClick={() =>
-                    setCollapsedCategories((current) => ({
-                      ...current,
-                      [category.id]: !current[category.id],
-                    }))
-                  }
-                  className="flex w-full items-center justify-between gap-2 text-left"
+                  onClick={() => setCollapsedCategories((current) => ({
+                    ...current,
+                    [category.id]: expanded,
+                  }))}
+                  className={`flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm font-bold transition-colors ${expanded ? "bg-primary/5 text-primary" : "hover:bg-muted/70"}`}
                 >
                   <span>{category.label} ({categoryRows.length})</span>
-                  <ChevronRight
-                    aria-hidden="true"
-                    className={`size-4 shrink-0 transition-transform ${collapsedCategories[category.id] ? "" : "rotate-90"}`}
-                  />
+                  <ChevronRight aria-hidden="true" className={`size-5 shrink-0 text-primary transition-transform ${expanded ? "rotate-90" : ""}`} />
                 </button>
-              </h4>
-              <div id={`access-code-category-${category.id}`} hidden={collapsedCategories[category.id] ?? false}>
-                {categoryRows.map((r) => (
-                  <div key={r.code} className="flex flex-col items-stretch gap-2 border-b py-2.5 text-sm last:border-0 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 break-words"><p className="heading-gradient font-semibold">{r.name}</p><p className="text-xs text-muted-foreground">{CODE_ROLE_LABELS[r.role] ?? r.role} · {r.code}</p></div>
-                    <div className="flex w-full shrink-0 items-center justify-end gap-1 sm:w-auto">
-                      <Button size="icon" variant="ghost" title="Copier le code" aria-label={`Copier le code de ${r.name}`} onClick={() => navigator.clipboard.writeText(r.code).then(() => toast.success("Code copié"))}>
-                        <Copy />
-                      </Button>
-                      <Button size="sm" variant="secondary" disabled={deleting !== null} onClick={() => toggle({ data: { admin, code: r.code, active: !r.active } }).then(refresh).catch(() => setErr("Modification impossible, réessayez."))}
-                        className={r.active ? "bg-success text-success-foreground" : "bg-muted text-muted-foreground"}>{r.active ? "Actif" : "Désactivé"}</Button>
-                      <Button size="icon" variant="ghost" className="text-destructive" disabled={deleting !== null} title="Supprimer le code" aria-label={`Supprimer le code de ${r.name}`} onClick={() => removeCode(r.code, r.name)}>
-                        <Trash2 className={deleting === r.code ? "animate-pulse" : ""} />
-                      </Button>
+                <div id={`access-code-category-${category.id}`} hidden={!expanded} className="space-y-2 border-t p-3">
+                  {categoryRows.map((r) => (
+                    <div key={r.code} className="flex flex-col items-stretch gap-2 rounded-xl bg-muted/60 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 break-words"><p className="heading-gradient font-semibold">{r.name}</p><p className="text-xs text-muted-foreground">{CODE_ROLE_LABELS[r.role] ?? r.role} · {r.code}</p></div>
+                      <div className="flex w-full shrink-0 items-center justify-end gap-1 sm:w-auto">
+                        <Button size="icon" variant="ghost" title="Copier le code" aria-label={`Copier le code de ${r.name}`} onClick={() => navigator.clipboard.writeText(r.code).then(() => toast.success("Code copié"))}>
+                          <Copy />
+                        </Button>
+                        <Button size="sm" variant="secondary" disabled={deleting !== null} onClick={() => toggle({ data: { admin, code: r.code, active: !r.active } }).then(refresh).catch(() => setErr("Modification impossible, réessayez."))}
+                          className={r.active ? "bg-success text-success-foreground" : "bg-muted text-muted-foreground"}>{r.active ? "Actif" : "Désactivé"}</Button>
+                        <Button size="icon" variant="ghost" className="text-destructive" disabled={deleting !== null} title="Supprimer le code" aria-label={`Supprimer le code de ${r.name}`} onClick={() => removeCode(r.code, r.name)}>
+                          <Trash2 className={deleting === r.code ? "animate-pulse" : ""} />
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          );
-        })}
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
       </Card>
     </>
   );
