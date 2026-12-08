@@ -2581,21 +2581,23 @@ function RestaurantDesk({
 
   return (
     <>
-      <Card title={`Commandes entrantes (${orders.filter((o) => o.statut_preparation === "recue").length})`}>
-        {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
+      <div className="mb-3 space-y-2">
         {role !== "restaurateur_equipe" && (
           <button onClick={async () => {
             setBusy("open");
             try { await toggleOpen({ data: { code, open: !open } }); setOpen(!open); toast.success(open ? "Restaurant fermé" : "Restaurant ouvert"); }
             catch (error) { toast.error(error instanceof Error ? error.message : "Modification impossible"); }
             finally { setBusy(null); }
-          }} className={`mb-3 w-full rounded-xl py-2.5 font-bold ${open ? "bg-success text-success-foreground" : "bg-muted"}`}>
+          }} className={`w-full rounded-xl py-2.5 font-bold ${open ? "bg-success text-success-foreground" : "bg-muted"}`}>
             {open ? "Restaurant ouvert" : "Restaurant fermé"}
           </button>
         )}
-        <Button className="mb-3 w-full" onClick={() => setOrdering(true)}>
+        <Button className="w-full" onClick={() => setOrdering(true)}>
           <Plus className="size-4" /> Passer une commande
         </Button>
+      </div>
+      <Card title={`Commandes entrantes (${orders.filter((o) => o.statut_preparation === "recue").length})`}>
+        {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
         {orders.some((order) => !["annulee", "livree", "payee", "cloturee"].includes(order.status)) && (
           <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Pour demander l’annulation d’une commande, appelez l’administrateur. Aucune commande ne peut être annulée depuis cet espace.</p>
         )}
