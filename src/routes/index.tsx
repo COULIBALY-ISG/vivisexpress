@@ -2991,7 +2991,7 @@ function AdminCodes({ admin }: { admin: string }) {
                 : (category.roles as readonly string[]).includes(row.role))
               .sort((a, b) => a.name.localeCompare(b.name, "fr"));
             if (categoryRows.length === 0) return null;
-            const expanded = !collapsedCategories[category.id];
+            const expanded = collapsedCategories[category.id] === false;
             return (
               <section key={category.id} className="overflow-hidden rounded-2xl border border-primary/15 bg-card shadow-sm">
                 <button
