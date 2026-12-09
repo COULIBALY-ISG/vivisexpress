@@ -118,7 +118,7 @@ import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
-import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X, type LucideIcon } from "lucide-react";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -139,7 +139,7 @@ export const Route = createFileRoute("/")({
   component: App,
 });
 
-function WhatsAppSupportLink({ phoneNumber, message, children, className }: { phoneNumber: string; message: string; children: string; className: string }) {
+function WhatsAppSupportLink({ phoneNumber, message, children, className }: { phoneNumber: string; message: string; children: React.ReactNode; className: string }) {
   const number = phoneNumber.replace(/\D/g, "");
   if (!number) return null;
   return (
@@ -579,6 +579,7 @@ type RestaurantProfile = {
   adresse: string | null;
   repere: string | null;
   telephone: string | null;
+  horaires: unknown;
   ouvert: boolean;
 };
 const RESTAURANT_MENU_CATEGORY_GROUPS = [
@@ -2403,7 +2404,7 @@ function RestaurantDesk({
 
   if (tab === "restaurant-profile") {
     return (
-      <Card title="Profil public du restaurant">
+      <Card title="Informations du restaurant">
         <p className="mb-4 text-sm text-muted-foreground">
           Ces informations et votre logo seront visibles par les clients.
         </p>
@@ -4359,7 +4360,17 @@ async function showForegroundPush(payload: import("firebase/messaging").MessageP
 
 function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role; name: string; code: string }; store: Store; onLogout: () => void; onUserNameChange: (name: string) => void }) {
   const tabs = TABS[user.role];
+  const navigationTabs = user.role === "restaurateur"
+    ? [
+        { id: "restaurant-commandes", label: "Commandes", icon: ClipboardList },
+        { id: "restaurant-menu", label: "Menu", icon: ShoppingBag },
+        { id: "historique", label: "Historique", icon: History },
+        { id: "restaurant-profile", label: "Profil", icon: Settings },
+      ]
+    : tabs;
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
+  const restaurantProfileTabSelected = user.role === "restaurateur"
+    && ["restaurant-profile", "restaurant-clients", "restaurant-sales"].includes(tab);
   const [welcomeVisible, setWelcomeVisible] = useState(true);
   useEffect(() => {
     setWelcomeVisible(true);
@@ -5131,7 +5142,12 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           </section>
         )}
         {tab === "restaurants" && <AdminRestaurants admin={user.code} />}
-        {tab === "restaurant-clients" && (user.role === "restaurateur" || user.role === "restaurateur_equipe") && <AddressBook code={user.code} title="Clients fréquents" />}
+        {tab === "restaurant-clients" && (user.role === "restaurateur" || user.role === "restaurateur_equipe") && (
+          <section className="space-y-3">
+            {user.role === "restaurateur" && <Button variant="outline" onClick={() => setTab("restaurant-profile")} className="w-full justify-start"><ChevronRight className="size-4 rotate-180" />Retour au profil</Button>}
+            <AddressBook code={user.code} title="Clients fréquents" />
+          </section>
+        )}
         {tab === "stats" && user.role !== "client" && user.role !== "admin" && (user.role === "livreur" ? <DriverStats store={store} code={user.code} /> : <Stats store={store} walletSummary={walletSummary} />)}
         {tab === "factures" && <Invoices store={store} />}
         {tab === "stocks" && <Inventory products={store.products} depots={store.depots} code={user.code} only={user.role === "fournisseur" ? "d2" : undefined} loading={store.inventoryLoading} error={store.inventoryError} refresh={refreshInventory} />}
@@ -5141,6 +5157,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           await Promise.all([refresh(), refreshWallets()]);
         }} />}
         {tab === "api" && <ApiPanel />}
+        {tab === "restaurant-sales" && user.role === "restaurateur" && <Button variant="outline" onClick={() => setTab("restaurant-profile")} className="mb-3 w-full justify-start"><ChevronRight className="size-4 rotate-180" />Retour au profil</Button>}
         {(tab === "restaurant-commandes" || tab === "restaurant-menu" || tab === "restaurant-sales" || tab === "restaurant-profile") && (
           <RestaurantDesk
             code={user.code}
@@ -5153,6 +5170,30 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         )}
         {tab === "restaurant-profile" && user.role === "restaurateur" && (
           <section aria-label="Préférences et compte" className="mt-4 space-y-3">
+            <RestaurantHoursSettings
+              code={user.code}
+              profile={restaurantProfile}
+              onSaved={(hours) => setRestaurantProfile((current) => current ? { ...current, horaires: hours } : current)}
+            />
+            <button type="button" onClick={() => setTab("restaurant-sales")} className="flex min-h-[76px] w-full items-center gap-3 rounded-2xl border bg-card px-4 py-3 text-left shadow-sm transition-colors hover:bg-muted/60">
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-secondary text-secondary-foreground"><Wallet className="size-5" aria-hidden="true" /></span>
+              <span className="min-w-0 flex-1"><span className="block font-semibold">Portefeuille</span><span className="block text-sm text-muted-foreground">Solde et retraits</span></span>
+              <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs font-bold text-success">Voir le solde</span>
+              <ChevronRight className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </button>
+            <button type="button" onClick={() => setTab("restaurant-clients")} className="flex min-h-[76px] w-full items-center gap-3 rounded-2xl border bg-card px-4 py-3 text-left shadow-sm transition-colors hover:bg-muted/60">
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-secondary text-secondary-foreground"><UsersRound className="size-5" aria-hidden="true" /></span>
+              <span className="min-w-0 flex-1"><span className="block font-semibold">Clients</span><span className="block text-sm text-muted-foreground">Liste et historique des clients</span></span>
+              <ChevronRight className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </button>
+            <WhatsAppSupportLink
+              phoneNumber={whatsAppSupport?.enabled ? whatsAppSupport.phoneNumber : ""}
+              message={whatsAppSupport?.greeting.trim() || "Bonjour, j'ai besoin d'aide concernant mon restaurant."}
+              className="flex min-h-[68px] w-full items-center gap-3 rounded-2xl border bg-card px-4 py-3 text-left text-foreground shadow-sm transition-colors hover:bg-muted/60"
+            >
+              <span><span className="block font-semibold">Contacter le service client</span><span className="block text-sm text-muted-foreground">Assistance via WhatsApp</span></span>
+              <ChevronRight className="ml-auto size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </WhatsAppSupportLink>
             <div className="flex items-center justify-between gap-4 rounded-3xl border bg-card p-4 shadow-sm">
               <div>
                 <h3 className="font-semibold">Apparence</h3>
@@ -5199,18 +5240,97 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
         </AccordionGroup>
       </main>
-      <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${["client", "admin"].includes(user.role) ? "max-w-[40rem] justify-between overflow-hidden" : "max-w-[26rem] justify-start overflow-x-auto snap-x snap-mandatory"} -translate-x-1/2 gap-1 scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
+      <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${["client", "admin", "restaurateur"].includes(user.role) ? "max-w-[40rem] justify-between overflow-hidden" : "max-w-[26rem] justify-start overflow-x-auto snap-x snap-mandatory"} -translate-x-1/2 gap-1 scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
         <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
         <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/2 rounded-t-[1.75rem] bg-gradient-to-b from-background/50 to-transparent" />
-        {tabs.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={tab === t.id} className={`shell-nav-button relative flex ${["client", "admin"].includes(user.role) ? "min-w-0 flex-1 px-1 text-[10px]" : "min-w-[4rem] shrink-0 snap-center px-2 text-[11px]"} flex-col items-center gap-0.5 whitespace-nowrap rounded-[1.25rem] py-1.5 font-semibold transition-all duration-300 ${tab === t.id ? "shell-nav-active bg-primary/15 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,var(--background)_80%,transparent)] ring-1 ring-primary/20" : "text-muted-foreground hover:text-foreground"}`}>
-            <t.icon className={`shell-nav-icon size-5 transition-transform duration-300 ${tab === t.id ? "scale-110" : ""}`} />{t.label}
-          </button>
-        ))}
+        {navigationTabs.map((t) => {
+          const selected = tab === t.id || (t.id === "restaurant-profile" && restaurantProfileTabSelected);
+          return (
+            <button key={t.id} onClick={() => setTab(t.id)} aria-pressed={selected} className={`shell-nav-button relative flex ${["client", "admin"].includes(user.role) ? "min-w-0 flex-1 px-1 text-[10px]" : user.role === "restaurateur" ? "min-w-0 flex-1 px-1 text-[11px] sm:text-xs" : "min-w-[4rem] shrink-0 snap-center px-2 text-[11px]"} flex-col items-center gap-0.5 whitespace-nowrap rounded-[1.25rem] py-1.5 font-semibold transition-all duration-300 ${selected ? "shell-nav-active bg-primary/15 text-primary shadow-[inset_0_1px_0_color-mix(in_oklab,var(--background)_80%,transparent)] ring-1 ring-primary/20" : "text-muted-foreground hover:text-foreground"}`}>
+              <t.icon className={`shell-nav-icon size-5 transition-transform duration-300 ${selected ? "scale-110" : ""}`} />{t.label}
+            </button>
+          );
+        })}
       </nav>
     </div>
   );
   }
+}
+
+const RESTAURANT_OPENING_DAYS = [
+  { id: "lundi", label: "Lundi" },
+  { id: "mardi", label: "Mardi" },
+  { id: "mercredi", label: "Mercredi" },
+  { id: "jeudi", label: "Jeudi" },
+  { id: "vendredi", label: "Vendredi" },
+  { id: "samedi", label: "Samedi" },
+  { id: "dimanche", label: "Dimanche" },
+] as const;
+
+type RestaurantOpeningHours = Record<(typeof RESTAURANT_OPENING_DAYS)[number]["id"], string>;
+
+function readRestaurantOpeningHours(value: unknown): RestaurantOpeningHours {
+  const stored = value && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  return Object.fromEntries(RESTAURANT_OPENING_DAYS.map(({ id }) => [
+    id,
+    typeof stored[id] === "string" ? stored[id] : "",
+  ])) as RestaurantOpeningHours;
+}
+
+function RestaurantHoursSettings({
+  code,
+  profile,
+  onSaved,
+}: {
+  code: string;
+  profile: RestaurantProfile | null;
+  onSaved: (hours: RestaurantOpeningHours) => void;
+}) {
+  const saveHours = useServerFn(setRestaurantOpen);
+  const [hours, setHours] = useState<RestaurantOpeningHours>(() => readRestaurantOpeningHours(profile?.horaires));
+  const [expanded, setExpanded] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setHours(readRestaurantOpeningHours(profile?.horaires));
+  }, [profile?.id, profile?.horaires]);
+
+  const save = async () => {
+    if (!profile) return;
+    setBusy(true);
+    try {
+      await saveHours({ data: { code, open: profile.ouvert, hours } });
+      onSaved(hours);
+      toast.success("Horaires d’ouverture enregistrés");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible d’enregistrer les horaires");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const configuredDays = RESTAURANT_OPENING_DAYS.filter(({ id }) => hours[id].trim()).length;
+
+  return (
+    <section className="overflow-hidden rounded-2xl border bg-card shadow-sm">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)} className="flex min-h-[76px] w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-muted/60">
+        <span className="grid size-10 shrink-0 place-items-center rounded-full bg-secondary text-secondary-foreground"><Clock3 className="size-5" aria-hidden="true" /></span>
+        <span className="min-w-0 flex-1"><span className="block font-semibold">Horaires d’ouverture</span><span className="block text-sm text-muted-foreground">{configuredDays ? `${configuredDays} jour${configuredDays > 1 ? "s" : ""} configuré${configuredDays > 1 ? "s" : ""}` : "Configurer les heures d’ouverture et de fermeture"}</span></span>
+        <ChevronDown className={`size-5 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`} aria-hidden="true" />
+      </button>
+      {expanded && <div className="space-y-3 border-t px-4 py-4">
+        <p className="text-xs text-muted-foreground">Indiquez les horaires du restaurant, ou écrivez « Fermé » pour un jour sans service.</p>
+        <div className="space-y-2">
+          {RESTAURANT_OPENING_DAYS.map(({ id, label }) => <label key={id} className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-2 text-sm font-medium">
+            <span>{label}</span>
+            <input aria-label={`Horaires du ${label.toLowerCase()}`} value={hours[id]} onChange={(event) => setHours((current) => ({ ...current, [id]: event.target.value }))} placeholder="09:00 - 22:00 ou Fermé" maxLength={40} className="min-w-0 rounded-xl border bg-background px-3 py-2 text-sm" />
+          </label>)}
+        </div>
+        <Button disabled={!profile || busy} onClick={() => void save()} className="w-full">{busy ? "Enregistrement…" : "Enregistrer les horaires"}</Button>
+      </div>}
+    </section>
+  );
 }
 
 function DriverAlarm({ store, session }: { store: Store; session: Session }) {
