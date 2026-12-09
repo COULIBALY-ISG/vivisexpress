@@ -7272,6 +7272,7 @@ function DeliveryClosureDialog({ order, session, onDismiss }: { order: Order; se
   const [emotion, setEmotion] = useState(0);
   const [stars, setStars] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [mealReviewError, setMealReviewError] = useState("");
   const emotions = [
     { rating: 1, face: "😞", label: "Pas satisfait" },
     { rating: 2, face: "😕", label: "Peut mieux faire" },
@@ -7281,7 +7282,8 @@ function DeliveryClosureDialog({ order, session, onDismiss }: { order: Order; se
   ];
   const phoneHref = telephoneLink(driver?.phone ?? null);
   const submitMealReview = async () => {
-    if (!order.dbId || !order.restaurantId || !emotion) return;
+    if (!order.dbId || !emotion) return;
+    setMealReviewError("");
     setBusy(true);
     try {
       await saveMealReview({ data: {
@@ -7295,7 +7297,9 @@ function DeliveryClosureDialog({ order, session, onDismiss }: { order: Order; se
       setStep("driver");
       void session.refresh();
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Impossible d’enregistrer votre avis");
+      const message = error instanceof Error ? error.message : "Impossible d’enregistrer votre avis";
+      setMealReviewError(message);
+      toast.error(message);
     } finally { setBusy(false); }
   };
   const submitDriverReview = async () => {
@@ -7323,8 +7327,9 @@ function DeliveryClosureDialog({ order, session, onDismiss }: { order: Order; se
         {step === "meal" && <div className="space-y-5">
           <div><DialogTitle className="text-xl">Quel est votre avis sur ce repas ?</DialogTitle><DialogDescription className="mt-1">Choisissez l’émotion qui correspond le mieux à votre expérience.</DialogDescription></div>
           <div className="grid grid-cols-5 gap-2" role="group" aria-label="Émotion sur le repas">
-            {emotions.map((item) => <button key={item.rating} type="button" aria-label={item.label} aria-pressed={emotion === item.rating} onClick={() => setEmotion(item.rating)} className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-2xl border text-3xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${emotion === item.rating ? "border-success bg-success/10" : "bg-card hover:bg-muted"}`}><span aria-hidden="true">{item.face}</span><span className="text-[10px] font-semibold text-foreground">{item.label}</span></button>)}
+            {emotions.map((item) => <button key={item.rating} type="button" aria-label={item.label} aria-pressed={emotion === item.rating} onClick={() => { setEmotion(item.rating); setMealReviewError(""); }} className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-2xl border text-3xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${emotion === item.rating ? "border-success bg-success/10" : "bg-card hover:bg-muted"}`}><span aria-hidden="true">{item.face}</span><span className="text-[10px] font-semibold text-foreground">{item.label}</span></button>)}
           </div>
+          {mealReviewError && <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{mealReviewError}</p>}
           <div className="grid grid-cols-2 gap-2"><Button variant="outline" className="min-h-11" disabled={busy} onClick={onDismiss}>Annuler</Button><Button className="min-h-11" disabled={busy || !emotion} onClick={() => void submitMealReview()}>{busy ? "Enregistrement…" : "Valider"}</Button></div>
         </div>}
         {step === "driver" && <div className="space-y-5">

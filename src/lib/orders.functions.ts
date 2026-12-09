@@ -1073,15 +1073,9 @@ export const rateRestaurantOrder = createServerFn({ method: "POST" })
       .eq("client_code", me.code);
     if (existingError) throw new Error("Impossible de vérifier les avis déjà enregistrés");
     const existingDishIds = new Set((existing ?? []).map((review) => review.dish_id));
-    if (data.restaurantRating !== undefined && existingDishIds.has(null)) {
-      throw new Error("Votre avis sur ce restaurant est déjà enregistré");
-    }
-    if (data.dishes.some((dish) => existingDishIds.has(dish.dishId))) {
-      throw new Error("Un avis pour ce plat est déjà enregistré");
-    }
 
     const reviews = [
-      ...(data.restaurantRating === undefined ? [] : [{
+      ...(data.restaurantRating === undefined || existingDishIds.has(null) ? [] : [{
         order_id: order.id,
         client_code: me.code,
         restaurant_id: order.restaurant_id,
@@ -1089,7 +1083,7 @@ export const rateRestaurantOrder = createServerFn({ method: "POST" })
         rating: data.restaurantRating,
         review: data.restaurantReview || null,
       }]),
-      ...data.dishes.map((dish) => ({
+      ...data.dishes.filter((dish) => !existingDishIds.has(dish.dishId)).map((dish) => ({
         order_id: order.id,
         client_code: me.code,
         restaurant_id: order.restaurant_id!,
@@ -1098,10 +1092,31 @@ export const rateRestaurantOrder = createServerFn({ method: "POST" })
         review: dish.review || null,
       })),
     ];
-    const { error: insertError } = await me.db.from("restaurant_reviews").insert(reviews);
-    if (insertError) {
-      if (insertError.code === "23505") throw new Error("Un de ces avis a déjà été enregistré");
-      throw new Error("Impossible d'enregistrer les avis");
+    let savedDishIds = existingDishIds;
+    if (reviews.length) {
+      const { error: insertError } = await me.db.from("restaurant_reviews").insert(reviews);
+      if (insertError && insertError.code !== "23505") {
+        throw new Error("Impossible d'enregistrer les avis");
+      }
+      if (insertError?.code === "23505") {
+        const { data: confirmed, error: confirmError } = await me.db.from("restaurant_reviews")
+          .select("dish_id")
+          .eq("order_id", order.id)
+          .eq("client_code", me.code);
+        if (confirmError) throw new Error("Impossible de vérifier les avis enregistrés");
+        savedDishIds = new Set((confirmed ?? []).map((review) => review.dish_id));
+        if (
+          (data.restaurantRating !== undefined && !savedDishIds.has(null))
+          || data.dishes.some((dish) => !savedDishIds.has(dish.dishId))
+        ) {
+          throw new Error("Impossible d'enregistrer les avis");
+        }
+      } else {
+        for (const review of reviews) savedDishIds.add(review.dish_id);
+      }
     }
-    return { restaurantSaved: data.restaurantRating !== undefined, dishesSaved: data.dishes.map((dish) => dish.dishId) };
+    return {
+      restaurantSaved: data.restaurantRating !== undefined && savedDishIds.has(null),
+      dishesSaved: data.dishes.map((dish) => dish.dishId).filter((dishId) => savedDishIds.has(dishId)),
+    };
   });
