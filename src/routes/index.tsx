@@ -59,6 +59,7 @@ import { ThemeToggle, useAppTheme } from "@/components/app-theme";
 import { PublicHomeDecorations } from "@/components/public-home-decorations";
 import { PublicHeroSlogan } from "@/components/public-hero-slogan";
 import { PublicServices } from "@/components/public-services";
+import { StartupSplash } from "@/components/startup-splash";
 import { AccordionGroup, AccordionSection } from "@/components/accordion-section";
 import { RotatingFoodImage } from "@/components/rotating-food-image";
 import { ClientAccountAuth } from "@/components/client-account-auth";
@@ -223,6 +224,8 @@ function App() {
 
   useEffect(() => {
     let active = true;
+    let splashTimer: number | undefined;
+    const splashStartedAt = performance.now();
     const restoreSession = async () => {
       const { data, error } = await supabase.auth.getSession();
       if (error) throw error;
@@ -254,15 +257,20 @@ function App() {
         toast.error(message);
       })
       .finally(() => {
-        if (active) setChecking(false);
+        if (!active) return;
+        const remainingSplashTime = Math.max(0, 1200 - (performance.now() - splashStartedAt));
+        splashTimer = window.setTimeout(() => {
+          if (active) setChecking(false);
+        }, remainingSplashTime);
       });
 
     return () => {
       active = false;
+      if (splashTimer !== undefined) window.clearTimeout(splashTimer);
     };
   }, [login, resolveAccount]);
 
-  if (checking) return <div className="min-h-screen bg-hero" />;
+  if (checking) return <StartupSplash />;
   if (!user) {
     const openLogin = (mode: LoginStartMode) => {
       setStartupError("");
