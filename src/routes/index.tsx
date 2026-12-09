@@ -2055,6 +2055,7 @@ function RestaurantDesk({
   whatsAppSupportPhone,
   whatsAppGreeting,
   onProfileUpdated,
+  onOpenHours,
 }: {
   code: string;
   role: Role;
@@ -2062,6 +2063,7 @@ function RestaurantDesk({
   whatsAppSupportPhone: string;
   whatsAppGreeting: string;
   onProfileUpdated?: (profile: RestaurantProfile) => void;
+  onOpenHours: () => void;
 }) {
   const loadOrders = useServerFn(listRestaurantOrders);
   const verifyPayment = useServerFn(confirmRestaurantPayment);
@@ -2072,7 +2074,6 @@ function RestaurantDesk({
   const loadPlacedOrders = useServerFn(listRestaurantPlacedOrders);
   const updateProfile = useServerFn(saveRestaurantProfile);
   const act = useServerFn(restaurantAction);
-  const toggleOpen = useServerFn(setRestaurantOpen);
   const saveDish = useServerFn(saveRestaurantDish);
   const setDishArchived = useServerFn(setRestaurantDishArchived);
   const toggleDish = useServerFn(setRestaurantDishAvailable);
@@ -2111,7 +2112,6 @@ function RestaurantDesk({
     phone: "",
   });
   const [restaurantLogo, setRestaurantLogo] = useState<CompressedDishPhoto | null>(null);
-  const [open, setOpen] = useState(false);
   const [menuImportOpen, setMenuImportOpen] = useState(false);
   const [ordering, setOrdering] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -2307,7 +2307,6 @@ function RestaurantDesk({
     loadProfile({ data: { code } }).then((profile) => {
       setRestaurantProfile(profile);
       onProfileUpdated?.(profile);
-      setOpen(profile.ouvert);
       setProfileForm({
         name: profile.nom,
         description: profile.description ?? "",
@@ -3143,18 +3142,13 @@ function RestaurantDesk({
 
   return (
     <>
-      <div className="mb-3 space-y-2">
+      <div className={`mb-3 grid gap-2 ${role === "restaurateur_equipe" ? "grid-cols-1" : "grid-cols-2"}`}>
         {role !== "restaurateur_equipe" && (
-          <button onClick={async () => {
-            setBusy("open");
-            try { await toggleOpen({ data: { code, open: !open } }); setOpen(!open); toast.success(open ? "Restaurant fermé" : "Restaurant ouvert"); }
-            catch (error) { toast.error(error instanceof Error ? error.message : "Modification impossible"); }
-            finally { setBusy(null); }
-          }} className={`w-full rounded-xl py-2.5 font-bold ${open ? "bg-success text-success-foreground" : "bg-muted"}`}>
-            {open ? "Restaurant ouvert" : "Restaurant fermé"}
+          <button type="button" onClick={onOpenHours} className="flex min-h-12 items-center justify-center gap-2 rounded-full border border-border bg-card/80 px-3 text-sm font-semibold text-foreground shadow-sm transition-colors hover:bg-muted/70">
+            <Clock3 className="size-5" aria-hidden="true" /> Horaires
           </button>
         )}
-        <Button className="w-full" onClick={() => setOrdering(true)}>
+        <Button className="min-h-12 w-full whitespace-nowrap rounded-full px-2 text-xs sm:px-4 sm:text-sm" onClick={() => setOrdering(true)}>
           <Plus className="size-4" /> Passer une commande
         </Button>
       </div>
@@ -4369,6 +4363,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       ]
     : tabs;
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
+  const [restaurantHoursShortcut, setRestaurantHoursShortcut] = useState(false);
   const restaurantProfileTabSelected = user.role === "restaurateur"
     && ["restaurant-profile", "restaurant-clients", "restaurant-sales"].includes(tab);
   const [welcomeVisible, setWelcomeVisible] = useState(true);
@@ -5166,6 +5161,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             whatsAppSupportPhone={whatsAppSupport?.enabled ? whatsAppSupport.phoneNumber : ""}
             whatsAppGreeting={whatsAppSupport?.greeting.trim() || "Bonjour, j'ai besoin d'aide concernant ma commande."}
             onProfileUpdated={setRestaurantProfile}
+            onOpenHours={() => { setRestaurantHoursShortcut(true); setTab("restaurant-profile"); }}
           />
         )}
         {tab === "restaurant-profile" && user.role === "restaurateur" && (
@@ -5173,6 +5169,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             <RestaurantHoursSettings
               code={user.code}
               profile={restaurantProfile}
+              expandRequest={restaurantHoursShortcut}
+              onExpandRequestHandled={() => setRestaurantHoursShortcut(false)}
               onSaved={(hours) => setRestaurantProfile((current) => current ? { ...current, horaires: hours } : current)}
             />
             <button type="button" onClick={() => setTab("restaurant-sales")} className="flex min-h-[76px] w-full items-center gap-3 rounded-2xl border bg-card px-4 py-3 text-left shadow-sm transition-colors hover:bg-muted/60">
@@ -5312,10 +5310,14 @@ function serializeRestaurantOpeningHours(hours: RestaurantHoursForm): Restaurant
 function RestaurantHoursSettings({
   code,
   profile,
+  expandRequest,
+  onExpandRequestHandled,
   onSaved,
 }: {
   code: string;
   profile: RestaurantProfile | null;
+  expandRequest: boolean;
+  onExpandRequestHandled: () => void;
   onSaved: (hours: RestaurantOpeningHours) => void;
 }) {
   const saveHours = useServerFn(setRestaurantOpen);
@@ -5327,6 +5329,12 @@ function RestaurantHoursSettings({
   useEffect(() => {
     setHours(readRestaurantOpeningHours(profile?.horaires));
   }, [profile?.id, profile?.horaires]);
+
+  useEffect(() => {
+    if (!expandRequest) return;
+    setExpanded(true);
+    onExpandRequestHandled();
+  }, [expandRequest, onExpandRequestHandled]);
 
   const save = async () => {
     if (!profile) return;
