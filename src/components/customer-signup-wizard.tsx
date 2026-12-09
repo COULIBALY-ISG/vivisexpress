@@ -368,7 +368,7 @@ export function CustomerSignupWizard({
         else void closeSignup();
       }
     }}>
-      <DialogContent className="signup-wizard-dialog flex h-[100dvh] max-h-[100dvh] max-w-none flex-col overflow-y-auto rounded-none border-0 p-0 sm:h-auto sm:max-h-[92dvh] sm:max-w-2xl sm:rounded-3xl sm:border">
+      <DialogContent className="signup-wizard-dialog flex max-h-[92dvh] w-[min(calc(100vw-2rem),42rem)] max-w-[42rem] flex-col overflow-y-auto rounded-3xl border p-0">
         <DialogTitle className="sr-only">{dialogTitle}</DialogTitle>
         <DialogDescription className="sr-only">
           Inscription VIVIS en sept écrans : découverte, compte, adresse, puis code client.

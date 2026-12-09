@@ -837,3 +837,23 @@ h3 {
 #lovable-badge {
   display: none !important;
 }
+
+.signup-wizard-dialog {
+  width: min(calc(100vw - 2rem), 42rem) !important;
+  max-width: 42rem !important;
+  height: auto !important;
+  max-height: 92dvh !important;
+  border-radius: 1.5rem !important;
+  border-width: 1px !important;
+}
+
+@media (max-width: 639px) {
+  .signup-wizard-dialog {
+    width: 100vw !important;
+    max-width: none !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+}
