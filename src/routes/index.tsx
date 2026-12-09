@@ -4990,6 +4990,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         <div className="mx-4 mt-4 rounded-2xl bg-accent p-3 text-sm font-semibold text-accent-foreground">⚠ Seuil critique — {store.alerts[0]}</div>
       )}
       {user.role === "client" && <RestaurantReviewReminder orders={store.orders} session={session} />}
+      {user.role === "client" && <ClientDeliveryClosureFlow orders={store.orders} session={session} />}
       <main className="space-y-4 p-4">
         <div hidden={!welcomeVisible || (user.role === "client" && tab === "commander")} className="rounded-2xl border bg-card p-4 shadow-sm">
           <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
@@ -7408,7 +7409,6 @@ function ClientTrack({ store, session }: { store: Store; session: Session }) {
           <RateOrder o={o} session={session} />
         </div>
       ))}
-      <ClientDeliveryClosureFlow orders={store.orders} session={session} />
     </Card>
   );
 }
