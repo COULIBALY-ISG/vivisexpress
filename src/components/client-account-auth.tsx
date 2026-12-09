@@ -45,7 +45,7 @@ export function ClientAccountAuth({
   onAuthenticated: (user: AuthenticatedClient) => void;
 }) {
   const resolveAccount = useServerFn(ensureCustomerAccount);
-  const [view, setView] = useState<AccountView>(initialView);
+  const [view] = useState<AccountView>(initialView);
   const [method, setMethod] = useState<AccountMethod>("email");
   const [familyName, setFamilyName] = useState("");
   const [givenName, setGivenName] = useState("");
@@ -210,13 +210,6 @@ export function ClientAccountAuth({
     } finally {
       setBusy(false);
     }
-  };
-
-  const changeView = (nextView: AccountView) => {
-    setView(nextView);
-    setOtpSent(false);
-    setOtp("");
-    resetFeedback();
   };
 
   const changeMethod = (nextMethod: AccountMethod) => {
@@ -437,13 +430,6 @@ export function ClientAccountAuth({
         </p>
       )}
 
-      <button
-        type="button"
-        onClick={() => changeView(view === "signup" ? "login" : "signup")}
-        className="mt-4 w-full py-2 text-sm font-semibold text-primary"
-      >
-        {view === "signup" ? "J’ai déjà un compte" : "Créer un compte client"}
-      </button>
     </section>
   );
 }

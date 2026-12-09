@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { Camera, UserRound } from "lucide-react";
+import { Camera, Check, Copy, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -81,6 +81,7 @@ export function ClientProfilePage({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savingPhoto, setSavingPhoto] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
   const [error, setError] = useState("");
 
   const refresh = useCallback(async () => {
@@ -138,6 +139,27 @@ export function ClientProfilePage({
     }
   };
 
+  const copyCode = async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+      } else {
+        const input = document.createElement("textarea");
+        input.value = code;
+        input.style.position = "fixed";
+        input.style.opacity = "0";
+        document.body.append(input);
+        input.select();
+        document.execCommand("copy");
+        input.remove();
+      }
+      setCodeCopied(true);
+      toast.success("Code VIVIS copié");
+    } catch {
+      setError("Copie impossible. Vous pouvez sélectionner le code pour le copier.");
+    }
+  };
+
   return (
     <section className="rounded-3xl border bg-card p-5 text-card-foreground shadow-soft sm:p-6">
       <div className="mb-5">
@@ -175,6 +197,17 @@ export function ClientProfilePage({
               {savingPhoto ? "Envoi de la photo…" : profile.photoUrl ? "Changer ma photo" : "Ajouter ma photo"}
             </Button>
             <p className="text-center text-xs text-muted-foreground">JPG, PNG ou WebP · jusqu’à 12 Mo avant compression</p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/20 bg-primary/5 p-4">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Mon Code VIVIS</p>
+              <p className="mt-1 select-all font-mono text-lg font-extrabold tracking-wider text-primary">{code}</p>
+            </div>
+            <Button type="button" variant="outline" onClick={() => void copyCode()}>
+              {codeCopied ? <Check className="size-4" /> : <Copy className="size-4" />}
+              {codeCopied ? "Copié" : "Copier le code"}
+            </Button>
           </div>
 
           <form onSubmit={(event) => void submit(event)} className="space-y-4">

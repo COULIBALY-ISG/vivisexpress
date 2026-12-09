@@ -64,6 +64,7 @@ import { AccordionGroup, AccordionSection } from "@/components/accordion-section
 import { RotatingFoodImage } from "@/components/rotating-food-image";
 import { ClientAccountAuth } from "@/components/client-account-auth";
 import { ClientProfilePage } from "@/components/client-profile";
+import { CustomerSignupWizard } from "@/components/customer-signup-wizard";
 import { getCustomerProfile } from "@/lib/customer-profile.functions";
 import { Inventory } from "@/components/inventory";
 import { MenuImportDialog } from "@/components/menu-import-dialog";
@@ -156,7 +157,7 @@ function WhatsAppSupportLink({ phoneNumber, message, children, className }: { ph
 
 type Store = ReturnType<typeof useStore>;
 type AppUser = { role: Role; name: string; code: string; accountAuthenticated?: true };
-type LoginStartMode = "account-login" | "account-signup" | "code";
+type LoginStartMode = "account-login" | "code";
 
 function requestErrorMessage(reason: unknown, fallback: string) {
   if (!(reason instanceof Error)) return fallback;
@@ -217,6 +218,8 @@ function App() {
   const [user, setUser] = useState<AppUser | null>(null);
   const [checking, setChecking] = useState(true);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [signupOpen, setSignupOpen] = useState(false);
+  const [signupResume, setSignupResume] = useState(false);
   const [loginStartMode, setLoginStartMode] = useState<LoginStartMode>("account-login");
   const [startupError, setStartupError] = useState("");
   const login = useServerFn(loginWithCode);
@@ -231,6 +234,13 @@ function App() {
       if (error) throw error;
 
       if (data.session) {
+        if (localStorage.getItem("vivis_signup_pending") === "true") {
+          if (active) {
+            setSignupResume(true);
+            setSignupOpen(true);
+          }
+          return;
+        }
         const account = await resolveAccount({ data: { accessToken: data.session.access_token } });
         if (active) {
           localStorage.removeItem("vivis_code");
@@ -277,11 +287,34 @@ function App() {
       setLoginStartMode(mode);
       setLoginOpen(true);
     };
+    if (signupOpen) {
+      return (
+        <CustomerSignupWizard
+          open
+          resume={signupResume}
+          onOpenChange={(open) => {
+            setSignupOpen(open);
+            if (!open) setSignupResume(false);
+          }}
+          onSwitchToLogin={() => openLogin("account-login")}
+          onAuthenticated={(account) => {
+            localStorage.removeItem("vivis_code");
+            setUser(account);
+            setSignupOpen(false);
+            setSignupResume(false);
+            toast.success(`Bienvenue ${account.name} !`, { description: WELCOME.client });
+          }}
+        />
+      );
+    }
     if (!loginOpen) {
       return (
         <PublicHome
           onLogin={() => openLogin("account-login")}
-          onSignup={() => openLogin("account-signup")}
+          onSignup={() => {
+            setSignupResume(false);
+            setSignupOpen(true);
+          }}
           onCodeLogin={() => openLogin("code")}
         />
       );
@@ -3189,7 +3222,7 @@ function Login({
         </div>
         {accessMode === "account" ? (
           <ClientAccountAuth
-            initialView={initialMode === "account-signup" ? "signup" : "login"}
+            initialView="login"
             initialError={initialError}
             onAuthenticated={onLogin}
           />
