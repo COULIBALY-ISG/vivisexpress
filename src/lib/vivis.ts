@@ -80,6 +80,7 @@ export type Order = {
   rating?: number | null;
   review?: string | null;
   restaurantId?: string | null;
+  restaurantDeliveredAt?: string | null;
   restaurantItems?: { dishId: string; name: string; quantity: number }[];
   restaurantReviews?: { dishId: string | null; rating: number; review: string | null }[];
   refusals?: { driver: string; reason: string; at: string }[];

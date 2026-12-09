@@ -110,13 +110,14 @@ import {
   setRestaurantDishAvailable,
   setRestaurantOptionAvailable,
   setRestaurantOpen,
+  toggleRestaurantDishLike,
   updateRestaurantAdmin,
 } from "@/lib/restaurant.functions";
 import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
-import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X, type LucideIcon } from "lucide-react";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -517,6 +518,12 @@ type RestaurantDish = {
   disponible: boolean;
   temps_preparation: number;
   options: RestaurantOption[];
+  orderCount: number;
+  ratingCount: number;
+  averageRating: number | null;
+  likeCount: number;
+  likedByMe: boolean;
+  categoryRank: number;
 };
 type RestaurantMenu = {
   categories: { id: string; nom: string; ordre: number }[];
@@ -742,6 +749,87 @@ function toLocalDateTimeInput(value: string) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
+function DishRatingSummary({ dish }: { dish: Pick<RestaurantDish, "averageRating" | "ratingCount" | "orderCount" | "categoryRank"> }) {
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold">
+      {dish.ratingCount >= 3 ? (
+        <span className="text-amber-700" aria-label={`${dish.averageRating?.toFixed(1) ?? "0.0"} sur 5, ${dish.ratingCount} avis`}>
+          <span aria-hidden="true">★</span> {dish.averageRating?.toFixed(1) ?? "0.0"}
+          <span className="ml-1 font-medium text-muted-foreground">({dish.ratingCount})</span>
+        </span>
+      ) : (
+        <>
+          <span className="rounded-full bg-secondary px-2 py-0.5 text-secondary-foreground">Nouveau</span>
+          {dish.ratingCount > 0 && <span className="font-medium text-muted-foreground">{dish.ratingCount} avis</span>}
+        </>
+      )}
+      {dish.orderCount > 0 && dish.categoryRank > 0 && (
+        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-primary">
+          #{dish.categoryRank}{dish.categoryRank === 1 ? " Top ventes" : ""}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function RestaurantDishSocialMeta({
+  dish,
+  code,
+  onLogin,
+  allowLike = true,
+}: {
+  dish: RestaurantDish;
+  code: string | undefined;
+  onLogin: (() => void) | undefined;
+  allowLike?: boolean;
+}) {
+  const toggleLike = useServerFn(toggleRestaurantDishLike);
+  const [liked, setLiked] = useState(dish.likedByMe);
+  const [likeCount, setLikeCount] = useState(dish.likeCount);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setLiked(dish.likedByMe);
+    setLikeCount(dish.likeCount);
+  }, [dish.id, dish.likedByMe, dish.likeCount]);
+
+  const handleLike = async () => {
+    if (!code) {
+      onLogin?.();
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await toggleLike({ data: { code, dishId: dish.id } });
+      setLiked(result.liked);
+      setLikeCount(result.likeCount);
+      window.dispatchEvent(new CustomEvent("vivis:restaurant-dish-stats-updated", { detail: { restaurantId: result.restaurantId } }));
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "Impossible d’enregistrer votre favori");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex min-w-0 items-center justify-between gap-2">
+      <DishRatingSummary dish={dish} />
+      {allowLike ? <button
+        type="button"
+        disabled={busy || (!code && !onLogin)}
+        onClick={() => void handleLike()}
+        aria-label={code ? `${liked ? "Retirer des favoris" : "Aimer"} ${dish.nom}, ${likeCount} j’aime` : `Connectez-vous pour aimer ${dish.nom}`}
+        aria-pressed={liked}
+        className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-60"
+      >
+        <Heart aria-hidden="true" className={`size-4 ${liked ? "fill-current text-rose-600" : ""}`} />
+        {likeCount}
+      </button> : <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"><Heart aria-hidden="true" className="size-4" />{likeCount}</span>}
+    </div>
+  );
+}
+
 function RestaurantBrowse({
   code,
   done,
@@ -903,6 +991,7 @@ function RestaurantBrowse({
     void loadRestaurants({ data: { code } })
       .then(setRestaurants)
       .catch((error) => setLoadError(error instanceof Error ? error.message : "Restaurants indisponibles"));
+    return undefined;
   }, [
     code,
     loadMenu,
@@ -918,6 +1007,22 @@ function RestaurantBrowse({
     ownRestaurantLandmark,
     ownRestaurantOpen,
   ]);
+  useEffect(() => {
+    const refreshDishReviews = (event: Event) => {
+      const restaurantId = (event as CustomEvent<{ restaurantId?: string }>).detail?.restaurantId;
+      if (!restaurantId) return;
+      if (selected?.id === restaurantId) {
+        void loadMenu({ data: { code, restaurantId } }).then(setMenu).catch(() => {});
+      }
+      if (code && !ownRestaurantMode) {
+        void loadShowcase({ data: { code } })
+          .then((showcase) => setShowcaseDishes(showcase.dishes))
+          .catch(() => {});
+      }
+    };
+    window.addEventListener("vivis:restaurant-dish-stats-updated", refreshDishReviews);
+    return () => window.removeEventListener("vivis:restaurant-dish-stats-updated", refreshDishReviews);
+  }, [code, loadMenu, loadShowcase, ownRestaurantMode, selected?.id]);
   const choose = async (restaurant: RestaurantSummary) => {
     setSelected(restaurant);
     setActiveMenuFamilyId("all");
@@ -1436,6 +1541,7 @@ function RestaurantBrowse({
                     </span>
                     <span className="block space-y-2 p-3">
                       <span className="block truncate text-sm font-bold">{dish.nom}</span>
+                      <span className="block"><DishRatingSummary dish={dish} /></span>
                       <span className="block truncate text-xs text-muted-foreground">{dish.restaurantName} · {dish.restaurantOpen ? "Ouvert" : "Fermé"}</span>
                       <span className="flex items-center justify-between gap-2 border-t pt-2">
                         <span className="min-w-0">
@@ -1655,6 +1761,7 @@ function RestaurantBrowse({
                               </p>
                             </div>
                           </div>
+                          <RestaurantDishSocialMeta dish={dish} code={code} onLogin={onLogin} allowLike={!ownRestaurantMode} />
                           {dish.options.length > 0 && (
                             <details className="text-xs">
                               <summary className="cursor-pointer font-semibold text-primary">Choisir mes accompagnements</summary>
@@ -4454,7 +4561,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       : ["acceptee", "chauffeur_assigne", "retiree", "livree"].includes(r.status) ? "en_livraison"
       : r.status === "annulee" ? "annulee" : "payee", fee: r.fee, driver: r.driver_name,
     goods: r.goods, description: r.description, address: r.address, lat: r.lat, lng: r.lng, kind: r.kind as Order["kind"],
-    restaurantStatus: r.statut_preparation, deliveryConfirmationCode: r.deliveryConfirmationCode,
+    restaurantStatus: r.statut_preparation, restaurantDeliveredAt: r.restaurant_delivered_at, deliveryConfirmationCode: r.deliveryConfirmationCode,
     restaurantCommission: r.commission_vivis, restaurantNet: r.part_restaurant,
     driverEarning: r.delivery_driver_amount, vivisDeliveryEarning: r.delivery_vivis_amount,
     distributorEarning: r.delivery_distributor_amount, driverSharePercent: r.delivery_driver_share_percent,
@@ -4877,6 +4984,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       {user.role === "distributeur" && store.alerts.length > 0 && (
         <div className="mx-4 mt-4 rounded-2xl bg-accent p-3 text-sm font-semibold text-accent-foreground">⚠ Seuil critique — {store.alerts[0]}</div>
       )}
+      {user.role === "client" && <RestaurantReviewReminder orders={store.orders} session={session} />}
       <main className="space-y-4 p-4">
         <div hidden={!welcomeVisible || (user.role === "client" && tab === "commander")} className="rounded-2xl border bg-card p-4 shadow-sm">
           <p className="font-bold">Bienvenue <span className="heading-gradient">{user.name}</span> 👋</p>
@@ -5960,7 +6068,8 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
 function RateOrder({ o, session }: { o: Order; session: Session }) {
   const rate = useServerFn(rateOrder);
   const [stars, setStars] = useState(0); const [text, setText] = useState(""); const [busy, setBusy] = useState(false);
-  if (o.status !== "payee" || !o.dbId) return null;
+  const deliveredRestaurant = o.kind === "restaurant" && o.restaurantStatus === "livree";
+  if ((!deliveredRestaurant && (o.kind === "restaurant" || o.status !== "payee")) || !o.dbId) return null;
   if (o.rating) return <p className="mt-1 text-xs">Votre avis : <span className="text-primary">{"★".repeat(o.rating)}</span><span className="text-muted-foreground">{"★".repeat(5 - o.rating)}</span>{o.review ? ` · « ${o.review} »` : ""}</p>;
   const send = async () => {
     setBusy(true);
@@ -5970,7 +6079,7 @@ function RateOrder({ o, session }: { o: Order; session: Session }) {
   return (
     <div className="mt-2 rounded-xl bg-muted p-2.5">
       <p className="text-xs font-semibold">{o.driver ? `Notez le livreur ${o.driver}` : "Notez la livraison"}</p>
-      <div className="flex gap-1">{[1, 2, 3, 4, 5].map((n) => <button key={n} aria-label={`${n} étoile${n > 1 ? "s" : ""}`} onClick={() => setStars(n)} className={`text-2xl ${n <= stars ? "text-primary" : "text-muted-foreground/40"}`}>★</button>)}</div>
+        <div className="flex gap-1">{[1, 2, 3, 4, 5].map((n) => <button key={n} type="button" aria-label={`${n} étoile${n > 1 ? "s" : ""}`} aria-pressed={stars === n} onClick={() => setStars(n)} className={`text-2xl ${n <= stars ? "text-primary" : "text-muted-foreground/40"}`}>★</button>)}</div>
       {stars > 0 && <>
         <textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={500} rows={2} placeholder="Votre commentaire (facultatif)" className="mt-1 w-full rounded-lg border bg-card px-2 py-1.5 text-xs" />
         <button disabled={busy} onClick={send} className="mt-1 w-full rounded-lg bg-primary py-2 text-xs font-bold text-primary-foreground disabled:opacity-60">{busy ? "…" : "Envoyer mon avis"}</button>
@@ -5995,12 +6104,17 @@ function RateRestaurantOrder({ o, session }: { o: Order; session: Session }) {
   const [restaurantComment, setRestaurantComment] = useState("");
   const [dishStars, setDishStars] = useState<Record<string, number>>({});
   const [dishComments, setDishComments] = useState<Record<string, string>>({});
+  const [dishTags, setDishTags] = useState<Record<string, string[]>>({});
   const [restaurantSaved, setRestaurantSaved] = useState(!!savedRestaurant);
   const [restaurantReview, setRestaurantReview] = useState(savedRestaurant);
   const [savedDishRatings, setSavedDishRatings] = useState(initialDishRatings);
   const [savedDishIds, setSavedDishIds] = useState(() => new Set(initialDishRatings.keys()));
   const [busy, setBusy] = useState(false);
-  if (o.status !== "payee" || o.kind !== "restaurant" || !o.dbId || !o.restaurantId || dishes.length === 0) return null;
+  if (o.restaurantStatus !== "livree" || o.kind !== "restaurant" || !o.dbId || !o.restaurantId || dishes.length === 0) return null;
+  const reviewForDish = (dishId: string) => [
+    ...(dishTags[dishId] ?? []),
+    (dishComments[dishId] ?? "").trim(),
+  ].filter(Boolean).join(" · ").slice(0, 500);
   const send = async () => {
     const selectedDishes = dishes.filter((dish) => !savedDishIds.has(dish.dishId) && (dishStars[dish.dishId] ?? 0) > 0);
     const selectedRestaurantRating = !restaurantSaved ? restaurantStars : 0;
@@ -6014,7 +6128,7 @@ function RateRestaurantOrder({ o, session }: { o: Order; session: Session }) {
         dishes: selectedDishes.map((dish) => ({
           dishId: dish.dishId,
           rating: dishStars[dish.dishId],
-          review: (dishComments[dish.dishId] ?? "").trim(),
+          review: reviewForDish(dish.dishId),
         })),
       } });
       if (result.restaurantSaved) {
@@ -6027,13 +6141,15 @@ function RateRestaurantOrder({ o, session }: { o: Order; session: Session }) {
           const next = new Map(current);
           for (const dish of selectedDishes) next.set(dish.dishId, {
             dishId: dish.dishId,
-            rating: dishStars[dish.dishId],
-            review: (dishComments[dish.dishId] ?? "").trim() || null,
+            rating: dishStars[dish.dishId] ?? 0,
+            review: reviewForDish(dish.dishId) || null,
           });
           return next;
         });
       }
       toast.success("Merci, vos notes ont été enregistrées !");
+      window.dispatchEvent(new CustomEvent("vivis:restaurant-dish-stats-updated", { detail: { restaurantId: o.restaurantId } }));
+      await session.refresh();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Impossible d’enregistrer vos notes");
     } finally {
@@ -6060,19 +6176,108 @@ function RateRestaurantOrder({ o, session }: { o: Order; session: Session }) {
       {dishes.map((dish) => {
         const saved = savedDishRatings.get(dish.dishId);
         const isSaved = savedDishIds.has(dish.dishId);
+        const selectedTags = dishTags[dish.dishId] ?? [];
         return <div key={dish.dishId} className="rounded-lg bg-card/70 p-2">
           <p className="text-xs font-semibold">{dish.name}{dish.quantity > 1 ? ` × ${dish.quantity}` : ""}</p>
           {saved
             ? <p className="text-xs text-muted-foreground">Votre note : <span className="text-primary">{"★".repeat(saved.rating)}{"☆".repeat(5 - saved.rating)}</span>{saved.review ? ` · « ${saved.review} »` : ""}</p>
             : isSaved
               ? <p className="text-xs text-muted-foreground">Votre note a été enregistrée.</p>
-              : <>{stars(dishStars[dish.dishId] ?? 0, (value) => setDishStars((current) => ({ ...current, [dish.dishId]: value })), `Note de ${dish.name}`)}
-                {(dishStars[dish.dishId] ?? 0) > 0 && <textarea value={dishComments[dish.dishId] ?? ""} onChange={(event) => setDishComments((current) => ({ ...current, [dish.dishId]: event.target.value }))} maxLength={500} rows={2} placeholder="Votre commentaire (facultatif)" className={input} />}</>}
+               : <>{stars(dishStars[dish.dishId] ?? 0, (value) => setDishStars((current) => ({ ...current, [dish.dishId]: value })), `Note de ${dish.name}`)}
+                 {(dishStars[dish.dishId] ?? 0) > 0 && <>
+                   <div className="mt-2 flex flex-wrap gap-1.5" aria-label={`Avis rapides pour ${dish.name}`}>
+                     {["Bien chaud", "Portion généreuse", "Très savoureux", "Trop épicé"].map((tag) => {
+                       const active = selectedTags.includes(tag);
+                       return <button key={tag} type="button" aria-pressed={active} onClick={() => setDishTags((current) => {
+                         const tags = current[dish.dishId] ?? [];
+                         return { ...current, [dish.dishId]: active ? tags.filter((item) => item !== tag) : [...tags, tag] };
+                       })} className={`rounded-full border px-2 py-1 text-[10px] font-semibold transition-colors ${active ? "border-primary bg-primary/10 text-primary" : "bg-card text-muted-foreground hover:text-foreground"}`}>
+                         {tag}
+                       </button>;
+                     })}
+                   </div>
+                   <textarea value={dishComments[dish.dishId] ?? ""} onChange={(event) => setDishComments((current) => ({ ...current, [dish.dishId]: event.target.value }))} maxLength={500} rows={2} placeholder="Votre commentaire (facultatif)" className={input} />
+                 </>}</>}
         </div>;
       })}
       {(!restaurantSaved || dishes.some((dish) => !savedDishIds.has(dish.dishId))) && <button disabled={busy || ((restaurantSaved || !restaurantStars) && !dishes.some((dish) => !savedDishIds.has(dish.dishId) && (dishStars[dish.dishId] ?? 0) > 0))}
         onClick={() => void send()} className="w-full rounded-lg bg-primary py-2 text-xs font-bold text-primary-foreground disabled:opacity-60">{busy ? "Enregistrement…" : "Envoyer mes notes sélectionnées"}</button>}
     </section>
+  );
+}
+
+function RestaurantReviewReminder({ orders, session }: { orders: Order[]; session: Session }) {
+  const storageKey = `vivis-restaurant-review-dismissed:${session.code}`;
+  const [now, setNow] = useState(0);
+  const [dismissedOrderIds, setDismissedOrderIds] = useState<string[]>([]);
+  const [dialogOpen, setDialogOpen] = useState(false);
+
+  useEffect(() => {
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+      setDismissedOrderIds(Array.isArray(stored) ? stored.filter((value): value is string => typeof value === "string") : []);
+    } catch {
+      setDismissedOrderIds([]);
+    }
+  }, [storageKey]);
+
+  const dismissed = new Set(dismissedOrderIds);
+  const reminderOrder = [...orders]
+    .filter((order) => {
+      if (!order.dbId || order.kind !== "restaurant" || order.restaurantStatus !== "livree") return false;
+      if (!order.restaurantDeliveredAt || dismissed.has(order.dbId)) return false;
+      const deliveredAt = Date.parse(order.restaurantDeliveredAt);
+      if (!Number.isFinite(deliveredAt) || now < deliveredAt + 15 * 60_000) return false;
+      const ratedDishIds = new Set((order.restaurantReviews ?? []).filter((review) => review.dishId).map((review) => review.dishId));
+      return (order.restaurantItems ?? []).some((item) => !ratedDishIds.has(item.dishId));
+    })
+    .sort((left, right) => Date.parse(left.restaurantDeliveredAt ?? "") - Date.parse(right.restaurantDeliveredAt ?? ""))[0];
+
+  useEffect(() => {
+    if (!reminderOrder) setDialogOpen(false);
+  }, [reminderOrder?.dbId]);
+
+  if (!reminderOrder?.dbId) return null;
+  const ratedDishIds = new Set((reminderOrder.restaurantReviews ?? []).filter((review) => review.dishId).map((review) => review.dishId));
+  const nextDish = (reminderOrder.restaurantItems ?? []).find((item) => !ratedDishIds.has(item.dishId));
+  const dismissReminder = (orderId: string) => {
+    setDismissedOrderIds((current) => {
+      const next = [...new Set([...current, orderId])].slice(-200);
+      try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* unavailable storage */ }
+      return next;
+    });
+    setDialogOpen(false);
+  };
+
+  return (
+    <>
+      <section aria-label="Invitation à noter votre commande" className="mx-4 mt-4 flex items-center justify-between gap-3 rounded-2xl border border-primary/20 bg-card p-3 shadow-sm">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-bold">Comment était {nextDish?.name ?? "votre repas"} ?</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">Votre avis aide les clients à choisir.</p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <button type="button" onClick={() => dismissReminder(reminderOrder.dbId!)} className="rounded-lg px-2 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted">Plus tard</button>
+          <Button size="sm" onClick={() => setDialogOpen(true)}>Noter</Button>
+        </div>
+      </section>
+      <Dialog open={dialogOpen} onOpenChange={(open) => {
+        if (!open) dismissReminder(reminderOrder.dbId!);
+        else setDialogOpen(true);
+      }}>
+        <DialogContent className="max-h-[92dvh] max-w-xl overflow-y-auto">
+          <DialogTitle>Comment était votre repas ?</DialogTitle>
+          <DialogDescription>Seul le client de cette commande livrée peut laisser un avis.</DialogDescription>
+          <RateRestaurantOrder o={reminderOrder} session={session} />
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
@@ -6427,7 +6632,7 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
             : r.status === "annulee" ? "annulee" : "payee",
           fee: r.fee, driver: r.driver_name, goods: r.goods, description: r.description,
           address: r.address, lat: r.lat, lng: r.lng, kind: r.kind as Order["kind"],
-          restaurantStatus: r.statut_preparation, deliveryConfirmationCode: r.deliveryConfirmationCode,
+           restaurantStatus: r.statut_preparation, restaurantDeliveredAt: r.restaurant_delivered_at, deliveryConfirmationCode: r.deliveryConfirmationCode,
           restaurantCommission: r.commission_vivis, restaurantNet: r.part_restaurant,
           driverEarning: r.delivery_driver_amount, vivisDeliveryEarning: r.delivery_vivis_amount,
           distributorEarning: r.delivery_distributor_amount, driverSharePercent: r.delivery_driver_share_percent,

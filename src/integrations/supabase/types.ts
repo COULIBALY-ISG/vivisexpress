@@ -866,6 +866,39 @@ export type Database = {
           },
         ];
       };
+      restaurant_dish_likes: {
+        Row: {
+          client_code: string;
+          created_at: string;
+          dish_id: string;
+        };
+        Insert: {
+          client_code: string;
+          created_at?: string;
+          dish_id: string;
+        };
+        Update: {
+          client_code?: string;
+          created_at?: string;
+          dish_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "restaurant_dish_likes_client_code_fkey";
+            columns: ["client_code"];
+            isOneToOne: false;
+            referencedRelation: "access_codes";
+            referencedColumns: ["code"];
+          },
+          {
+            foreignKeyName: "restaurant_dish_likes_dish_id_fkey";
+            columns: ["dish_id"];
+            isOneToOne: false;
+            referencedRelation: "plats";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       orders: {
         Row: {
           accepted_at: string | null;
@@ -924,6 +957,7 @@ export type Database = {
           rating: number | null;
           ref: string;
           restaurant_id: string | null;
+          restaurant_delivered_at: string | null;
           review: string | null;
           status: string;
           statut_preparation: string | null;
@@ -987,6 +1021,7 @@ export type Database = {
           rating?: number | null;
           ref: string;
           restaurant_id?: string | null;
+          restaurant_delivered_at?: string | null;
           review?: string | null;
           status?: string;
           statut_preparation?: string | null;
@@ -1049,6 +1084,7 @@ export type Database = {
           rating?: number | null;
           ref?: string;
           restaurant_id?: string | null;
+          restaurant_delivered_at?: string | null;
           review?: string | null;
           status?: string;
           statut_preparation?: string | null;
@@ -1584,6 +1620,22 @@ export type Database = {
       restaurant_action: {
         Args: { _action: string; _code: string; _minutes?: number; _order_id: string };
         Returns: boolean;
+      };
+      get_restaurant_dish_stats: {
+        Args: { _client_code: string | null; _restaurant_id: string | null };
+        Returns: {
+          average_rating: number | null;
+          category_rank: number;
+          dish_id: string;
+          like_count: number;
+          liked_by_me: boolean;
+          order_count: number;
+          rating_count: number;
+        }[];
+      };
+      toggle_restaurant_dish_like: {
+        Args: { _client_code: string; _dish_id: string };
+        Returns: { like_count: number; liked: boolean }[];
       };
       transition_livraison_restaurant: {
         Args: { _action: string; _code: string; _code_confirmation?: string; _order_id: string };

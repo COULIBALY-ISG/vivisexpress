@@ -1,12 +1,26 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import type { Json } from "@/integrations/supabase/types";
+import type { Database, Json } from "@/integrations/supabase/types";
 import { createRegisteredAccessCode } from "@/lib/access-code-generator";
 import { calculateDeliveryRate, isNightDelivery, normalizeNeighborhood } from "@/lib/delivery-pricing";
 import { businessCodeInitials } from "@/lib/access-code-format";
 import type { PaymentMethod, PaymentTiming } from "@/lib/vivis";
 
 const codeSchema = z.string().trim().min(1).max(64);
+const isMenuCustomerRole = (role: string) => ["client", "restaurant", "particulier"].includes(role);
+type RestaurantDishStats = Database["public"]["Functions"]["get_restaurant_dish_stats"]["Returns"][number];
+
+function dishStatsFields(stats: RestaurantDishStats | undefined) {
+  return {
+    orderCount: stats?.order_count ?? 0,
+    ratingCount: stats?.rating_count ?? 0,
+    averageRating: stats?.average_rating ?? null,
+    likeCount: stats?.like_count ?? 0,
+    likedByMe: stats?.liked_by_me ?? false,
+    categoryRank: stats?.category_rank ?? 0,
+  };
+}
+
 const commissionPercentSchema = z
   .number()
   .min(0, "La commission doit être comprise entre 0 % et 15 %.")
@@ -230,17 +244,17 @@ export const getRestaurantMenu = createServerFn({ method: "POST" })
     z.object({ code: codeSchema.optional(), restaurantId: z.string().uuid() }).parse(value),
   )
   .handler(async ({ data }) => {
+    const viewer = data.code ? await identify(data.code) : null;
     if (data.code) {
-      const me = await identify(data.code);
       if (
-        ["restaurateur", "restaurateur_equipe"].includes(me.role) &&
-        me.restaurantId !== data.restaurantId
+        ["restaurateur", "restaurateur_equipe"].includes(viewer!.role) &&
+        viewer!.restaurantId !== data.restaurantId
       ) {
         throw new Error("Vous pouvez uniquement consulter le menu de votre restaurant");
       }
     }
     const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-    const [categories, plats, options] = await Promise.all([
+    const [categories, plats, options, stats] = await Promise.all([
       db
         .from("menu_categories")
         .select("id,nom,ordre")
@@ -259,14 +273,20 @@ export const getRestaurantMenu = createServerFn({ method: "POST" })
         .select("id,plat_id,type,nom,prix_additionnel,ordre")
         .eq("actif", true)
         .order("ordre"),
+      db.rpc("get_restaurant_dish_stats", {
+        _restaurant_id: data.restaurantId,
+        _client_code: viewer && isMenuCustomerRole(viewer.role) ? viewer.code : null,
+      }),
     ]);
-    if (categories.error || plats.error || options.error)
+    if (categories.error || plats.error || options.error || stats.error)
       throw new Error("Impossible de charger le menu");
     const platIds = new Set((plats.data ?? []).map((p) => p.id));
+    const statsByDishId = new Map((stats.data ?? []).map((stat) => [stat.dish_id, stat]));
     return {
       categories: categories.data ?? [],
       dishes: (plats.data ?? []).map((dish) => ({
         ...dish,
+        ...dishStatsFields(statsByDishId.get(dish.id)),
         options: (options.data ?? []).filter(
           (option) => option.plat_id === dish.id && platIds.has(dish.id),
         ),
@@ -291,7 +311,7 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
     const restaurantIds = restaurantRows.map((restaurant) => restaurant.id);
     if (restaurantIds.length === 0) return { restaurants: [], dishes: [] };
 
-    const [categoriesResult, dishesResult] = await Promise.all([
+    const [categoriesResult, dishesResult, statsResult] = await Promise.all([
       me.db
         .from("menu_categories")
         .select("id,restaurant_id,nom,ordre")
@@ -305,17 +325,20 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
         .is("archived_at", null)
         .eq("disponible", true)
         .order("nom"),
+      me.db.rpc("get_restaurant_dish_stats", { _restaurant_id: null, _client_code: me.code }),
     ]);
-    if (categoriesResult.error || dishesResult.error) throw new Error("Impossible de charger les menus");
+    if (categoriesResult.error || dishesResult.error || statsResult.error) throw new Error("Impossible de charger les menus");
 
     const categoriesById = new Map((categoriesResult.data ?? []).map((category) => [category.id, category.nom]));
     const restaurantsById = new Map(restaurantRows.map((restaurant) => [restaurant.id, restaurant]));
+    const statsByDishId = new Map((statsResult.data ?? []).map((stat) => [stat.dish_id, stat]));
     return {
       restaurants: restaurantRows,
       dishes: (dishesResult.data ?? []).flatMap((dish) => {
         const restaurant = restaurantsById.get(dish.restaurant_id);
         return restaurant ? [{
           ...dish,
+          ...dishStatsFields(statsByDishId.get(dish.id)),
           restaurantId: restaurant.id,
           restaurantName: restaurant.nom,
           restaurantOpen: restaurant.ouvert,
@@ -1043,7 +1066,7 @@ export const listRestaurantMenu = createServerFn({ method: "POST" })
   .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
   .handler(async ({ data }) => {
     const me = await restaurantFor(data.code);
-    const [categoriesResult, dishesResult] = await Promise.all([
+    const [categoriesResult, dishesResult, statsResult] = await Promise.all([
       me.db
         .from("menu_categories")
         .select("id,nom,ordre")
@@ -1055,9 +1078,11 @@ export const listRestaurantMenu = createServerFn({ method: "POST" })
         .select("id,categorie_id,nom,description,ingredients,portion,prix,prix_promo,promotion_debut,promotion_fin,mis_en_avant,photo_url,disponible,temps_preparation,archived_at")
         .eq("restaurant_id", me.restaurantId)
         .order("nom"),
+      me.db.rpc("get_restaurant_dish_stats", { _restaurant_id: me.restaurantId, _client_code: null }),
     ]);
-    if (categoriesResult.error || dishesResult.error) throw new Error("Impossible de charger le menu");
+    if (categoriesResult.error || dishesResult.error || statsResult.error) throw new Error("Impossible de charger le menu");
     const rows = dishesResult.data ?? [];
+    const statsByDishId = new Map((statsResult.data ?? []).map((stat) => [stat.dish_id, stat]));
     const dishIds = (rows ?? []).map((dish) => dish.id);
     const { data: options, error: optionsError } = dishIds.length
       ? await me.db
@@ -1071,9 +1096,29 @@ export const listRestaurantMenu = createServerFn({ method: "POST" })
       categories: categoriesResult.data ?? [],
       dishes: rows.map((dish) => ({
         ...dish,
+        ...dishStatsFields(statsByDishId.get(dish.id)),
         options: (options ?? []).filter((option) => option.plat_id === dish.id),
       })),
     };
+  });
+
+export const toggleRestaurantDishLike = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ code: codeSchema, dishId: z.string().uuid() }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (!isMenuCustomerRole(me.role)) throw new Error("Réservé aux clients");
+    const { data: dish, error: dishError } = await me.db.from("plats")
+      .select("id,restaurant_id")
+      .eq("id", data.dishId)
+      .is("archived_at", null)
+      .maybeSingle();
+    if (dishError || !dish) throw new Error("Plat indisponible");
+    const { data: result, error } = await me.db.rpc("toggle_restaurant_dish_like", {
+      _client_code: me.code,
+      _dish_id: data.dishId,
+    });
+    if (error || !result?.[0]) throw new Error("Impossible de mettre à jour votre favori");
+    return { liked: result[0].liked, likeCount: result[0].like_count, restaurantId: dish.restaurant_id };
   });
 
 export const saveRestaurantOption = createServerFn({ method: "POST" })

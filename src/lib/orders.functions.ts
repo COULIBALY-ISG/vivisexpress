@@ -910,10 +910,24 @@ export const rateOrder = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     if (!isCustomer(me.role)) throw new Error("Réservé aux clients");
+    const { data: order, error: orderError } = await me.db.from("orders")
+      .select("id,kind,type_commande,status,statut_preparation")
+      .eq("id", data.id)
+      .eq("client_code", me.code)
+      .maybeSingle();
+    if (orderError || !order) throw new Error("Commande introuvable");
+    const deliveredRestaurant = order.kind === "restaurant"
+      && order.type_commande === "restaurant"
+      && order.statut_preparation === "livree"
+      && ["livree", "payee"].includes(order.status);
+    if (!deliveredRestaurant && (order.kind === "restaurant" || order.status !== "payee")) {
+      throw new Error("La livraison doit être terminée avant d’être notée");
+    }
     const { data: rows, error } = await me.db.from("orders")
       .update({ rating: data.rating, review: data.review || null, rated_at: new Date().toISOString() })
-      .eq("id", data.id).eq("client_code", me.code).eq("status", "payee").is("rating", null).select("id");
+      .eq("id", data.id).eq("client_code", me.code).is("rating", null).select("id");
     if (error) throw new Error("Impossible d'enregistrer l'avis");
+    if (!rows?.length) throw new Error("Cette livraison a déjà été notée");
     return { ok: rows.length > 0 };
   });
 
@@ -941,13 +955,19 @@ export const rateRestaurantOrder = createServerFn({ method: "POST" })
     const me = await identify(data.code);
     if (!isCustomer(me.role)) throw new Error("Réservé aux clients");
     const { data: order, error: orderError } = await me.db.from("orders")
-      .select("id,client_code,status,kind,type_commande,restaurant_id")
+      .select("id,client_code,status,kind,type_commande,restaurant_id,statut_preparation")
       .eq("id", data.orderId)
       .eq("client_code", me.code)
       .maybeSingle();
     if (orderError || !order) throw new Error("Commande introuvable");
-    if (order.status !== "payee" || order.kind !== "restaurant" || order.type_commande !== "restaurant" || !order.restaurant_id) {
-      throw new Error("Les avis sont disponibles après le paiement d'une commande restaurant");
+    if (
+      order.kind !== "restaurant"
+      || order.type_commande !== "restaurant"
+      || order.statut_preparation !== "livree"
+      || !["livree", "payee"].includes(order.status)
+      || !order.restaurant_id
+    ) {
+      throw new Error("Les avis sont disponibles après la livraison de votre commande restaurant");
     }
 
     const { data: lines, error: linesError } = await me.db.from("commande_lignes")
@@ -955,7 +975,14 @@ export const rateRestaurantOrder = createServerFn({ method: "POST" })
       .eq("order_id", order.id);
     if (linesError) throw new Error("Impossible de vérifier les plats commandés");
     const orderedDishIds = new Set((lines ?? []).map((line) => line.plat_id));
-    if (data.dishes.some((dish) => !orderedDishIds.has(dish.dishId))) {
+    const { data: restaurantDishes, error: restaurantDishesError } = orderedDishIds.size
+      ? await me.db.from("plats").select("id")
+          .eq("restaurant_id", order.restaurant_id)
+          .in("id", [...orderedDishIds])
+      : { data: [], error: null };
+    if (restaurantDishesError) throw new Error("Impossible de vérifier les plats commandés");
+    const verifiedDishIds = new Set((restaurantDishes ?? []).map((dish) => dish.id));
+    if (data.dishes.some((dish) => !orderedDishIds.has(dish.dishId) || !verifiedDishIds.has(dish.dishId))) {
       throw new Error("Vous pouvez noter uniquement les plats de cette commande");
     }
 
