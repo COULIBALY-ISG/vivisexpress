@@ -1,6 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { calculateDeliveryRate, normalizeNeighborhood } from "@/lib/delivery-pricing";
+import {
+  calculateDeliveryRate,
+  DELIVERY_ZONES,
+  isNightDelivery,
+  normalizeNeighborhood,
+} from "@/lib/delivery-pricing";
 
 async function getDb() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -19,6 +24,7 @@ const rateSchema = z.object({
   accessibilitySurcharge: z.number().int().min(0).max(1_000_000),
   active: z.boolean(),
 });
+const deliveryZoneIdSchema = z.enum(["centre", "intermediaire", "peripherie"]);
 
 async function isAdmin(code: string) {
   const { createHash, timingSafeEqual } = await import("node:crypto");
@@ -111,7 +117,7 @@ export const listActiveDeliveryNeighborhoods = createServerFn({ method: "POST" }
   .inputValidator((input) => z.object({ code: codeSchema }).parse(input))
   .handler(async ({ data }) => {
     const { db } = await requireCode(data.code);
-    const { data: rows, error } = await db.from("delivery_zone_rates").select("quartier,zone")
+    const { data: rows, error } = await db.from("delivery_zone_rates").select("quartier,zone,night_surcharge,accessibility_surcharge")
       .eq("active", true).order("zone").order("quartier");
     if (error) throw new Error("Impossible de charger les quartiers avec tarif");
     return rows ?? [];
@@ -137,13 +143,69 @@ export const saveDeliveryZoneRate = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+export const saveDeliveryZoneGroup = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({
+    code: codeSchema,
+    zoneId: deliveryZoneIdSchema,
+    quartiers: z.array(z.string().trim().min(1).max(100)).min(1).max(100),
+    baseFee: z.number().int().min(0).max(1_000_000),
+    surchargeEnabled: z.boolean(),
+    surchargeAmount: z.number().int().min(0).max(1_000_000),
+    rainActive: z.boolean(),
+  }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const zone = DELIVERY_ZONES.find((item) => item.id === data.zoneId);
+    if (!zone) throw new Error("Zone de livraison invalide");
+    const surcharge = data.surchargeEnabled ? data.surchargeAmount : 0;
+    const updatedAt = new Date().toISOString();
+    const { error } = await (await getDb()).from("delivery_zone_rates").upsert(
+      data.quartiers.map((quartier) => ({
+        quartier: quartier.trim(),
+        zone: zone.name,
+        base_fee: data.baseFee,
+        included_distance_km: 0,
+        per_km_fee: 0,
+        night_surcharge: surcharge,
+        accessibility_surcharge: data.surchargeEnabled && data.rainActive ? data.surchargeAmount : 0,
+        active: true,
+        updated_at: updatedAt,
+      })),
+      { onConflict: "quartier" },
+    );
+    if (error) throw new Error("Impossible d'enregistrer le tarif de cette zone");
+    return { ok: true };
+  });
+
+export const saveDeliverySurcharge = createServerFn({ method: "POST" })
+  .inputValidator((input) => z.object({
+    code: codeSchema,
+    enabled: z.boolean(),
+    amount: z.number().int().min(0).max(1_000_000),
+    rainActive: z.boolean(),
+  }).parse(input))
+  .handler(async ({ data }) => {
+    if (!(await isAdmin(data.code))) throw new Error("Accès administrateur requis");
+    const nightSurcharge = data.enabled ? data.amount : 0;
+    const rainSurcharge = data.enabled && data.rainActive ? data.amount : 0;
+    const { error } = await (await getDb()).from("delivery_zone_rates")
+      .update({
+        night_surcharge: nightSurcharge,
+        accessibility_surcharge: rainSurcharge,
+        updated_at: new Date().toISOString(),
+      })
+      .not("id", "is", null);
+    if (error) throw new Error("Impossible d'enregistrer la majoration nuit / pluie");
+    return { ok: true };
+  });
+
 export const quoteDeliveryZoneRate = createServerFn({ method: "POST" })
   .inputValidator((input) => z.object({
     code: codeSchema,
     quartier: z.string().trim().min(1).max(100),
     distanceKm: z.number().min(0).max(500),
-    night: z.boolean(),
-    difficultAccess: z.boolean(),
+    night: z.boolean().optional(),
+    difficultAccess: z.boolean().optional().default(false),
   }).parse(input))
   .handler(async ({ data }) => {
     const { db } = await requireCode(data.code);
@@ -153,7 +215,11 @@ export const quoteDeliveryZoneRate = createServerFn({ method: "POST" })
     if (error) throw new Error("Impossible de calculer le tarif de livraison");
     const rule = (rows ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.quartier));
     if (!rule) throw new Error("Aucun tarif n'est configuré pour ce quartier.");
-    return calculateDeliveryRate(rule, data);
+    return calculateDeliveryRate(rule, {
+      distanceKm: data.distanceKm,
+      night: isNightDelivery(),
+      difficultAccess: data.difficultAccess || rule.accessibility_surcharge > 0,
+    });
   });
 
 export type DriverPaymentProfile = {

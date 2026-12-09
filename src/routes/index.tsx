@@ -77,7 +77,7 @@ import {
   saveWhatsAppSupportSettings,
   type WhatsAppSupportSettings,
 } from "@/lib/admin-operations.functions";
-import { normalizeNeighborhood, type DeliveryRateQuote } from "@/lib/delivery-pricing";
+import { isNightDelivery, normalizeNeighborhood, type DeliveryRateQuote } from "@/lib/delivery-pricing";
 import type { WalletSummary } from "@/lib/wallets";
 import { composeDeliveryAddress, splitDeliveryAddress } from "@/lib/delivery-address";
 import { getInventory, listSupplierStockNotifications, type SupplierStockEvent } from "@/lib/inventory.functions";
@@ -113,7 +113,7 @@ import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
-import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X } from "lucide-react";
+import { Bell, BarChart3, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, Wallet, Lock, Pencil, Upload, X, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -480,6 +480,13 @@ type RestaurantMenu = {
   categories: { id: string; nom: string; ordre: number }[];
   dishes: RestaurantDish[];
 };
+type RestaurantMenuSection = {
+  id: string;
+  title: string;
+  dishes: RestaurantDish[];
+  familyId?: string;
+};
+type RestaurantMenuFamily = { id: string; title: string; icon: LucideIcon; sections: RestaurantMenuSection[] };
 type RestaurantShowcaseDish = Omit<RestaurantDish, "options"> & {
   restaurantId: string;
   restaurantName: string;
@@ -487,6 +494,7 @@ type RestaurantShowcaseDish = Omit<RestaurantDish, "options"> & {
   categoryName: string | null;
 };
 const CLIENT_DISH_CATEGORIES = [
+  { id: "all", label: "Toutes", icon: "🍽️" },
   { id: "burgers", label: "Hamburgers", icon: "🍔" },
   { id: "pizza", label: "Pizza", icon: "🍕" },
   { id: "noodles", label: "Nouilles", icon: "🍜" },
@@ -494,7 +502,6 @@ const CLIENT_DISH_CATEGORIES = [
   { id: "vegetables", label: "Légumes", icon: "🥬" },
   { id: "desserts", label: "Dessert", icon: "🍰" },
   { id: "drinks", label: "Boisson", icon: "🍺" },
-  { id: "all", label: "Plus", icon: "🥮" },
 ] as const;
 const CLIENT_DISH_CATEGORY_PATTERNS: Record<string, RegExp> = {
   burgers: /burger|hamburger|sandwich/,
@@ -524,15 +531,96 @@ type RestaurantProfile = {
   telephone: string | null;
   ouvert: boolean;
 };
-const DEFAULT_RESTAURANT_DISH_CATEGORIES = [
-  "Entrées",
-  "Plats",
-  "Grillades",
-  "Accompagnements",
-  "Poissons",
-  "Boissons",
-  "Desserts",
-];
+const RESTAURANT_MENU_CATEGORY_GROUPS = [
+  {
+    id: "fast-food",
+    title: "Fast-food",
+    icon: Sandwich,
+    categories: ["Les Burgers", "Les Tacos", "Les Shawarmas"],
+  },
+  {
+    id: "crispy",
+    title: "Panés",
+    icon: Drumstick,
+    categories: ["Shawarma pané", "Poulet pané", "Boulettes de viande hachée panées"],
+  },
+  {
+    id: "dishes",
+    title: "Plats",
+    icon: CookingPot,
+    categories: ["Les Plats", "Poulet frit et sauté"],
+  },
+  {
+    id: "pasta",
+    title: "Pâtes",
+    icon: UtensilsCrossed,
+    categories: ["Les Pâtes", "Spaghetti", "Tagliatelle"],
+  },
+  {
+    id: "salads",
+    title: "Salades",
+    icon: Salad,
+    categories: ["Les Salades", "Les Accompagnements"],
+  },
+  {
+    id: "drinks",
+    title: "Boissons",
+    icon: CupSoda,
+    categories: ["Boissons"],
+  },
+] as const;
+
+function normalizeRestaurantMenuCategory(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ").toLocaleLowerCase("fr");
+}
+
+const CANONICAL_RESTAURANT_MENU_CATEGORIES = new Map(
+  RESTAURANT_MENU_CATEGORY_GROUPS.flatMap((group) => group.categories.map((category) => [
+    normalizeRestaurantMenuCategory(category), category,
+  ] as const)),
+);
+
+const RESTAURANT_MENU_CATEGORY_ALIASES: Record<string, string> = {
+  burger: "Les Burgers",
+  burgers: "Les Burgers",
+  hamburger: "Les Burgers",
+  hamburgers: "Les Burgers",
+  taco: "Les Tacos",
+  tacos: "Les Tacos",
+  shawarma: "Les Shawarmas",
+  shawarmas: "Les Shawarmas",
+  chawarma: "Les Shawarmas",
+  chawarmas: "Les Shawarmas",
+  plat: "Les Plats",
+  plats: "Les Plats",
+  "plats cuisines": "Les Plats",
+  pate: "Les Pâtes",
+  pates: "Les Pâtes",
+  pasta: "Les Pâtes",
+  salade: "Les Salades",
+  salades: "Les Salades",
+  accompagnement: "Les Accompagnements",
+  accompagnements: "Les Accompagnements",
+  "boulettes panees": "Boulettes de viande hachée panées",
+  "boulettes de viande panees": "Boulettes de viande hachée panées",
+  boisson: "Boissons",
+  boissons: "Boissons",
+  jus: "Boissons",
+  eau: "Boissons",
+  soda: "Boissons",
+  cafe: "Boissons",
+  the: "Boissons",
+  drink: "Boissons",
+};
+
+function resolveRestaurantMenuCategory(category: string | null | undefined) {
+  if (!category) return null;
+  const normalized = normalizeRestaurantMenuCategory(category);
+  return CANONICAL_RESTAURANT_MENU_CATEGORIES.get(normalized)
+    ?? RESTAURANT_MENU_CATEGORY_ALIASES[normalized]
+    ?? null;
+}
+
 type CompressedDishPhoto = { base64: string; mimeType: "image/webp" | "image/jpeg"; name: string };
 type RestaurantOrderRow = {
   id: string;
@@ -638,6 +726,7 @@ function RestaurantBrowse({
   const [categoriesExpanded, setCategoriesExpanded] = useState(false);
   const [dishSearch, setDishSearch] = useState("");
   const [selected, setSelected] = useState<RestaurantSummary | null>(null);
+  const [activeMenuFamilyId, setActiveMenuFamilyId] = useState("all");
   const [menu, setMenu] = useState<RestaurantMenu>({ categories: [], dishes: [] });
   const [menuLoading, setMenuLoading] = useState(false);
   const [cart, setCart] = useState<Record<string, number>>({});
@@ -652,12 +741,16 @@ function RestaurantBrowse({
   const [paymentReference, setPaymentReference] = useState("");
   const [deliveryFeeChoice, setDeliveryFeeChoice] = useState(1000);
   const [customDeliveryFee, setCustomDeliveryFee] = useState("");
-  const [deliveryNeighborhoods, setDeliveryNeighborhoods] = useState<{ quartier: string; zone: string }[]>([]);
+  const [deliveryNeighborhoods, setDeliveryNeighborhoods] = useState<{
+    quartier: string;
+    zone: string;
+    night_surcharge: number;
+    accessibility_surcharge: number;
+  }[]>([]);
   const [deliveryNeighborhoodsLoaded, setDeliveryNeighborhoodsLoaded] = useState(false);
   const [deliveryNeighborhoodLoadError, setDeliveryNeighborhoodLoadError] = useState("");
-  const [deliveryDistanceKm, setDeliveryDistanceKm] = useState("");
-  const [deliveryAtNight, setDeliveryAtNight] = useState(false);
-  const [deliveryDifficultAccess, setDeliveryDifficultAccess] = useState(false);
+  const [pricingClock, setPricingClock] = useState(() => new Date());
+  const deliveryAtNight = isNightDelivery(pricingClock);
   const [deliveryQuote, setDeliveryQuote] = useState<DeliveryRateQuote | null>(null);
   const [deliveryQuoteBusy, setDeliveryQuoteBusy] = useState(false);
   const [deliveryQuoteError, setDeliveryQuoteError] = useState("");
@@ -676,6 +769,11 @@ function RestaurantBrowse({
   const ownRestaurantLandmark = ownRestaurant?.repere;
   const ownRestaurantOpen = ownRestaurant?.ouvert;
   const appliedDefaultLocation = useRef(false);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setPricingClock(new Date()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!code) { setDeliveryNeighborhoods([]); setDeliveryNeighborhoodsLoaded(true); return; }
@@ -780,6 +878,7 @@ function RestaurantBrowse({
   ]);
   const choose = async (restaurant: RestaurantSummary) => {
     setSelected(restaurant);
+    setActiveMenuFamilyId("all");
     setPaymentTiming("livraison");
     setPaymentReference("");
     setMenuError("");
@@ -800,17 +899,16 @@ function RestaurantBrowse({
   const matchingDeliveryNeighborhood = deliveryNeighborhoods.find(
     (entry) => normalizeNeighborhood(entry.quartier) === normalizeNeighborhood(neighborhood),
   ) ?? null;
-  const parsedDistanceKm = Number(deliveryDistanceKm);
+  const parsedDistanceKm = 0;
   const deliveryQuoteMatches = Boolean(deliveryQuote && matchingDeliveryNeighborhood
     && normalizeNeighborhood(deliveryQuote.quartier) === normalizeNeighborhood(matchingDeliveryNeighborhood.quartier)
     && deliveryQuote.distanceKm === parsedDistanceKm
     && deliveryQuote.night === deliveryAtNight
-    && deliveryQuote.difficultAccess === deliveryDifficultAccess);
+    && deliveryQuote.difficultAccess === (matchingDeliveryNeighborhood.accessibility_surcharge > 0));
   useEffect(() => {
     setDeliveryQuote(null);
     setDeliveryQuoteError("");
-    if (!code || !matchingDeliveryNeighborhood || deliveryDistanceKm === ""
-      || !Number.isFinite(parsedDistanceKm) || parsedDistanceKm < 0 || parsedDistanceKm > 500) {
+    if (!code || !matchingDeliveryNeighborhood) {
       setDeliveryQuoteBusy(false);
       return;
     }
@@ -821,8 +919,6 @@ function RestaurantBrowse({
         code,
         quartier: matchingDeliveryNeighborhood.quartier,
         distanceKm: parsedDistanceKm,
-        night: deliveryAtNight,
-        difficultAccess: deliveryDifficultAccess,
       } }).then((quote) => {
         if (active) setDeliveryQuote(quote);
       }).catch((reason) => {
@@ -830,7 +926,7 @@ function RestaurantBrowse({
       }).finally(() => { if (active) setDeliveryQuoteBusy(false); });
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [code, matchingDeliveryNeighborhood, deliveryDistanceKm, parsedDistanceKm, deliveryAtNight, deliveryDifficultAccess, quoteDelivery]);
+  }, [code, matchingDeliveryNeighborhood, parsedDistanceKm, deliveryAtNight, quoteDelivery]);
   const delivery = ownRestaurantMode
     ? deliveryQuoteMatches ? deliveryQuote!.fee : customDeliveryFee === ""
       ? deliveryFeeChoice
@@ -844,26 +940,77 @@ function RestaurantBrowse({
   const directPaymentMethod = restaurantPaymentMethod(selected?.mobile_money_fournisseur);
   const directPaymentAvailable = Boolean(directPaymentMethod && selected?.mobile_money_numero?.trim());
   const featuredDishes = menu.dishes.filter((dish) => dish.mis_en_avant);
-  const regularDishes = menu.dishes.filter((dish) => !dish.mis_en_avant);
-  const menuSections = [
-    ...(featuredDishes.length
-      ? [{ id: "featured", title: "À l’affiche", dishes: featuredDishes }]
-      : []),
-    ...menu.categories
-      .map((category) => ({
-        id: category.id,
-        title: category.nom,
-        dishes: regularDishes.filter((dish) => dish.categorie_id === category.id),
-      }))
-      .filter((section) => section.dishes.length > 0),
-    ...(regularDishes.some((dish) => !menu.categories.some((category) => category.id === dish.categorie_id))
-      ? [{
-          id: "uncategorized",
-          title: menu.categories.length === 0 ? "Au menu" : "Autres plats",
-          dishes: regularDishes.filter((dish) => !menu.categories.some((category) => category.id === dish.categorie_id)),
-        }]
-      : []),
+  const menuCategoryById = new Map(menu.categories.map((category) => [category.id, category.nom]));
+  const categorizedMenuSections: RestaurantMenuSection[] = RESTAURANT_MENU_CATEGORY_GROUPS.flatMap((group) => {
+    const sections = group.categories.map((category, index) => ({
+      id: `${group.id}-${index}`,
+      title: category,
+      dishes: menu.dishes.filter((dish) =>
+        resolveRestaurantMenuCategory(dish.categorie_id ? menuCategoryById.get(dish.categorie_id) : null) === category,
+      ),
+    })).filter((section) => section.dishes.length > 0);
+    return sections.map((section) => ({
+      ...section,
+      familyId: group.id,
+    }));
+  });
+  const otherCategorySections: RestaurantMenuSection[] = menu.categories
+    .filter((category) => !resolveRestaurantMenuCategory(category.nom))
+    .map((category) => ({
+      id: category.id,
+      title: category.nom,
+      dishes: menu.dishes.filter((dish) => dish.categorie_id === category.id),
+    }))
+    .filter((section) => section.dishes.length > 0);
+  const uncategorizedDishes = menu.dishes.filter((dish) =>
+    !dish.categorie_id || !menu.categories.some((category) => category.id === dish.categorie_id),
+  );
+  const customCategoryTabs: RestaurantMenuFamily[] = otherCategorySections.map((section) => ({
+    id: `custom:${section.id}`,
+    title: section.title,
+    icon: UtensilsCrossed,
+    sections: [{ ...section, familyId: `custom:${section.id}` }],
+  }));
+  const uncategorizedTab: RestaurantMenuFamily[] = uncategorizedDishes.length > 0 ? [{
+    id: "uncategorized",
+    title: menu.categories.length === 0 ? "Au menu" : "Sans catégorie",
+    icon: UtensilsCrossed,
+    sections: [{
+      id: "uncategorized",
+      title: menu.categories.length === 0 ? "Au menu" : "Sans catégorie",
+      dishes: uncategorizedDishes,
+      familyId: "uncategorized",
+    }],
+  }] : [];
+  const allMenuSections: RestaurantMenuSection[] = [
+    ...categorizedMenuSections.map((section) => ({ ...section, familyId: "all" })),
+    ...otherCategorySections.map((section) => ({ ...section, familyId: "all" })),
+    ...(uncategorizedTab[0]?.sections ?? []).map((section) => ({ ...section, familyId: "all" })),
   ];
+  const menuFamilyTabs: RestaurantMenuFamily[] = [
+    { id: "all", title: "Toutes", icon: UtensilsCrossed, sections: allMenuSections },
+    ...RESTAURANT_MENU_CATEGORY_GROUPS.map((group) => ({
+      id: group.id,
+      title: group.title,
+      icon: group.icon,
+      sections: categorizedMenuSections.filter((section) => section.familyId === group.id),
+    })),
+    ...customCategoryTabs,
+    ...uncategorizedTab,
+  ];
+  const activeMenuFamily = menuFamilyTabs.find((group) => group.id === activeMenuFamilyId)
+    ?? menuFamilyTabs.find((group) => group.sections.length > 0)
+    ?? menuFamilyTabs[0]
+    ?? null;
+  const initialCategorySections = (activeMenuFamily?.sections ?? [])
+    .map((section) => ({ ...section, dishes: section.dishes.filter((dish) => !dish.mis_en_avant) }))
+    .filter((section) => section.dishes.length > 0);
+  const menuSections: RestaurantMenuSection[] = activeMenuFamilyId
+    ? activeMenuFamily?.sections ?? []
+    : [
+        ...initialCategorySections,
+        ...(featuredDishes.length ? [{ id: "featured", title: "À l’affiche", dishes: featuredDishes }] : []),
+      ];
   const promotionalShowcaseDishes = showcaseDishes.filter((dish) => {
     const price = getRestaurantDishPrice(dish);
     return dish.prix > 0 && price < dish.prix;
@@ -1008,8 +1155,6 @@ function RestaurantBrowse({
           deliveryPricing: {
             quartier: matchingDeliveryNeighborhood.quartier,
             distanceKm: parsedDistanceKm,
-            night: deliveryAtNight,
-            difficultAccess: deliveryDifficultAccess,
           },
         } : ownRestaurantMode ? { deliveryFee: delivery } : {}),
         lat: position?.lat ?? null, lng: position?.lng ?? null,
@@ -1376,10 +1521,32 @@ function RestaurantBrowse({
             <p className="text-sm text-muted-foreground">Aucun plat disponible dans ce menu pour le moment.</p>
           ) : (
             <div className="space-y-5">
+              {menuFamilyTabs.length > 0 && <nav aria-label="Catégories du menu" className="restaurant-dish-rail -mx-4 flex items-center justify-between gap-3 overflow-x-auto px-4 py-2 sm:mx-0 sm:px-0 sm:gap-5">
+                {menuFamilyTabs.map((group) => {
+                  const active = activeMenuFamily?.id === group.id;
+                  return <button
+                    key={group.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setActiveMenuFamilyId(group.id)}
+                    className="flex min-h-10 shrink-0 items-center gap-2 rounded-lg px-1 py-1 text-left transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  >
+                    <span className={`flex size-8 items-center justify-center rounded-full bg-emerald-50 text-emerald-700 sm:size-9 ${active ? "ring-2 ring-emerald-200" : ""}`}>
+                      <group.icon aria-hidden="true" className="size-4 sm:size-[18px]" />
+                    </span>
+                    <span className="whitespace-nowrap text-sm font-bold tracking-tight text-amber-800 sm:text-base lg:text-lg">
+                      {group.title}
+                    </span>
+                  </button>;
+                })}
+              </nav>}
+              {activeMenuFamily && activeMenuFamily.sections.length === 0 && (
+                <p role="status" className="text-sm text-muted-foreground">Aucun plat dans cette catégorie pour le moment.</p>
+              )}
               {menuSections.map((section) => (
                 <section key={section.id}>
                   <div className="mb-2 flex items-center justify-between">
-                    <h3 className="text-base font-bold">{section.title}</h3>
+                    <h4 className="text-base font-bold">{section.title}</h4>
                     {section.dishes.length > 1 && (
                       <button
                         type="button"
@@ -1536,24 +1703,28 @@ function RestaurantBrowse({
           )}
           {code && total > 0 && (
             <div className="mt-3 space-y-2">
-              <label className="block text-xs font-semibold text-muted-foreground">Nom du quartier</label>
-              <input value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} list="delivery-neighborhood-options" maxLength={80} placeholder="ex. Soba, Koko" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              <datalist id="delivery-neighborhood-options">{deliveryNeighborhoods.map((entry) => <option key={entry.quartier} value={entry.quartier}>{entry.zone}</option>)}</datalist>
+              <label htmlFor="delivery-neighborhood" className="block text-xs font-semibold text-muted-foreground">Quartier de livraison</label>
+              <select id="delivery-neighborhood" value={neighborhood} onChange={(event) => setNeighborhood(event.target.value)} className="w-full rounded-xl border bg-muted px-3 py-2.5">
+                <option value="">Choisissez votre quartier</option>
+                {[...deliveryNeighborhoods].sort((left, right) => left.quartier.localeCompare(right.quartier, "fr")).map((entry) => (
+                  <option key={entry.quartier} value={entry.quartier}>{entry.quartier} · {entry.zone.replace(/^Zone \d\s*:\s*/, "")}</option>
+                ))}
+              </select>
               {deliveryNeighborhoodLoadError && <p role="alert" className="text-xs text-destructive">{deliveryNeighborhoodLoadError}</p>}
               {deliveryNeighborhoods.length > 0 && (
                 <div className="space-y-2 rounded-xl border bg-card p-3">
                   {matchingDeliveryNeighborhood ? <>
                     <p className="text-xs font-semibold text-muted-foreground">Zone de livraison : {matchingDeliveryNeighborhood.zone}</p>
-                    <label className="block text-xs font-semibold text-muted-foreground">Distance estimée en kilomètres
-                      <input aria-label="Distance estimée de livraison en kilomètres" type="number" min="0" max="500" step="0.1" value={deliveryDistanceKm} onChange={(event) => setDeliveryDistanceKm(event.target.value)} placeholder="Ex. 3.5" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5" />
-                    </label>
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <label className="flex items-center gap-2 rounded-lg bg-muted p-2"><input type="checkbox" checked={deliveryAtNight} onChange={(event) => setDeliveryAtNight(event.target.checked)} />Livraison de nuit</label>
-                      <label className="flex items-center gap-2 rounded-lg bg-muted p-2"><input type="checkbox" checked={deliveryDifficultAccess} onChange={(event) => setDeliveryDifficultAccess(event.target.checked)} />Accès difficile</label>
-                    </div>
+                    {(matchingDeliveryNeighborhood.night_surcharge > 0 || matchingDeliveryNeighborhood.accessibility_surcharge > 0) && (
+                      <div className="flex items-center justify-between gap-3 rounded-lg bg-muted p-2 text-xs">
+                        <span>{matchingDeliveryNeighborhood.accessibility_surcharge > 0
+                          ? deliveryAtNight ? "Majoration active la nuit et en cas de fortes pluies." : "Majoration pluie active. De nuit, elle s’applique de 21 h à 6 h."
+                          : deliveryAtNight ? "Majoration de nuit appliquée automatiquement." : "Majoration de nuit automatique de 21 h à 6 h."}</span>
+                      </div>
+                    )}
                     {deliveryQuoteBusy && <p className="text-xs text-muted-foreground">Calcul du tarif…</p>}
                     {deliveryQuoteError && <p role="alert" className="text-xs text-destructive">{deliveryQuoteError}</p>}
-                    {deliveryQuoteMatches && <p className="text-xs font-semibold text-primary">Livraison : {fcfa(deliveryQuote!.fee)} · {deliveryQuote!.distanceFee ? `distance ${fcfa(deliveryQuote!.distanceFee)}` : "distance incluse"}{deliveryAtNight ? ` · nuit ${fcfa(deliveryQuote!.nightFee)}` : ""}{deliveryDifficultAccess ? ` · accès ${fcfa(deliveryQuote!.accessibilityFee)}` : ""}</p>}
+                    {deliveryQuoteMatches && <p className="text-xs font-semibold text-primary">Livraison : {fcfa(deliveryQuote!.fee)}{deliveryQuote!.surchargeFee > 0 ? ` · majoration nuit / pluie ${fcfa(deliveryQuote!.surchargeFee)}` : ""}</p>}
                   </> : <p className="text-xs text-amber-700">Aucun tarif actif n’est configuré pour ce quartier. Choisissez un quartier tarifé ou contactez l’administration.</p>}
                 </div>
               )}
@@ -1763,12 +1934,23 @@ function RestaurantDesk({
   const [menu, setMenu] = useState<RestaurantDish[]>([]);
   const [restaurantCategories, setRestaurantCategories] = useState<RestaurantMenu["categories"]>([]);
   const [restaurantProfile, setRestaurantProfile] = useState<RestaurantProfile | null>(null);
-  const availableDishCategories = Array.from(
-    new Map(
-      [...restaurantCategories.map((category) => category.nom), ...DEFAULT_RESTAURANT_DISH_CATEGORIES]
-        .map((name) => [name.trim().toLocaleLowerCase("fr"), name] as const),
-    ).values(),
-  );
+  const availableDishCategoriesByGroup = RESTAURANT_MENU_CATEGORY_GROUPS.map((group) => {
+    const canonicalNames: string[] = [...group.categories];
+    const existingNames = restaurantCategories
+      .map((category) => category.nom)
+      .filter((name) => canonicalNames.includes(resolveRestaurantMenuCategory(name) ?? ""));
+    const categories = [...new Map(
+      [...canonicalNames, ...existingNames]
+        .map((name) => [normalizeRestaurantMenuCategory(name), name] as const),
+    ).values()];
+    return { id: group.id, title: group.title, categories };
+  });
+  const availableCustomDishCategories = [...new Map(
+    restaurantCategories
+      .map((category) => category.nom)
+      .filter((name) => !resolveRestaurantMenuCategory(name))
+      .map((name) => [normalizeRestaurantMenuCategory(name), name] as const),
+  ).values()];
   const [profileForm, setProfileForm] = useState({
     name: "",
     description: "",
@@ -1793,6 +1975,9 @@ function RestaurantDesk({
   const [dishDescription, setDishDescription] = useState("");
   const [dishCategory, setDishCategory] = useState("");
   const [newDishCategory, setNewDishCategory] = useState("");
+  const [dishFormOpen, setDishFormOpen] = useState(false);
+  const [activeRestaurantMenuCategory, setActiveRestaurantMenuCategory] = useState("all");
+  const [activeRestaurantMenuSubcategory, setActiveRestaurantMenuSubcategory] = useState("");
   const [dishIngredients, setDishIngredients] = useState("");
   const [dishPortion, setDishPortion] = useState("");
   const [dishPreparation, setDishPreparation] = useState("20");
@@ -1806,7 +1991,7 @@ function RestaurantDesk({
   const [optionDishId, setOptionDishId] = useState("");
   const announcedOrders = useRef(new Set<string>());
   const pendingImportedDishCount = useRef<number | null>(null);
-  const dishFormRef = useRef<HTMLDetailsElement>(null);
+  const dishFormRef = useRef<HTMLDivElement>(null);
   const preparationMinutes = dishPreparation === "custom" ? Number(customPreparation) : Number(dishPreparation);
   const promotionPrice = dishPromotionPrice ? Number(dishPromotionPrice) : null;
   const promotionError =
@@ -1844,7 +2029,7 @@ function RestaurantDesk({
     setDishPhoto(null);
     setDishFormError("");
     setEditingDishId(null);
-    if (dishFormRef.current) dishFormRef.current.open = false;
+    setDishFormOpen(false);
   };
   const editDish = (dish: RestaurantDish) => {
     setEditingDishId(dish.id);
@@ -1863,8 +2048,8 @@ function RestaurantDesk({
     setDishPreparation(presets.includes(dish.temps_preparation) ? String(dish.temps_preparation) : "custom");
     setCustomPreparation(presets.includes(dish.temps_preparation) ? "" : String(dish.temps_preparation));
     setDishPhoto(null);
+    setDishFormOpen(true);
     if (dishFormRef.current) {
-      dishFormRef.current.open = true;
       dishFormRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   };
@@ -2224,6 +2409,57 @@ function RestaurantDesk({
   if (tab === "restaurant-menu") {
     const activeDishes = menu.filter((dish) => !dish.archived_at);
     const archivedDishes = menu.filter((dish) => dish.archived_at);
+    const categoriesById = new Map(restaurantCategories.map((category) => [category.id, category]));
+    const dishFamilyId = (dish: RestaurantDish) => {
+      const categoryName = dish.categorie_id ? categoriesById.get(dish.categorie_id)?.nom : null;
+      const canonicalCategory = resolveRestaurantMenuCategory(categoryName);
+      return RESTAURANT_MENU_CATEGORY_GROUPS.find((group) =>
+        group.categories.some((category) => category === canonicalCategory),
+      )?.id ?? null;
+    };
+    const uncategorizedDishes = activeDishes.filter((dish) =>
+      !dish.categorie_id || !categoriesById.has(dish.categorie_id),
+    );
+    const allCategoryTab = { id: "all", label: "Toutes", icon: UtensilsCrossed };
+    const categoryTabs = [
+      allCategoryTab,
+      ...RESTAURANT_MENU_CATEGORY_GROUPS.map((group) => ({
+        id: group.id,
+        label: group.title,
+        icon: group.icon,
+      })),
+      ...restaurantCategories
+        .filter((category) => !resolveRestaurantMenuCategory(category.nom))
+        .sort((left, right) => left.ordre - right.ordre || left.nom.localeCompare(right.nom))
+        .map((category) => ({
+          id: `custom:${category.id}`,
+          label: category.nom,
+          icon: UtensilsCrossed,
+        })),
+      ...(uncategorizedDishes.length > 0
+        ? [{ id: "uncategorized", label: "Sans catégorie", icon: UtensilsCrossed }]
+        : []),
+    ];
+    const selectedCategoryTab = categoryTabs.find((category) => category.id === activeRestaurantMenuCategory)
+      ?? allCategoryTab;
+    const selectedFamily = RESTAURANT_MENU_CATEGORY_GROUPS.find((group) => group.id === selectedCategoryTab.id);
+    const selectedSubcategory = selectedFamily?.categories.find((category) => category === activeRestaurantMenuSubcategory) ?? "";
+    const visibleDishes = activeDishes.filter((dish) => {
+      if (selectedCategoryTab.id === "all") return true;
+      if (selectedCategoryTab.id === "uncategorized") {
+        return !dish.categorie_id || !categoriesById.has(dish.categorie_id);
+      }
+      if (selectedCategoryTab.id.startsWith("custom:")) {
+        return dish.categorie_id === selectedCategoryTab.id.slice("custom:".length);
+      }
+      if (selectedFamily) {
+        if (dishFamilyId(dish) !== selectedFamily.id) return false;
+        if (!selectedSubcategory) return true;
+        const categoryName = dish.categorie_id ? categoriesById.get(dish.categorie_id)?.nom : null;
+        return resolveRestaurantMenuCategory(categoryName) === selectedSubcategory;
+      }
+      return false;
+    });
     const addDish = async () => {
       const category = dishCategory === "__new__" ? newDishCategory : dishCategory;
       if (
@@ -2274,203 +2510,275 @@ function RestaurantDesk({
     };
     return (
       <div className="space-y-3">
-        {role === "restaurateur" && (
-          <>
-            <div className="flex justify-end rounded-3xl border bg-card p-4 shadow-sm">
-              <Button type="button" variant="secondary" onClick={() => setMenuImportOpen(true)}>
-                <Upload aria-hidden="true" /> Importer un menu
-              </Button>
-            </div>
-            <MenuImportDialog
-              code={code}
-              open={menuImportOpen}
-              onOpenChange={setMenuImportOpen}
-              onPublished={refreshPublishedMenu}
-            />
-          </>
-        )}
         {role !== "restaurateur_equipe" && (
-          <details ref={dishFormRef} className="overflow-hidden rounded-3xl border bg-card shadow-sm">
-            <summary className="cursor-pointer bg-muted/60 px-4 py-3 font-bold">{editingDishId ? "Modifier le plat" : "Ajouter un plat"}</summary>
-            <div className="space-y-3 p-3">
-              <div className="grid grid-cols-[1fr_110px] gap-2">
-                <label className="text-xs font-semibold text-muted-foreground">Nom du plat
-                  <input value={dishName} onChange={(e) => setDishName(e.target.value)} maxLength={80} placeholder="Ex. Poulet braisé" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                </label>
-                <label className="text-xs font-semibold text-muted-foreground">Prix (FCFA)
-                  <input value={dishPrice} onChange={(e) => setDishPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="2500" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                </label>
-              </div>
-              <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3">
-                <p className="mb-2 text-sm font-bold text-rose-800">Réduction / promotion</p>
-                <div className="grid gap-2 sm:grid-cols-3">
-                  <label className="text-xs font-semibold text-muted-foreground">
-                    Prix promotionnel (FCFA)
-                    <input
-                      value={dishPromotionPrice}
-                      onChange={(event) => {
-                        setDishPromotionPrice(event.target.value.replace(/\D/g, ""));
-                        setDishFormError("");
-                      }}
-                      inputMode="numeric"
-                      placeholder="Facultatif"
-                      className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground"
-                    />
-                  </label>
-                  <label className="text-xs font-semibold text-muted-foreground">
-                    Début de l’offre
-                    <input
-                      type="datetime-local"
-                      value={dishPromotionStart}
-                      disabled={!dishPromotionPrice}
-                      onChange={(event) => setDishPromotionStart(event.target.value)}
-                      className="mt-1 w-full rounded-xl border bg-card px-2 py-2 text-xs text-foreground disabled:opacity-50"
-                    />
-                  </label>
-                  <label className="text-xs font-semibold text-muted-foreground">
-                    Fin de l’offre
-                    <input
-                      type="datetime-local"
-                      value={dishPromotionEnd}
-                      disabled={!dishPromotionPrice}
-                      onChange={(event) => setDishPromotionEnd(event.target.value)}
-                      className="mt-1 w-full rounded-xl border bg-card px-2 py-2 text-xs text-foreground disabled:opacity-50"
-                    />
-                  </label>
-                </div>
-                {promotionError && <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">{promotionError}</p>}
-              </div>
-              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3">
-                <input
-                  type="checkbox"
-                  checked={dishFeatured}
-                  onChange={(event) => setDishFeatured(event.target.checked)}
-                  className="mt-0.5 size-4 accent-amber-600"
-                />
-                <span>
-                  <span className="block text-sm font-bold text-amber-950">Mettre ce plat à l’affiche</span>
-                  <span className="mt-0.5 block text-xs text-amber-800">Il apparaîtra en tête du menu public.</span>
-                </span>
-              </label>
-              {dishFormError && <p role="alert" className="text-sm text-destructive">{dishFormError}</p>}
-              <label className="block text-xs font-semibold text-muted-foreground">Description
-                <textarea value={dishDescription} onChange={(e) => setDishDescription(e.target.value)} maxLength={500} placeholder="Décrivez le plat et sa préparation" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-              </label>
-              <div className="grid grid-cols-[1fr_120px] gap-2">
-                <label className="text-xs font-semibold text-muted-foreground">Catégorie
-                  <select value={dishCategory} onChange={(e) => setDishCategory(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
-                    <option value="">Sans catégorie</option>
-                    {availableDishCategories.map((category) => <option key={category} value={category}>{category}</option>)}
-                    <option value="__new__">Créer une catégorie</option>
-                  </select>
-                </label>
-                <label className="text-xs font-semibold text-muted-foreground">Préparation
-                  <select value={dishPreparation} onChange={(e) => setDishPreparation(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
-                    {[10, 15, 20, 30, 45, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
-                    <option value="custom">Autre</option>
-                  </select>
-                </label>
-              </div>
-              {dishCategory === "__new__" && (
-                <label className="block text-xs font-semibold text-muted-foreground">Nouvelle catégorie
-                  <input value={newDishCategory} onChange={(e) => setNewDishCategory(e.target.value)} maxLength={80} placeholder="Ex. Plats du jour" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                </label>
-              )}
-              {dishPreparation === "custom" && (
-                <label className="block text-xs font-semibold text-muted-foreground">Temps en minutes (1 à 240)
-                  <input value={customPreparation} onChange={(e) => setCustomPreparation(e.target.value.replace(/\D/g, "").slice(0, 3))} type="number" min={1} max={240} inputMode="numeric" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                </label>
-              )}
-              <label className="block text-xs font-semibold text-muted-foreground">Ingrédients et allergènes
-                <textarea value={dishIngredients} onChange={(e) => setDishIngredients(e.target.value)} maxLength={500} placeholder="Ex. poulet, tomate, arachides" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-              </label>
-              <label className="block text-xs font-semibold text-muted-foreground">Taille ou portion
-                <input value={dishPortion} onChange={(e) => setDishPortion(e.target.value)} list="restaurant-dish-portions" maxLength={80} placeholder="Ex. 1 personne, 350 g" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                <datalist id="restaurant-dish-portions">
-                  <option value="1 personne" />
-                  <option value="2 personnes" />
-                  <option value="À partager" />
-                </datalist>
-              </label>
-              <div>
-                <p className="mb-1 text-xs font-semibold text-muted-foreground">Photo du plat (facultative)</p>
-                <label
-                  htmlFor="restaurant-dish-photo-upload"
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const file = e.dataTransfer.files[0];
-                    if (file) void processDishPhoto(file);
-                  }}
-                  className="flex cursor-pointer items-center gap-3 rounded-2xl border-2 border-dashed border-primary/40 bg-primary/5 p-4 transition-colors hover:bg-primary/10 focus-within:ring-2 focus-within:ring-primary"
-                >
-                  <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
-                    <ImagePlus size={22} aria-hidden="true" />
-                  </span>
-                  <span>
-                    <span className="block text-sm font-bold text-foreground">Ajouter une photo</span>
-                    <span className="mt-0.5 block text-xs text-muted-foreground">Touchez pour choisir sur votre appareil, ou déposez une image ici.</span>
-                  </span>
-                  <input
-                    id="restaurant-dish-photo-upload"
-                    type="file"
-                    accept="image/*"
-                    aria-label="Choisir une photo du plat"
-                    onChange={(e) => {
-                      const input = e.currentTarget;
-                      const file = input.files?.[0];
-                      if (file) void processDishPhoto(file);
-                      input.value = "";
-                    }}
-                    className="sr-only"
-                  />
-                </label>
-                <p className="mt-1 text-xs text-muted-foreground">JPG, PNG ou WebP. Compression automatique avant l’envoi.</p>
-              </div>
-              {dishPhoto && (
-                <div className="flex items-center gap-3">
-                  <img src={`data:${dishPhoto.mimeType};base64,${dishPhoto.base64}`} alt="Aperçu du plat" className="size-16 rounded-xl object-cover" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold">{dishPhoto.name}</p>
-                    <p className="text-xs text-success">Photo prête à être enregistrée</p>
-                  </div>
-                  <button type="button" onClick={() => setDishPhoto(null)} className="text-xs font-semibold text-destructive">Retirer</button>
-                </div>
-              )}
-              {!dishPhoto && editingDishId && menu.find((dish) => dish.id === editingDishId)?.photo_url && (
-                <div className="flex items-center gap-3">
-                  <img src={menu.find((dish) => dish.id === editingDishId)?.photo_url ?? ""} alt={`Photo actuelle de ${dishName}`} className="size-16 rounded-xl object-cover" />
-                  <p className="text-xs text-muted-foreground">Photo actuelle, choisissez une nouvelle photo pour la remplacer.</p>
-                </div>
-              )}
+          <div ref={dishFormRef} className="overflow-hidden rounded-3xl border bg-card shadow-sm">
+            <div className="flex min-h-16 items-center justify-between gap-2 px-2 py-2 sm:gap-4 sm:px-4">
               <button
-                disabled={
-                  busy === "dish" ||
-                  !dishName.trim() ||
-                  !dishPrice ||
-                  !Number.isInteger(preparationMinutes) ||
-                  preparationMinutes < 1 ||
-                  preparationMinutes > 240 ||
-                  !!promotionError ||
-                  (dishCategory === "__new__" && !newDishCategory.trim())
-                }
-                onClick={addDish}
-                className="w-full rounded-xl bg-primary py-2.5 font-bold text-primary-foreground disabled:opacity-50"
+                type="button"
+                aria-expanded={dishFormOpen}
+                onClick={() => setDishFormOpen((isOpen) => !isOpen)}
+                className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-full px-3 text-left text-sm font-bold text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-base"
               >
-                {busy === "dish" ? "Enregistrement…" : editingDishId ? "Enregistrer les modifications" : "Ajouter le plat"}
+                <ChevronRight aria-hidden="true" className={`size-5 shrink-0 transition-transform ${dishFormOpen ? "rotate-90" : ""}`} />
+                <span className="truncate">{editingDishId ? "Modifier le plat" : "Ajouter un plat"}</span>
               </button>
-              {editingDishId && (
-                <button type="button" onClick={resetDishForm} className="w-full rounded-xl border py-2.5 text-sm font-semibold">
-                  Annuler la modification
-                </button>
+              {role === "restaurateur" && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => setMenuImportOpen(true)}
+                  className="min-h-11 shrink-0 rounded-2xl bg-emerald-100 px-3 text-xs text-emerald-950 shadow-sm hover:bg-emerald-200 sm:px-5 sm:text-sm"
+                >
+                  <Upload aria-hidden="true" className="size-4" /> Importer un menu
+                </Button>
               )}
             </div>
-          </details>
+            {role === "restaurateur" && (
+              <MenuImportDialog
+                code={code}
+                open={menuImportOpen}
+                onOpenChange={setMenuImportOpen}
+                onPublished={refreshPublishedMenu}
+              />
+            )}
+            {dishFormOpen && (
+              <div className="space-y-3 border-t p-3">
+                <div className="grid grid-cols-[1fr_110px] gap-2">
+                  <label className="text-xs font-semibold text-muted-foreground">Nom du plat
+                    <input value={dishName} onChange={(e) => setDishName(e.target.value)} maxLength={80} placeholder="Ex. Poulet braisé" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </label>
+                  <label className="text-xs font-semibold text-muted-foreground">Prix (FCFA)
+                    <input value={dishPrice} onChange={(e) => setDishPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="2500" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </label>
+                </div>
+                <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3">
+                  <p className="mb-2 text-sm font-bold text-rose-800">Réduction / promotion</p>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    <label className="text-xs font-semibold text-muted-foreground">
+                      Prix promotionnel (FCFA)
+                      <input
+                        value={dishPromotionPrice}
+                        onChange={(event) => {
+                          setDishPromotionPrice(event.target.value.replace(/\D/g, ""));
+                          setDishFormError("");
+                        }}
+                        inputMode="numeric"
+                        placeholder="Facultatif"
+                        className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground"
+                      />
+                    </label>
+                    <label className="text-xs font-semibold text-muted-foreground">
+                      Début de l’offre
+                      <input
+                        type="datetime-local"
+                        value={dishPromotionStart}
+                        disabled={!dishPromotionPrice}
+                        onChange={(event) => setDishPromotionStart(event.target.value)}
+                        className="mt-1 w-full rounded-xl border bg-card px-2 py-2 text-xs text-foreground disabled:opacity-50"
+                      />
+                    </label>
+                    <label className="text-xs font-semibold text-muted-foreground">
+                      Fin de l’offre
+                      <input
+                        type="datetime-local"
+                        value={dishPromotionEnd}
+                        disabled={!dishPromotionPrice}
+                        onChange={(event) => setDishPromotionEnd(event.target.value)}
+                        className="mt-1 w-full rounded-xl border bg-card px-2 py-2 text-xs text-foreground disabled:opacity-50"
+                      />
+                    </label>
+                  </div>
+                  {promotionError && <p role="alert" className="mt-2 text-xs font-semibold text-rose-700">{promotionError}</p>}
+                </div>
+                <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3">
+                  <input
+                    type="checkbox"
+                    checked={dishFeatured}
+                    onChange={(event) => setDishFeatured(event.target.checked)}
+                    className="mt-0.5 size-4 accent-amber-600"
+                  />
+                  <span>
+                    <span className="block text-sm font-bold text-amber-950">Mettre ce plat à l’affiche</span>
+                    <span className="mt-0.5 block text-xs text-amber-800">Il apparaîtra en tête du menu public.</span>
+                  </span>
+                </label>
+                {dishFormError && <p role="alert" className="text-sm text-destructive">{dishFormError}</p>}
+                <label className="block text-xs font-semibold text-muted-foreground">Description
+                  <textarea value={dishDescription} onChange={(e) => setDishDescription(e.target.value)} maxLength={500} placeholder="Décrivez le plat et sa préparation" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                </label>
+                <div className="grid grid-cols-[1fr_120px] gap-2">
+                  <label className="text-xs font-semibold text-muted-foreground">Catégorie
+                    <select value={dishCategory} onChange={(e) => setDishCategory(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
+                      <option value="">Sans catégorie</option>
+                      {availableDishCategoriesByGroup.map((group) => <optgroup key={group.id} label={group.title}>
+                        {group.categories.map((category) => <option key={category} value={category}>{category}</option>)}
+                      </optgroup>)}
+                      {availableCustomDishCategories.length > 0 && <optgroup label="Catégories personnalisées">
+                        {availableCustomDishCategories.map((category) => <option key={category} value={category}>{category}</option>)}
+                      </optgroup>}
+                      <option value="__new__">Créer une catégorie</option>
+                    </select>
+                  </label>
+                  <label className="text-xs font-semibold text-muted-foreground">Préparation
+                    <select value={dishPreparation} onChange={(e) => setDishPreparation(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
+                      {[10, 15, 20, 30, 45, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+                      <option value="custom">Autre</option>
+                    </select>
+                  </label>
+                </div>
+                {dishCategory === "__new__" && (
+                  <label className="block text-xs font-semibold text-muted-foreground">Nouvelle catégorie
+                    <input value={newDishCategory} onChange={(e) => setNewDishCategory(e.target.value)} maxLength={80} placeholder="Ex. Plats du jour" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </label>
+                )}
+                {dishPreparation === "custom" && (
+                  <label className="block text-xs font-semibold text-muted-foreground">Temps en minutes (1 à 240)
+                    <input value={customPreparation} onChange={(e) => setCustomPreparation(e.target.value.replace(/\D/g, "").slice(0, 3))} type="number" min={1} max={240} inputMode="numeric" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </label>
+                )}
+                <label className="block text-xs font-semibold text-muted-foreground">Ingrédients et allergènes
+                  <textarea value={dishIngredients} onChange={(e) => setDishIngredients(e.target.value)} maxLength={500} placeholder="Ex. poulet, tomate, arachides" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                </label>
+                <label className="block text-xs font-semibold text-muted-foreground">Taille ou portion
+                  <input value={dishPortion} onChange={(e) => setDishPortion(e.target.value)} list="restaurant-dish-portions" maxLength={80} placeholder="Ex. 1 personne, 350 g" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  <datalist id="restaurant-dish-portions">
+                    <option value="1 personne" />
+                    <option value="2 personnes" />
+                    <option value="À partager" />
+                  </datalist>
+                </label>
+                <div>
+                  <p className="mb-1 text-xs font-semibold text-muted-foreground">Photo du plat (facultative)</p>
+                  <label
+                    htmlFor="restaurant-dish-photo-upload"
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const file = e.dataTransfer.files[0];
+                      if (file) void processDishPhoto(file);
+                    }}
+                    className="flex cursor-pointer items-center gap-3 rounded-2xl border-2 border-dashed border-primary/40 bg-primary/5 p-4 transition-colors hover:bg-primary/10 focus-within:ring-2 focus-within:ring-primary"
+                  >
+                    <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                      <ImagePlus size={22} aria-hidden="true" />
+                    </span>
+                    <span>
+                      <span className="block text-sm font-bold text-foreground">Ajouter une photo</span>
+                      <span className="mt-0.5 block text-xs text-muted-foreground">Touchez pour choisir sur votre appareil, ou déposez une image ici.</span>
+                    </span>
+                    <input
+                      id="restaurant-dish-photo-upload"
+                      type="file"
+                      accept="image/*"
+                      aria-label="Choisir une photo du plat"
+                      onChange={(e) => {
+                        const input = e.currentTarget;
+                        const file = input.files?.[0];
+                        if (file) void processDishPhoto(file);
+                        input.value = "";
+                      }}
+                      className="sr-only"
+                    />
+                  </label>
+                  <p className="mt-1 text-xs text-muted-foreground">JPG, PNG ou WebP. Compression automatique avant l’envoi.</p>
+                </div>
+                {dishPhoto && (
+                  <div className="flex items-center gap-3">
+                    <img src={`data:${dishPhoto.mimeType};base64,${dishPhoto.base64}`} alt="Aperçu du plat" className="size-16 rounded-xl object-cover" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold">{dishPhoto.name}</p>
+                      <p className="text-xs text-success">Photo prête à être enregistrée</p>
+                    </div>
+                    <button type="button" onClick={() => setDishPhoto(null)} className="text-xs font-semibold text-destructive">Retirer</button>
+                  </div>
+                )}
+                {!dishPhoto && editingDishId && menu.find((dish) => dish.id === editingDishId)?.photo_url && (
+                  <div className="flex items-center gap-3">
+                    <img src={menu.find((dish) => dish.id === editingDishId)?.photo_url ?? ""} alt={`Photo actuelle de ${dishName}`} className="size-16 rounded-xl object-cover" />
+                    <p className="text-xs text-muted-foreground">Photo actuelle, choisissez une nouvelle photo pour la remplacer.</p>
+                  </div>
+                )}
+                <button
+                  disabled={
+                    busy === "dish" ||
+                    !dishName.trim() ||
+                    !dishPrice ||
+                    !Number.isInteger(preparationMinutes) ||
+                    preparationMinutes < 1 ||
+                    preparationMinutes > 240 ||
+                    !!promotionError ||
+                    (dishCategory === "__new__" && !newDishCategory.trim())
+                  }
+                  onClick={addDish}
+                  className="w-full rounded-xl bg-primary py-2.5 font-bold text-primary-foreground disabled:opacity-50"
+                >
+                  {busy === "dish" ? "Enregistrement…" : editingDishId ? "Enregistrer les modifications" : "Ajouter le plat"}
+                </button>
+                {editingDishId && (
+                  <button type="button" onClick={resetDishForm} className="w-full rounded-xl border py-2.5 text-sm font-semibold">
+                    Annuler la modification
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         )}
       <Card title="Menu existant">
         {loadError && <p role="alert" className="mb-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
+        <div role="group" aria-label="Filtrer le menu par catégorie" className="-mx-1 mb-2 flex gap-2 overflow-x-auto px-1 pb-2">
+          {categoryTabs.map((category) => {
+            const selected = selectedCategoryTab.id === category.id;
+            const Icon = category.icon;
+            return (
+              <button
+                key={category.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => {
+                  setActiveRestaurantMenuCategory(category.id);
+                  setActiveRestaurantMenuSubcategory("");
+                }}
+                className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
+              >
+                <span className={`grid size-7 place-items-center rounded-full ${selected ? "bg-primary/15" : "bg-muted"}`}>
+                  <Icon aria-hidden="true" className="size-4" />
+                </span>
+                {category.label}
+              </button>
+            );
+          })}
+        </div>
+        {selectedFamily && selectedFamily.categories.length > 1 && (
+          <div role="group" aria-label={`Sous-catégories de ${selectedFamily.title}`} className="-mx-1 mb-3 flex gap-2 overflow-x-auto px-1 pb-2">
+            <button
+              type="button"
+              aria-pressed={!selectedSubcategory}
+              onClick={() => setActiveRestaurantMenuSubcategory("")}
+              className={`min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${!selectedSubcategory ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
+            >
+              Tout {selectedFamily.title}
+            </button>
+            {selectedFamily.categories.map((subcategory) => {
+              const selected = selectedSubcategory === subcategory;
+              return (
+                <button
+                  key={subcategory}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setActiveRestaurantMenuSubcategory(subcategory)}
+                  className={`min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
+                >
+                  {subcategory}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {activeDishes.length === 0 && <p className="py-3 text-sm text-muted-foreground">Aucun plat actif dans le menu.</p>}
-        {activeDishes.map((dish) => (
+        {activeDishes.length > 0 && visibleDishes.length === 0 && (
+          <p className="py-3 text-sm text-muted-foreground">Aucun plat dans la catégorie « {selectedCategoryTab.label} ».</p>
+        )}
+        {visibleDishes.map((dish) => (
           <div key={dish.id} className="flex items-center justify-between border-b py-2.5 last:border-0">
             <div className="w-full">
               <div className="flex items-center justify-between">
@@ -3711,7 +4019,7 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
     { id: "drivers", label: "Livreurs", icon: Truck },
     { id: "restaurants", label: "Restaurants", icon: ShoppingBag },
     { id: "finances", label: "Finances", icon: Wallet },
-    { id: "plus", label: "Plus", icon: Settings },
+    { id: "plus", label: "Réglages", icon: Settings },
   ],
   distributeur: [
     { id: "bons", label: "Bons", icon: ClipboardList }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "factures", label: "Factures", icon: Receipt },
@@ -3741,7 +4049,7 @@ const CLIENT_PROFILE_SECTIONS = [
 type ClientProfileSection = (typeof CLIENT_PROFILE_SECTIONS)[number]["id"];
 
 const ADMIN_PLUS_SECTIONS = [
-  { id: "regles", label: "Réglages", icon: Settings },
+  { id: "regles", label: "Règles et support", icon: Settings },
   { id: "tarifs", label: "Tarifs", icon: MapPin },
   { id: "codes", label: "Codes", icon: KeyRound },
   { id: "carnet", label: "Carnet", icon: UserRound },

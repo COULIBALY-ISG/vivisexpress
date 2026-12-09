@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import type { Json } from "@/integrations/supabase/types";
 import { createRegisteredAccessCode } from "@/lib/access-code-generator";
-import { calculateDeliveryRate, normalizeNeighborhood } from "@/lib/delivery-pricing";
+import { calculateDeliveryRate, isNightDelivery, normalizeNeighborhood } from "@/lib/delivery-pricing";
 import { businessCodeInitials } from "@/lib/access-code-format";
 import type { PaymentMethod, PaymentTiming } from "@/lib/vivis";
 
@@ -342,8 +342,8 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
         deliveryPricing: z.object({
           quartier: z.string().trim().min(1).max(100),
           distanceKm: z.number().min(0).max(500),
-          night: z.boolean(),
-          difficultAccess: z.boolean(),
+          night: z.boolean().optional(),
+          difficultAccess: z.boolean().optional().default(false),
         }).optional(),
         lines: z
           .array(
@@ -422,7 +422,11 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
       if (rateError) throw new Error("Impossible de vérifier le tarif de livraison");
       const rule = (rates ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.deliveryPricing!.quartier));
       if (!rule) throw new Error("Aucun tarif actif n’est configuré pour ce quartier");
-      deliveryQuote = calculateDeliveryRate(rule, data.deliveryPricing);
+      deliveryQuote = calculateDeliveryRate(rule, {
+        ...data.deliveryPricing,
+        night: isNightDelivery(),
+        difficultAccess: Boolean(data.deliveryPricing.difficultAccess || rule.accessibility_surcharge > 0),
+      });
       if (deliveryQuote.fee > 100_000) throw new Error("Le tarif calculé dépasse la limite autorisée");
     }
     const rpcArgs = {
@@ -450,8 +454,8 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
           _delivery_quartier: deliveryQuote.quartier,
           _delivery_zone: deliveryQuote.zone,
           _delivery_distance_km: deliveryQuote.distanceKm,
-          _delivery_night: Boolean(data.deliveryPricing?.night),
-          _delivery_difficult_access: Boolean(data.deliveryPricing?.difficultAccess),
+          _delivery_night: Boolean(deliveryQuote.night),
+          _delivery_difficult_access: Boolean(deliveryQuote.difficultAccess),
         })
       : await me.db.rpc("creer_commande_restaurant_avec_paiement", rpcArgs);
     if (error || !order || typeof order !== "object" || Array.isArray(order)) {
@@ -912,6 +916,86 @@ export const saveRestaurantDish = createServerFn({ method: "POST" })
       }
     }
     return { ok: true };
+  });
+
+export const importRestaurantMenu = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    code: codeSchema,
+    categories: z.array(z.object({
+      name: z.string().trim().min(1).max(80),
+      items: z.array(z.object({
+        name: z.string().trim().min(1).max(80),
+        description: z.string().trim().max(500).default(""),
+        price: z.number().int().min(0).max(10_000_000),
+      }).strict()).min(1).max(60),
+    }).strict()).min(1).max(20),
+  }).strict().superRefine(({ categories }, context) => {
+    const dishCount = categories.reduce((sum, category) => sum + category.items.length, 0);
+    if (dishCount > 60) {
+      context.addIssue({ code: "custom", path: ["categories"], message: "Un menu ne peut pas dépasser 60 plats." });
+    }
+    const categoryNames = categories.map((category) => category.name.normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "").trim().replace(/\s+/g, " ").toLocaleLowerCase("fr-FR"));
+    if (new Set(categoryNames).size !== categoryNames.length) {
+      context.addIssue({ code: "custom", path: ["categories"], message: "Chaque catégorie doit avoir un nom différent." });
+    }
+  }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    if (me.role === "restaurateur_equipe") throw new Error("Accès réservé au restaurateur");
+
+    const dishRows: {
+      restaurant_id: string;
+      categorie_id: string;
+      nom: string;
+      description: string | null;
+      prix: number;
+      prix_promo: null;
+      promotion_debut: null;
+      promotion_fin: null;
+      mis_en_avant: false;
+      disponible: true;
+      temps_preparation: number;
+    }[] = [];
+
+    for (const [categoryIndex, categoryEntry] of data.categories.entries()) {
+      const { data: category, error: categoryError } = await me.db
+        .from("menu_categories")
+        .upsert({
+          restaurant_id: me.restaurantId,
+          nom: categoryEntry.name,
+          ordre: categoryIndex * 10,
+          actif: true,
+        }, { onConflict: "restaurant_id,nom" })
+        .select("id")
+        .single();
+      if (categoryError || !category) throw new Error(`Impossible d’enregistrer la catégorie « ${categoryEntry.name} »`);
+
+      for (const item of categoryEntry.items) {
+        dishRows.push({
+          restaurant_id: me.restaurantId,
+          categorie_id: category.id,
+          nom: item.name,
+          description: item.description || null,
+          prix: item.price,
+          prix_promo: null,
+          promotion_debut: null,
+          promotion_fin: null,
+          mis_en_avant: false,
+          disponible: true,
+          temps_preparation: 20,
+        });
+      }
+    }
+
+    const { data: savedDishes, error: dishesError } = await me.db
+      .from("plats")
+      .insert(dishRows)
+      .select("id");
+    if (dishesError || !savedDishes || savedDishes.length !== dishRows.length) {
+      throw new Error("Les plats n’ont pas pu être ajoutés au menu. Vérifiez les catégories puis réessayez.");
+    }
+    return { categories: data.categories.length, dishes: savedDishes.length };
   });
 
 export const setRestaurantDishAvailable = createServerFn({ method: "POST" })

@@ -7,14 +7,14 @@ describe("delivery zone pricing", () => {
     expect(normalizeNeighborhood("RESIDENTIEL")).toBe("residentiel");
   });
 
-  it("adds distance, night, and difficult-access fees to the base rate", () => {
+  it("adds distance and one shared night or difficult-access surcharge", () => {
     expect(calculateDeliveryRate({
       quartier: "Koko", zone: "Centre", base_fee: 500, included_distance_km: 2,
       per_km_fee: 250, night_surcharge: 300, accessibility_surcharge: 200,
     }, { distanceKm: 3.2, night: true, difficultAccess: true })).toEqual({
       quartier: "Koko", zone: "Centre", distanceKm: 3.2, baseFee: 500,
-      distanceFee: 300, nightFee: 300, accessibilityFee: 200, night: true,
-      difficultAccess: true, fee: 1300,
+      distanceFee: 300, nightFee: 300, accessibilityFee: 200, surchargeFee: 300,
+      night: true, difficultAccess: true, fee: 1100,
     });
   });
 

@@ -75,24 +75,31 @@ function parsePrice(raw: string, rowNumber: number) {
 export function parseMenuCsv(sourceText: string): CsvMenuCategory[] {
   const source = sourceText.replace(/^\uFEFF/, "");
   const firstLine = source.split(/\r?\n/, 1)[0] ?? "";
-  const delimiter = [";", ",", "\t"].sort((left, right) => countSeparators(firstLine, right) - countSeparators(firstLine, left))[0];
+  const delimiter = [";", ",", "\t"].sort((left, right) => countSeparators(firstLine, right) - countSeparators(firstLine, left))[0] ?? ";";
   const rows = parseRows(source, delimiter);
-  if (rows.length < 2) throw new Error("Le CSV doit contenir une ligne d’en-tête et au moins un plat.");
+  const firstRow = rows[0];
+  if (!firstRow) throw new Error("Le CSV est vide.");
 
-  const header = rows[0].map(normalizeHeader);
+  const header = firstRow.map(normalizeHeader);
   const findColumn = (aliases: string[]) => header.findIndex((value) => aliases.includes(value));
   const categoryColumn = findColumn(["categorie", "category", "rubrique"]);
   const nameColumn = findColumn(["plat", "nom", "nom du plat", "produit", "article"]);
   const descriptionColumn = findColumn(["description", "details"]);
   const priceColumn = findColumn(["prix", "prix fcfa", "montant", "price"]);
   const hasHeader = categoryColumn >= 0 && nameColumn >= 0 && priceColumn >= 0;
-  if (!hasHeader && rows[0].length < 4) {
-    throw new Error("En-têtes CSV requis : catégorie;plat;description;prix. Sans en-tête, gardez ces quatre colonnes dans cet ordre.");
+  if (!hasHeader && firstRow.length < 3) {
+    throw new Error("En-têtes CSV requis : catégorie;plat;prix (description facultative). Sans en-tête, gardez catégorie;plat;prix dans cet ordre.");
   }
 
   const columns = hasHeader
     ? { category: categoryColumn, name: nameColumn, description: descriptionColumn, price: priceColumn, firstDataRow: 1 }
-    : { category: 0, name: 1, description: 2, price: 3, firstDataRow: 0 };
+    : {
+        category: 0,
+        name: 1,
+        description: firstRow.length >= 4 ? 2 : -1,
+        price: firstRow.length >= 4 ? 3 : 2,
+        firstDataRow: 0,
+      };
   const categories: CsvMenuCategory[] = [];
   const categoryLookup = new Map<string, CsvMenuCategory>();
 
