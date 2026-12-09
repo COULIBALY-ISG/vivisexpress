@@ -54,6 +54,7 @@ import {
   type DriverProfile,
 } from "@/lib/driver-profiles.functions";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ThemeToggle, useAppTheme } from "@/components/app-theme";
 import { PublicHomeDecorations } from "@/components/public-home-decorations";
 import { PublicHeroSlogan } from "@/components/public-hero-slogan";
@@ -1978,6 +1979,7 @@ function RestaurantDesk({
   const [dishFormOpen, setDishFormOpen] = useState(false);
   const [activeRestaurantMenuCategory, setActiveRestaurantMenuCategory] = useState("all");
   const [activeRestaurantMenuSubcategory, setActiveRestaurantMenuSubcategory] = useState("");
+  const [expandedRestaurantDishId, setExpandedRestaurantDishId] = useState<string | null>(null);
   const [dishIngredients, setDishIngredients] = useState("");
   const [dishPortion, setDishPortion] = useState("");
   const [dishPreparation, setDishPreparation] = useState("20");
@@ -1991,7 +1993,6 @@ function RestaurantDesk({
   const [optionDishId, setOptionDishId] = useState("");
   const announcedOrders = useRef(new Set<string>());
   const pendingImportedDishCount = useRef<number | null>(null);
-  const dishFormRef = useRef<HTMLDivElement>(null);
   const preparationMinutes = dishPreparation === "custom" ? Number(customPreparation) : Number(dishPreparation);
   const promotionPrice = dishPromotionPrice ? Number(dishPromotionPrice) : null;
   const promotionError =
@@ -2030,6 +2031,7 @@ function RestaurantDesk({
     setDishFormError("");
     setEditingDishId(null);
     setDishFormOpen(false);
+    setExpandedRestaurantDishId(null);
   };
   const editDish = (dish: RestaurantDish) => {
     setEditingDishId(dish.id);
@@ -2049,9 +2051,6 @@ function RestaurantDesk({
     setCustomPreparation(presets.includes(dish.temps_preparation) ? "" : String(dish.temps_preparation));
     setDishPhoto(null);
     setDishFormOpen(true);
-    if (dishFormRef.current) {
-      dishFormRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
   };
   const changeDishAvailability = async (dish: RestaurantDish) => {
     setBusy(`availability:${dish.id}`);
@@ -2071,6 +2070,7 @@ function RestaurantDesk({
     try {
       await setDishArchived({ data: { code, dishId: dish.id, archived } });
       if (editingDishId === dish.id) resetDishForm();
+      if (archived) setExpandedRestaurantDishId((current) => current === dish.id ? null : current);
       await refresh();
       toast.success(archived ? "Plat retiré du menu, son historique est conservé" : "Plat restauré, il reste indisponible");
     } catch (error) {
@@ -2460,6 +2460,17 @@ function RestaurantDesk({
       }
       return false;
     });
+    const visibleDishGroups = visibleDishes.reduce<Array<{ id: string; title: string; dishes: RestaurantDish[] }>>((groups, dish) => {
+      const category = dish.categorie_id ? categoriesById.get(dish.categorie_id) : null;
+      const groupId = category?.id ?? "uncategorized";
+      const title = category
+        ? resolveRestaurantMenuCategory(category.nom) ?? category.nom
+        : "Sans catégorie";
+      const existingGroup = groups.find((group) => group.id === groupId);
+      if (existingGroup) existingGroup.dishes.push(dish);
+      else groups.push({ id: groupId, title, dishes: [dish] });
+      return groups;
+    }, []);
     const addDish = async () => {
       const category = dishCategory === "__new__" ? newDishCategory : dishCategory;
       if (
@@ -2508,21 +2519,25 @@ function RestaurantDesk({
       }
       finally { setBusy(null); }
     };
-    return (
-      <div className="space-y-3">
-        {role !== "restaurateur_equipe" && (
-          <div ref={dishFormRef} className="overflow-hidden rounded-3xl border bg-card shadow-sm">
+    const dishFormPanel = (
+          <div className="overflow-hidden rounded-3xl border bg-card shadow-sm">
             <div className="flex min-h-16 items-center justify-between gap-2 px-2 py-2 sm:gap-4 sm:px-4">
-              <button
-                type="button"
-                aria-expanded={dishFormOpen}
-                onClick={() => setDishFormOpen((isOpen) => !isOpen)}
-                className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-full px-3 text-left text-sm font-bold text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-base"
-              >
-                <ChevronRight aria-hidden="true" className={`size-5 shrink-0 transition-transform ${dishFormOpen ? "rotate-90" : ""}`} />
-                <span className="truncate">{editingDishId ? "Modifier le plat" : "Ajouter un plat"}</span>
-              </button>
-              {role === "restaurateur" && (
+              {editingDishId ? (
+                <div className="flex min-h-12 min-w-0 flex-1 items-center px-3">
+                  <DialogTitle className="truncate text-left">Modifier {dishName}</DialogTitle>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  aria-expanded={dishFormOpen}
+                  onClick={() => setDishFormOpen((isOpen) => !isOpen)}
+                  className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-full px-3 text-left text-sm font-bold text-foreground transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:text-base"
+                >
+                  <ChevronRight aria-hidden="true" className={`size-5 shrink-0 transition-transform ${dishFormOpen ? "rotate-90" : ""}`} />
+                  <span className="truncate">Ajouter un plat</span>
+                </button>
+              )}
+              {!editingDishId && role === "restaurateur" && (
                 <Button
                   type="button"
                   variant="secondary"
@@ -2533,7 +2548,7 @@ function RestaurantDesk({
                 </Button>
               )}
             </div>
-            {role === "restaurateur" && (
+            {!editingDishId && role === "restaurateur" && (
               <MenuImportDialog
                 code={code}
                 open={menuImportOpen}
@@ -2722,6 +2737,18 @@ function RestaurantDesk({
               </div>
             )}
           </div>
+    );
+    return (
+      <div className="space-y-3">
+        {role !== "restaurateur_equipe" && (
+          editingDishId ? (
+            <Dialog open onOpenChange={(isOpen) => { if (!isOpen) resetDishForm(); }}>
+              <DialogContent className="max-h-[94dvh] max-w-xl overflow-y-auto p-3 sm:p-5">
+                {dishFormPanel}
+                <DialogDescription className="sr-only">Modifiez les informations du plat puis enregistrez.</DialogDescription>
+              </DialogContent>
+            </Dialog>
+          ) : dishFormPanel
         )}
       <Card title="Menu existant">
         {loadError && <p role="alert" className="mb-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
@@ -2737,6 +2764,7 @@ function RestaurantDesk({
                 onClick={() => {
                   setActiveRestaurantMenuCategory(category.id);
                   setActiveRestaurantMenuSubcategory("");
+                  setExpandedRestaurantDishId(null);
                 }}
                 className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
               >
@@ -2753,7 +2781,10 @@ function RestaurantDesk({
             <button
               type="button"
               aria-pressed={!selectedSubcategory}
-              onClick={() => setActiveRestaurantMenuSubcategory("")}
+              onClick={() => {
+                setActiveRestaurantMenuSubcategory("");
+                setExpandedRestaurantDishId(null);
+              }}
               className={`min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${!selectedSubcategory ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
             >
               Tout {selectedFamily.title}
@@ -2765,7 +2796,10 @@ function RestaurantDesk({
                   key={subcategory}
                   type="button"
                   aria-pressed={selected}
-                  onClick={() => setActiveRestaurantMenuSubcategory(subcategory)}
+                  onClick={() => {
+                    setActiveRestaurantMenuSubcategory(subcategory);
+                    setExpandedRestaurantDishId(null);
+                  }}
                   className={`min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
                 >
                   {subcategory}
@@ -2778,97 +2812,137 @@ function RestaurantDesk({
         {activeDishes.length > 0 && visibleDishes.length === 0 && (
           <p className="py-3 text-sm text-muted-foreground">Aucun plat dans la catégorie « {selectedCategoryTab.label} ».</p>
         )}
-        {visibleDishes.map((dish) => (
-          <div key={dish.id} className="flex items-center justify-between border-b py-2.5 last:border-0">
-            <div className="w-full">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  {dish.photo_url && <img src={dish.photo_url} alt="" loading="lazy" className="size-10 rounded-lg object-cover" />}
-                  <div>
-                    <p className="font-semibold">{dish.nom}</p>
-                    <p className="text-xs text-muted-foreground">
-                      {dish.prix_promo !== null && (
-                        <span className="mr-1 line-through">{fcfa(dish.prix)}</span>
-                      )}
-                      <span className={dish.prix_promo !== null ? "font-bold text-rose-700" : ""}>
-                        {fcfa(dish.prix_promo ?? dish.prix)}
-                      </span>
-                      {" · "}{dish.temps_preparation} min{dish.portion ? ` · ${dish.portion}` : ""}
-                    </p>
-                    {(dish.mis_en_avant || dish.prix_promo !== null) && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {dish.mis_en_avant && (
-                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                            À l’affiche
-                          </span>
-                        )}
-                        {dish.prix_promo !== null && (
-                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
-                            Promotion configurée
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {dish.description && <p className="mt-1 text-xs text-muted-foreground">{dish.description}</p>}
-                    {dish.ingredients && <p className="mt-1 text-xs text-muted-foreground">Ingrédients : {dish.ingredients}</p>}
-                  </div>
-                </div>
+        <div className="space-y-4">
+          {visibleDishGroups.map((group) => (
+            <section key={group.id} aria-labelledby={`restaurant-dish-group-${group.id}`}>
+              <div className="mb-2 flex items-center justify-between gap-3 px-1">
+                <h3 id={`restaurant-dish-group-${group.id}`} className="text-sm font-bold text-foreground">{group.title}</h3>
+                <span className="shrink-0 text-xs text-muted-foreground">{group.dishes.length} plat{group.dishes.length > 1 ? "s" : ""}</span>
               </div>
-              {role !== "restaurateur_equipe" && (
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={busy === `availability:${dish.id}`}
-                    onClick={() => void changeDishAvailability(dish)}
-                    className={dish.disponible ? "bg-success text-success-foreground" : "bg-muted"}
-                  >
-                    {dish.disponible ? "Disponible" : "En rupture"}
-                  </Button>
-                  <button type="button" onClick={() => editDish(dish)} className="rounded-lg border px-3 py-1.5 text-xs font-semibold">
-                    Modifier
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy === `archive:${dish.id}`}
-                    onClick={() => void changeDishArchive(dish, true)}
-                    className="rounded-lg border border-destructive/30 px-3 py-1.5 text-xs font-semibold text-destructive disabled:opacity-50"
-                  >
-                    Supprimer
-                  </button>
-                </div>
-              )}
-              {(dish.options ?? []).map((option) => (
-                <div key={option.id} className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{option.nom} ({option.type}) · +{fcfa(option.prix_additionnel)}</span>
-                  {role !== "restaurateur_equipe" && <button onClick={async () => {
-                    await toggleOption({ data: { code, dishId: dish.id, optionId: option.id, available: !option.actif } });
-                    await refresh();
-                  }} className="text-primary">{option.actif ? "Disponible" : "En rupture"}</button>}
-                </div>
-              ))}
-              {role !== "restaurateur_equipe" && (
-                <details className="mt-2">
-                  <summary onClick={() => setOptionDishId(dish.id)} className="cursor-pointer text-xs font-semibold text-primary">Ajouter un accompagnement ou supplément</summary>
-                  {optionDishId === dish.id && <div className="mt-2 grid grid-cols-[1fr_80px] gap-1">
-                    <input value={optionName} onChange={(e) => setOptionName(e.target.value)} placeholder="Nom option" className="rounded-lg border bg-muted px-2 py-1.5 text-xs" />
-                    <input value={optionPrice} onChange={(e) => setOptionPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Prix F" className="rounded-lg border bg-muted px-2 py-1.5 text-xs" />
-                    <select value={optionType} onChange={(e) => setOptionType(e.target.value as typeof optionType)} className="rounded-lg border bg-muted px-2 py-1.5 text-xs">
-                      <option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option>
-                    </select>
-                    <Button size="sm" disabled={!optionName.trim() || !optionPrice} onClick={async () => {
-                      try {
-                        await saveOption({ data: { code, dishId: dish.id, name: optionName, type: optionType, price: Number(optionPrice) } });
-                        setOptionName(""); setOptionPrice("");
-                        await refresh();
-                      } catch (error) { toast.error(error instanceof Error ? error.message : "Option non enregistrée"); }
-                    }}>Ajouter</Button>
-                  </div>}
-                </details>
-              )}
-            </div>
-          </div>
-        ))}
+              <div className="space-y-2">
+                {Array.from({ length: Math.ceil(group.dishes.length / 2) }, (_, rowIndex) => {
+                  const rowDishes = group.dishes.slice(rowIndex * 2, rowIndex * 2 + 2);
+                  const expandedDish = rowDishes.find((dish) => dish.id === expandedRestaurantDishId) ?? null;
+                  return (
+                    <div key={`${group.id}-row-${rowIndex}`} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {rowDishes.map((dish) => {
+                        const expanded = expandedRestaurantDishId === dish.id;
+                        const dishSummary = (
+                          <span className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                            {dish.photo_url ? (
+                              <img src={dish.photo_url} alt="" loading="lazy" className="size-12 shrink-0 rounded-xl object-cover" />
+                            ) : (
+                              <span aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+                                <UtensilsCrossed className="size-5" />
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1">
+                              <span className="flex items-start justify-between gap-2">
+                                <span className="line-clamp-2 font-semibold leading-5">{dish.nom}</span>
+                                {(dish.mis_en_avant || dish.prix_promo !== null) && (
+                                  <span className="flex shrink-0 flex-wrap justify-end gap-1">
+                                    {dish.mis_en_avant && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">À l’affiche</span>}
+                                    {dish.prix_promo !== null && <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">Promo</span>}
+                                  </span>
+                                )}
+                              </span>
+                              <span className="mt-1 block text-xs text-muted-foreground">
+                                {dish.prix_promo !== null && <span className="mr-1 line-through">{fcfa(dish.prix)}</span>}
+                                <span className={dish.prix_promo !== null ? "font-bold text-rose-700" : "font-semibold text-foreground"}>{fcfa(dish.prix_promo ?? dish.prix)}</span>
+                                {" · "}{dish.temps_preparation} min{dish.portion ? ` · ${dish.portion}` : ""}
+                              </span>
+                            </span>
+                          </span>
+                        );
+                        return (
+                          <article key={dish.id} className="min-w-0">
+                            {role === "restaurateur_equipe" ? (
+                              <div className="flex min-h-[76px] items-center rounded-2xl border bg-card p-3">{dishSummary}</div>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-expanded={expanded}
+                                aria-controls={`restaurant-dish-actions-${dish.id}`}
+                                onClick={() => setExpandedRestaurantDishId((current) => current === dish.id ? null : dish.id)}
+                                className={`flex min-h-[76px] w-full cursor-pointer items-center gap-3 rounded-2xl border p-3 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${expanded ? "border-primary bg-primary/5 shadow-sm" : "bg-card hover:border-primary/40 hover:bg-muted/40"}`}
+                              >
+                                {dishSummary}
+                                <span aria-label={dish.disponible ? "Disponible" : "En rupture"} className={`size-2.5 shrink-0 rounded-full ${dish.disponible ? "bg-success" : "bg-muted-foreground/50"}`} />
+                                {expanded ? <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-primary" /> : <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
+                              </button>
+                            )}
+                          </article>
+                        );
+                      })}
+                      {role !== "restaurateur_equipe" && expandedDish && (
+                        <div id={`restaurant-dish-actions-${expandedDish.id}`} className="space-y-3 rounded-2xl border border-primary/20 bg-primary/5 p-3 sm:col-span-2">
+                          <div role="group" aria-label={`Actions pour ${expandedDish.nom}`} className="flex flex-wrap items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={busy === `availability:${expandedDish.id}`}
+                              onClick={() => void changeDishAvailability(expandedDish)}
+                              className={`min-h-10 rounded-full px-4 ${expandedDish.disponible ? "bg-success text-success-foreground hover:bg-success/90" : "bg-muted"}`}
+                            >
+                              {expandedDish.disponible ? "Disponible" : "En rupture"}
+                            </Button>
+                            <button type="button" onClick={() => editDish(expandedDish)} className="min-h-10 cursor-pointer rounded-full border bg-card px-4 text-sm font-semibold transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                              Modifier
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy === `archive:${expandedDish.id}`}
+                              onClick={() => void changeDishArchive(expandedDish, true)}
+                              className="min-h-10 cursor-pointer rounded-full border border-destructive/30 bg-card px-4 text-sm font-semibold text-destructive transition-colors hover:bg-destructive/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:opacity-50"
+                            >
+                              Supprimer
+                            </button>
+                          </div>
+                          {expandedDish.description && <p className="text-sm text-muted-foreground">{expandedDish.description}</p>}
+                          {expandedDish.ingredients && <p className="text-xs text-muted-foreground">Ingrédients : {expandedDish.ingredients}</p>}
+                          {(expandedDish.options ?? []).length > 0 && (
+                            <div className="space-y-1 border-t border-primary/15 pt-2">
+                              {(expandedDish.options ?? []).map((option) => (
+                                <div key={option.id} className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+                                  <span className="min-w-0">{option.nom} ({option.type}) · +{fcfa(option.prix_additionnel)}</span>
+                                  <button type="button" onClick={async () => {
+                                    await toggleOption({ data: { code, dishId: expandedDish.id, optionId: option.id, available: !option.actif } });
+                                    await refresh();
+                                  }} className="shrink-0 cursor-pointer font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                                    {option.actif ? "Disponible" : "En rupture"}
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <details>
+                            <summary onClick={() => setOptionDishId(expandedDish.id)} className="cursor-pointer text-sm font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                              Ajouter un accompagnement ou supplément
+                            </summary>
+                            {optionDishId === expandedDish.id && <div className="mt-2 grid grid-cols-[1fr_80px] gap-1">
+                              <input aria-label="Nom de l’option" value={optionName} onChange={(e) => setOptionName(e.target.value)} placeholder="Nom option" className="min-w-0 rounded-lg border bg-card px-2 py-2 text-xs" />
+                              <input aria-label="Prix de l’option en FCFA" value={optionPrice} onChange={(e) => setOptionPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Prix F" className="rounded-lg border bg-card px-2 py-2 text-xs" />
+                              <select aria-label="Type d’option" value={optionType} onChange={(e) => setOptionType(e.target.value as typeof optionType)} className="rounded-lg border bg-card px-2 py-2 text-xs">
+                                <option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option>
+                              </select>
+                              <Button size="sm" disabled={!optionName.trim() || !optionPrice} onClick={async () => {
+                                try {
+                                  await saveOption({ data: { code, dishId: expandedDish.id, name: optionName, type: optionType, price: Number(optionPrice) } });
+                                  setOptionName(""); setOptionPrice("");
+                                  await refresh();
+                                } catch (error) { toast.error(error instanceof Error ? error.message : "Option non enregistrée"); }
+                              }}>Ajouter</Button>
+                            </div>}
+                          </details>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
         {archivedDishes.length > 0 && (
           <details className="mt-3 rounded-xl border p-3">
             <summary className="cursor-pointer text-sm font-semibold">Plats supprimés ({archivedDishes.length})</summary>
