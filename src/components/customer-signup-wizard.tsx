@@ -375,19 +375,21 @@ export function CustomerSignupWizard({
         </DialogDescription>
         <div className="flex min-h-full flex-col px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1.25rem,env(safe-area-inset-top))] sm:min-h-0 sm:px-8 sm:py-7">
           {step !== "code" && (
-            <div className="mb-6 flex items-center gap-3 pr-10">
-              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+            <div className="mb-6 flex min-h-8 items-center gap-3 pr-12">
+              <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted">
                 <div className="h-full rounded-full bg-primary transition-[width] duration-300" style={{ width: `${(progressNumber / 7) * 100}%` }} />
               </div>
               <span className="shrink-0 text-xs font-semibold text-muted-foreground">{progressNumber} / 7</span>
+              {step === "intro" && (
+                <button type="button" onClick={() => setStep("form")} className="shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-sm font-semibold text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                  Passer
+                </button>
+              )}
             </div>
           )}
 
           {step === "intro" && (
             <div className="flex flex-1 flex-col">
-              <button type="button" onClick={() => setStep("form")} className="absolute right-14 top-4 cursor-pointer rounded-lg px-2 py-1 text-sm font-semibold text-primary hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-                Passer
-              </button>
               <div className="flex flex-1 flex-col items-center justify-center py-6 text-center">
                 <span className="mb-6 grid size-20 place-items-center rounded-full bg-primary/10 text-primary sm:size-24">
                   <SlideIcon aria-hidden="true" className="size-10 sm:size-12" />
