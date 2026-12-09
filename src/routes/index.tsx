@@ -5269,14 +5269,44 @@ const RESTAURANT_OPENING_DAYS = [
 
 type RestaurantOpeningHours = Record<(typeof RESTAURANT_OPENING_DAYS)[number]["id"], string>;
 
-function readRestaurantOpeningHours(value: unknown): RestaurantOpeningHours {
+type RestaurantDayHours = {
+  status: "unset" | "open" | "closed";
+  opensAt: string;
+  closesAt: string;
+};
+
+type RestaurantHoursForm = Record<(typeof RESTAURANT_OPENING_DAYS)[number]["id"], RestaurantDayHours>;
+
+function readRestaurantOpeningHours(value: unknown): RestaurantHoursForm {
   const stored = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
   return Object.fromEntries(RESTAURANT_OPENING_DAYS.map(({ id }) => [
     id,
-    typeof stored[id] === "string" ? stored[id] : "",
-  ])) as RestaurantOpeningHours;
+    parseRestaurantDayHours(typeof stored[id] === "string" ? stored[id] : ""),
+  ])) as RestaurantHoursForm;
+}
+
+function parseRestaurantDayHours(value: string): RestaurantDayHours {
+  if (/^\s*ferm(?:é|e)\s*$/i.test(value)) return { status: "closed", opensAt: "09:00", closesAt: "22:00" };
+  const match = value.match(/(\d{1,2})(?::|h)(\d{2})?\s*[-–à]\s*(\d{1,2})(?::|h)(\d{2})?/i);
+  if (!match) return { status: "unset", opensAt: "09:00", closesAt: "22:00" };
+  const formatTime = (hour: string, minute?: string) => `${hour.padStart(2, "0")}:${minute ?? "00"}`;
+  return {
+    status: "open",
+    opensAt: formatTime(match[1]!, match[2]),
+    closesAt: formatTime(match[3]!, match[4]),
+  };
+}
+
+function serializeRestaurantOpeningHours(hours: RestaurantHoursForm): RestaurantOpeningHours {
+  return Object.fromEntries(RESTAURANT_OPENING_DAYS.map(({ id }) => {
+    const day = hours[id];
+    const value = day.status === "closed"
+      ? "Fermé"
+      : day.status === "open" ? `${day.opensAt} - ${day.closesAt}` : "";
+    return [id, value];
+  })) as RestaurantOpeningHours;
 }
 
 function RestaurantHoursSettings({
@@ -5289,9 +5319,10 @@ function RestaurantHoursSettings({
   onSaved: (hours: RestaurantOpeningHours) => void;
 }) {
   const saveHours = useServerFn(setRestaurantOpen);
-  const [hours, setHours] = useState<RestaurantOpeningHours>(() => readRestaurantOpeningHours(profile?.horaires));
+  const [hours, setHours] = useState<RestaurantHoursForm>(() => readRestaurantOpeningHours(profile?.horaires));
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     setHours(readRestaurantOpeningHours(profile?.horaires));
@@ -5299,18 +5330,30 @@ function RestaurantHoursSettings({
 
   const save = async () => {
     if (!profile) return;
+    const invalidDay = RESTAURANT_OPENING_DAYS.find(({ id }) => {
+      const day = hours[id];
+      return day.status === "open" && (!day.opensAt || !day.closesAt || day.opensAt === day.closesAt);
+    });
+    if (invalidDay) {
+      setError(`Choisissez deux heures différentes pour le ${invalidDay.label.toLowerCase()}.`);
+      return;
+    }
+    setError("");
     setBusy(true);
     try {
-      await saveHours({ data: { code, open: profile.ouvert, hours } });
-      onSaved(hours);
+      const savedHours = serializeRestaurantOpeningHours(hours);
+      await saveHours({ data: { code, open: profile.ouvert, hours: savedHours } });
+      onSaved(savedHours);
       toast.success("Horaires d’ouverture enregistrés");
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Impossible d’enregistrer les horaires");
+      const message = error instanceof Error ? error.message : "Impossible d’enregistrer les horaires";
+      setError(message);
+      toast.error(message);
     } finally {
       setBusy(false);
     }
   };
-  const configuredDays = RESTAURANT_OPENING_DAYS.filter(({ id }) => hours[id].trim()).length;
+  const configuredDays = RESTAURANT_OPENING_DAYS.filter(({ id }) => hours[id].status !== "unset").length;
 
   return (
     <section className="overflow-hidden rounded-2xl border bg-card shadow-sm">
@@ -5320,13 +5363,45 @@ function RestaurantHoursSettings({
         <ChevronDown className={`size-5 shrink-0 text-muted-foreground transition-transform ${expanded ? "rotate-180" : ""}`} aria-hidden="true" />
       </button>
       {expanded && <div className="space-y-3 border-t px-4 py-4">
-        <p className="text-xs text-muted-foreground">Indiquez les horaires du restaurant, ou écrivez « Fermé » pour un jour sans service.</p>
+        <p className="text-xs text-muted-foreground">Choisissez si le restaurant est ouvert ou fermé, puis sélectionnez ses heures de service.</p>
         <div className="space-y-2">
-          {RESTAURANT_OPENING_DAYS.map(({ id, label }) => <label key={id} className="grid grid-cols-[5.5rem_minmax(0,1fr)] items-center gap-2 text-sm font-medium">
-            <span>{label}</span>
-            <input aria-label={`Horaires du ${label.toLowerCase()}`} value={hours[id]} onChange={(event) => setHours((current) => ({ ...current, [id]: event.target.value }))} placeholder="09:00 - 22:00 ou Fermé" maxLength={40} className="min-w-0 rounded-xl border bg-background px-3 py-2 text-sm" />
-          </label>)}
+          {RESTAURANT_OPENING_DAYS.map(({ id, label }) => {
+            const day = hours[id];
+            return <div key={id} className="rounded-xl border bg-background/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-semibold">{label}</span>
+                <select
+                  aria-label={`Statut du ${label.toLowerCase()}`}
+                  value={day.status}
+                  onChange={(event) => {
+                    const status = event.target.value as RestaurantDayHours["status"];
+                    setError("");
+                    setHours((current) => ({ ...current, [id]: {
+                      ...current[id],
+                      status,
+                      ...(status === "open" && !current[id].opensAt ? { opensAt: "09:00" } : {}),
+                      ...(status === "open" && !current[id].closesAt ? { closesAt: "22:00" } : {}),
+                    } }));
+                  }}
+                  className={`min-h-10 rounded-full border px-3 text-sm font-semibold ${day.status === "open" ? "border-success/30 bg-success/10 text-success" : day.status === "closed" ? "border-destructive/20 bg-destructive/5 text-destructive" : "bg-card text-muted-foreground"}`}
+                >
+                  <option value="unset">À définir</option>
+                  <option value="open">Ouvert</option>
+                  <option value="closed">Fermé</option>
+                </select>
+              </div>
+              {day.status === "open" && <div className="mt-3 grid grid-cols-2 gap-2">
+                <label className="min-w-0 text-xs font-medium text-muted-foreground">Ouvre à
+                  <input aria-label={`Heure d’ouverture du ${label.toLowerCase()}`} type="time" value={day.opensAt} onChange={(event) => { setError(""); setHours((current) => ({ ...current, [id]: { ...current[id], opensAt: event.target.value } })); }} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border bg-card px-2 text-sm text-foreground" />
+                </label>
+                <label className="min-w-0 text-xs font-medium text-muted-foreground">Ferme à
+                  <input aria-label={`Heure de fermeture du ${label.toLowerCase()}`} type="time" value={day.closesAt} onChange={(event) => { setError(""); setHours((current) => ({ ...current, [id]: { ...current[id], closesAt: event.target.value } })); }} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border bg-card px-2 text-sm text-foreground" />
+                </label>
+              </div>}
+            </div>;
+          })}
         </div>
+        {error && <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
         <Button disabled={!profile || busy} onClick={() => void save()} className="w-full">{busy ? "Enregistrement…" : "Enregistrer les horaires"}</Button>
       </div>}
     </section>
