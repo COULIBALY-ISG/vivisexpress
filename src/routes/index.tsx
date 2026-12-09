@@ -838,12 +838,14 @@ function RestaurantBrowse({
   onLogin,
   ownRestaurant,
   defaultLocation,
+  defaultPhone,
 }: {
   code?: string;
   done: () => void;
   onLogin?: () => void;
   ownRestaurant?: RestaurantProfile | null;
   defaultLocation?: CustomerDeliveryLocation | null;
+  defaultPhone?: string | null;
 }) {
   const loadRestaurants = useServerFn(listRestaurants);
   const loadMenu = useServerFn(getRestaurantMenu);
@@ -862,6 +864,7 @@ function RestaurantBrowse({
   const [menu, setMenu] = useState<RestaurantMenu>({ categories: [], dishes: [] });
   const [menuLoading, setMenuLoading] = useState(false);
   const [cart, setCart] = useState<Record<string, number>>({});
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
   const [address, setAddress] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
@@ -901,6 +904,7 @@ function RestaurantBrowse({
   const ownRestaurantLandmark = ownRestaurant?.repere;
   const ownRestaurantOpen = ownRestaurant?.ouvert;
   const appliedDefaultLocation = useRef(false);
+  const appliedDefaultPhone = useRef(false);
 
   useEffect(() => {
     const timer = window.setInterval(() => setPricingClock(new Date()), 60_000);
@@ -935,6 +939,12 @@ function RestaurantBrowse({
       setPosition({ lat: defaultLocation.lat, lng: defaultLocation.lng });
     }
   }, [defaultLocation, address, position]);
+
+  useEffect(() => {
+    if (!defaultPhone?.trim() || appliedDefaultPhone.current) return;
+    appliedDefaultPhone.current = true;
+    setPhone((current) => current.trim() ? current : defaultPhone);
+  }, [defaultPhone]);
 
   useEffect(() => {
     if (ownRestaurantMode) {
@@ -1027,6 +1037,9 @@ function RestaurantBrowse({
   }, [code, loadMenu, loadShowcase, ownRestaurantMode, selected?.id]);
   const choose = async (restaurant: RestaurantSummary) => {
     setSelected(restaurant);
+    setCart({});
+    setSelectedOptions({});
+    setCheckoutOpen(false);
     setActiveMenuFamilyId("all");
     setPaymentTiming("livraison");
     setPaymentReference("");
@@ -1045,6 +1058,11 @@ function RestaurantBrowse({
       .reduce((price, option) => price + option.prix_additionnel, 0);
     return sum + (getRestaurantDishPrice(dish) + optionTotal) * (cart[dish.id] || 0);
   }, 0);
+  const cartItemCount = Object.values(cart).reduce((sum, quantity) => sum + quantity, 0);
+  const cartDishes = menu.dishes.filter((dish) => (cart[dish.id] ?? 0) > 0);
+  useEffect(() => {
+    if (cartItemCount === 0) setCheckoutOpen(false);
+  }, [cartItemCount]);
   const matchingDeliveryNeighborhood = deliveryNeighborhoods.find(
     (entry) => normalizeNeighborhood(entry.quartier) === normalizeNeighborhood(neighborhood),
   ) ?? null;
@@ -1086,8 +1104,15 @@ function RestaurantBrowse({
     !deliveryQuoteMatches &&
     customDeliveryFee !== "" &&
     (!Number.isInteger(delivery) || delivery < 0 || delivery > 100_000);
+  const deliveryQuotePending = deliveryNeighborhoods.length > 0 && (
+    !matchingDeliveryNeighborhood || !deliveryQuoteMatches || deliveryQuoteBusy || !!deliveryQuoteError
+  );
   const directPaymentMethod = restaurantPaymentMethod(selected?.mobile_money_fournisseur);
   const directPaymentAvailable = Boolean(directPaymentMethod && selected?.mobile_money_numero?.trim());
+  const checkoutDisabled = busy || !selected?.ouvert || deliveryFeeInvalid || !deliveryNeighborhoodsLoaded
+    || !!deliveryNeighborhoodLoadError || deliveryQuotePending || !neighborhood.trim()
+    || !address.trim() || !phone.trim()
+    || (!ownRestaurantMode && paymentTiming === "prepayes" && (!directPaymentAvailable || paymentReference.trim().length < 2));
   const featuredDishes = menu.dishes.filter((dish) => dish.mis_en_avant);
   const menuCategoryById = new Map(menu.categories.map((category) => [category.id, category.nom]));
   const categorizedMenuSections: RestaurantMenuSection[] = RESTAURANT_MENU_CATEGORY_GROUPS.flatMap((group) => {
@@ -1252,6 +1277,10 @@ function RestaurantBrowse({
     );
   };
   const submit = async () => {
+    if (!code) {
+      toast.error("Connectez-vous pour commander.");
+      return;
+    }
     if (!neighborhood.trim()) {
       toast.error("Saisissez le nom du quartier pour compléter l’adresse de livraison.");
       return;
@@ -1314,6 +1343,7 @@ function RestaurantBrowse({
       setCart({});
       setSelectedOptions({});
       setPaymentReference("");
+      setCheckoutOpen(false);
       toast.success("Commande restaurant envoyée");
       done();
     } catch (error) { toast.error(error instanceof Error ? error.message : "Commande impossible"); }
@@ -1589,6 +1619,7 @@ function RestaurantBrowse({
     );
   }
   return (
+    <>
     <Card title={ownRestaurantMode ? "Commander dans mon menu" : "Restaurants à Korhogo"} expanded={Boolean(selected && !ownRestaurantMode)}>
       {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
       {ownRestaurantMode && !ownRestaurantId ? (
@@ -1637,7 +1668,7 @@ function RestaurantBrowse({
       ) : (
         <>
           {!ownRestaurantMode && (
-            <button onClick={() => setSelected(null)} className="mb-3 text-sm text-primary">← Tous les restaurants</button>
+            <button onClick={() => { setSelected(null); setCart({}); setSelectedOptions({}); setCheckoutOpen(false); }} className="mb-3 text-sm text-primary">← Tous les restaurants</button>
           )}
           <div className="mb-4 flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
@@ -1670,7 +1701,7 @@ function RestaurantBrowse({
           ) : menuError ? null : menu.dishes.length === 0 ? (
             <p className="text-sm text-muted-foreground">Aucun plat disponible dans ce menu pour le moment.</p>
           ) : (
-            <div className="space-y-5">
+            <div className={cartItemCount > 0 ? "space-y-5 pb-28" : "space-y-5"}>
               {menuFamilyTabs.length > 0 && <nav aria-label="Catégories du menu" className="restaurant-dish-rail -mx-4 flex items-center justify-between gap-3 overflow-x-auto px-4 py-2 sm:mx-0 sm:px-0 sm:gap-5">
                 {menuFamilyTabs.map((group) => {
                   const active = activeMenuFamily?.id === group.id;
@@ -1852,88 +1883,176 @@ function RestaurantBrowse({
               </Button>
             </div>
           )}
-          {code && total > 0 && (
-            <div className="mt-3 space-y-2">
-              <label htmlFor="delivery-neighborhood" className="block text-xs font-semibold text-muted-foreground">Quartier de livraison</label>
-              <select id="delivery-neighborhood" value={neighborhood} onChange={(event) => setNeighborhood(event.target.value)} className="w-full rounded-xl border bg-muted px-3 py-2.5">
-                <option value="">Choisissez votre quartier</option>
-                {[...deliveryNeighborhoods].sort((left, right) => left.quartier.localeCompare(right.quartier, "fr")).map((entry) => (
-                  <option key={entry.quartier} value={entry.quartier}>{entry.quartier} · {entry.zone.replace(/^Zone \d\s*:\s*/, "")}</option>
-                ))}
-              </select>
-              {deliveryNeighborhoodLoadError && <p role="alert" className="text-xs text-destructive">{deliveryNeighborhoodLoadError}</p>}
-              {deliveryNeighborhoods.length > 0 && (
-                <div className="space-y-2 rounded-xl border bg-card p-3">
-                  {matchingDeliveryNeighborhood ? <>
-                    <p className="text-xs font-semibold text-muted-foreground">Zone de livraison : {matchingDeliveryNeighborhood.zone}</p>
-                    {(matchingDeliveryNeighborhood.night_surcharge > 0 || matchingDeliveryNeighborhood.accessibility_surcharge > 0) && (
-                      <div className="flex items-center justify-between gap-3 rounded-lg bg-muted p-2 text-xs">
-                        <span>{matchingDeliveryNeighborhood.accessibility_surcharge > 0
-                          ? deliveryAtNight ? "Majoration active la nuit et en cas de fortes pluies." : "Majoration pluie active. De nuit, elle s’applique de 21 h à 6 h."
-                          : deliveryAtNight ? "Majoration de nuit appliquée automatiquement." : "Majoration de nuit automatique de 21 h à 6 h."}</span>
-                      </div>
-                    )}
-                    {deliveryQuoteBusy && <p className="text-xs text-muted-foreground">Calcul du tarif…</p>}
-                    {deliveryQuoteError && <p role="alert" className="text-xs text-destructive">{deliveryQuoteError}</p>}
-                    {deliveryQuoteMatches && <p className="text-xs font-semibold text-primary">Livraison : {fcfa(deliveryQuote!.fee)}{deliveryQuote!.surchargeFee > 0 ? ` · majoration nuit / pluie ${fcfa(deliveryQuote!.surchargeFee)}` : ""}</p>}
-                  </> : <p className="text-xs text-amber-700">Aucun tarif actif n’est configuré pour ce quartier. Choisissez un quartier tarifé ou contactez l’administration.</p>}
+        </>
+      )}
+    </Card>
+    {code && selected && cartItemCount > 0 && (
+      <>
+        <button
+          type="button"
+          onClick={() => setCheckoutOpen(true)}
+          className="motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-4 duration-300 fixed inset-x-4 bottom-[calc(5.75rem+env(safe-area-inset-bottom))] z-40 mx-auto flex min-h-16 max-w-xl items-center justify-between gap-3 rounded-2xl bg-primary px-4 py-3 text-left text-primary-foreground shadow-xl ring-1 ring-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+        >
+          <span className="min-w-0 truncate text-xs font-bold sm:text-sm">
+            {cartItemCount} article{cartItemCount > 1 ? "s" : ""} · {fcfa(total)}
+          </span>
+          <span className="shrink-0 rounded-full bg-background px-4 py-2 text-sm font-bold text-primary">
+            Voir le panier <span aria-hidden="true">→</span>
+          </span>
+        </button>
+
+        <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
+          <DialogContent className="fixed inset-x-0 bottom-0 top-auto left-0 z-50 flex max-h-[92dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-t-3xl border bg-background p-0 shadow-2xl sm:left-[50%] sm:top-[50%] sm:bottom-auto sm:max-w-2xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl">
+            <div className="shrink-0 border-b bg-card px-4 py-4 pr-12 sm:px-6">
+              <DialogTitle className="text-lg font-bold">Mon panier &amp; commande</DialogTitle>
+              <DialogDescription className="mt-1 text-sm text-muted-foreground">
+                Vérifiez vos plats et renseignez les informations de livraison.
+              </DialogDescription>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-4 sm:px-6">
+              <section aria-labelledby="checkout-cart-title" className="space-y-3">
+                <h3 id="checkout-cart-title" className="text-sm font-bold">Récapitulatif de la commande</h3>
+                <div className="divide-y rounded-2xl border bg-card px-3">
+                  {cartDishes.map((dish) => {
+                    const quantity = cart[dish.id] ?? 0;
+                    const chosenOptions = dish.options.filter((option) => (selectedOptions[dish.id] ?? []).includes(option.id));
+                    const unitPrice = getRestaurantDishPrice(dish)
+                      + chosenOptions.reduce((sum, option) => sum + option.prix_additionnel, 0);
+                    return (
+                      <article key={dish.id} className="flex items-center gap-3 py-3">
+                        {dish.photo_url ? (
+                          <img src={dish.photo_url} alt="" loading="lazy" className="size-12 shrink-0 rounded-xl object-cover" />
+                        ) : (
+                          <span className="grid size-12 shrink-0 place-items-center rounded-xl bg-secondary text-secondary-foreground">
+                            <UtensilsCrossed className="size-5" aria-hidden="true" />
+                          </span>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-semibold">{dish.nom}</p>
+                          <p className="text-xs text-muted-foreground">{fcfa(unitPrice)} / unité</p>
+                          {chosenOptions.length > 0 && (
+                            <p className="mt-0.5 truncate text-xs text-muted-foreground">{chosenOptions.map((option) => option.nom).join(", ")}</p>
+                          )}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            aria-label={`Retirer un ${dish.nom}`}
+                            onClick={() => setCart((current) => ({ ...current, [dish.id]: Math.max(0, (current[dish.id] ?? 0) - 1) }))}
+                            className="grid size-8 place-items-center rounded-full border bg-background font-bold hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          >−</button>
+                          <span aria-label={`Quantité : ${quantity}`} className="min-w-5 text-center text-sm font-bold">{quantity}</span>
+                          <button
+                            type="button"
+                            aria-label={`Ajouter un ${dish.nom}`}
+                            disabled={!selected.ouvert}
+                            onClick={() => setCart((current) => ({ ...current, [dish.id]: (current[dish.id] ?? 0) + 1 }))}
+                            className="grid size-8 place-items-center rounded-full bg-primary font-bold text-primary-foreground hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          >+</button>
+                        </div>
+                        <strong className="w-20 shrink-0 text-right text-sm">{fcfa(unitPrice * quantity)}</strong>
+                      </article>
+                    );
+                  })}
                 </div>
-              )}
-              <label className="block text-xs font-semibold text-muted-foreground">Adresse ou repère</label>
-              <input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={180} placeholder="ex. face à la pharmacie" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              <button type="button" onClick={locateDeliveryAddress} className="flex w-full items-center justify-center gap-2 rounded-xl bg-secondary py-2.5 text-sm font-semibold text-secondary-foreground">
-                <Navigation className="size-4" />{position ? "Actualiser la position GPS" : "Partager ma position GPS"}
-              </button>
-              {positionMessage && <p className="text-xs text-muted-foreground">{positionMessage}</p>}
-              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Téléphone du client" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              {!ownRestaurantMode && (
-                <fieldset className="space-y-2 rounded-2xl border p-3">
-                  <legend className="px-1 text-sm font-bold">Mode de paiement</legend>
+              </section>
+
+              <section aria-labelledby="checkout-delivery-title" className="space-y-3">
+                <h3 id="checkout-delivery-title" className="text-sm font-bold">Livraison &amp; coordonnées</h3>
+                <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
+                  <span>Quartier de livraison</span>
+                  {deliveryNeighborhoods.length > 0 ? (
+                    <select
+                      value={neighborhood}
+                      onChange={(event) => setNeighborhood(event.target.value)}
+                      className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      <option value="">Choisissez votre quartier</option>
+                      {[...deliveryNeighborhoods].sort((left, right) => left.quartier.localeCompare(right.quartier, "fr")).map((entry) => (
+                        <option key={entry.quartier} value={entry.quartier}>{entry.quartier} · {entry.zone.replace(/^Zone \d\s*:\s*/, "")}</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      value={neighborhood}
+                      onChange={(event) => setNeighborhood(event.target.value)}
+                      maxLength={100}
+                      placeholder="Korhogo - Quartier Commerce"
+                      className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    />
+                  )}
+                </label>
+                {deliveryNeighborhoodLoadError && <p role="alert" className="text-xs text-destructive">{deliveryNeighborhoodLoadError}</p>}
+                {deliveryNeighborhoods.length > 0 && (
+                  <div className="rounded-xl bg-secondary/70 px-3 py-2 text-xs text-secondary-foreground">
+                    {matchingDeliveryNeighborhood ? (
+                      <>
+                        <p className="font-semibold">{matchingDeliveryNeighborhood.zone}</p>
+                        {deliveryQuoteBusy ? <p className="mt-1">Calcul des frais…</p>
+                          : deliveryQuoteError ? <p role="alert" className="mt-1 text-destructive">{deliveryQuoteError}</p>
+                            : deliveryQuoteMatches ? <p className="mt-1">Frais de livraison : {fcfa(deliveryQuote!.fee)}{deliveryQuote!.surchargeFee > 0 ? ` · majoration ${fcfa(deliveryQuote!.surchargeFee)}` : ""}</p>
+                              : <p className="mt-1">Calcul automatique du tarif en cours…</p>}
+                        {(matchingDeliveryNeighborhood.night_surcharge > 0 || matchingDeliveryNeighborhood.accessibility_surcharge > 0) && (
+                          <p className="mt-1">La majoration de nuit ou d’accès difficile est calculée automatiquement.</p>
+                        )}
+                      </>
+                    ) : <p>Choisissez un quartier pour calculer les frais de livraison.</p>}
+                  </div>
+                )}
+                <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
+                  <span>Adresse ou repère</span>
+                  <input
+                    value={address}
+                    onChange={(event) => setAddress(event.target.value)}
+                    maxLength={180}
+                    placeholder="Ex. en face de la pharmacie du Centre"
+                    className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={locateDeliveryAddress}
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-secondary px-3 text-sm font-semibold text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                >
+                  <Navigation className="size-4" aria-hidden="true" />Actualiser la position GPS
+                </button>
+                {positionMessage && <p role="status" className="text-xs text-muted-foreground">{positionMessage}</p>}
+                <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
+                  <span>Téléphone du client</span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    value={phone}
+                    onChange={(event) => setPhone(event.target.value)}
+                    maxLength={24}
+                    placeholder="+225 07 00 00 00 00"
+                    className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  />
+                </label>
+              </section>
+
+              {!ownRestaurantMode ? (
+                <section aria-labelledby="checkout-payment-title" className="space-y-3">
+                  <h3 id="checkout-payment-title" className="text-sm font-bold">Mode de paiement</h3>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       aria-pressed={paymentTiming === "prepayes"}
                       disabled={!directPaymentAvailable}
-                      onClick={() => {
-                        setPaymentTiming("prepayes");
-                        setPaymentReference("");
-                      }}
-                      className={`rounded-xl border px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${paymentTiming === "prepayes" ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
-                    >
-                      Payer au restaurant
-                    </button>
+                      onClick={() => { setPaymentTiming("prepayes"); setPaymentReference(""); }}
+                      className={`min-h-11 rounded-xl border px-3 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${paymentTiming === "prepayes" ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
+                    >Payer au restaurant</button>
                     <button
                       type="button"
                       aria-pressed={paymentTiming === "livraison"}
-                      onClick={() => {
-                        setPaymentTiming("livraison");
-                        setPaymentReference("");
-                      }}
-                      className={`rounded-xl border px-3 py-2 text-sm font-semibold ${paymentTiming === "livraison" ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
-                    >
-                      À la livraison
-                    </button>
+                      onClick={() => { setPaymentTiming("livraison"); setPaymentReference(""); }}
+                      className={`min-h-11 rounded-xl border px-3 text-sm font-semibold transition-colors ${paymentTiming === "livraison" ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
+                    >À la livraison</button>
                   </div>
-                  {paymentTiming === "prepayes" ? (
-                    <div className="space-y-2 rounded-xl bg-muted p-3 text-sm">
-                      <p className="font-semibold">Transférez au restaurant par {directPaymentMethod ? PAYMENT_METHOD_LABELS[directPaymentMethod] : "mobile money"}</p>
-                      <p className="font-mono font-bold">{selected.mobile_money_numero}</p>
-                      <label className="block text-xs font-semibold text-muted-foreground">
-                        {directPaymentMethod === "wave" ? "Référence Wave" : "Référence du transfert"}
-                        <input
-                          value={paymentReference}
-                          onChange={(event) => setPaymentReference(event.target.value)}
-                          maxLength={100}
-                          required
-                          aria-label={directPaymentMethod === "wave" ? "Référence Wave" : "Référence du transfert"}
-                          placeholder="Saisissez la référence reçue"
-                          className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground"
-                        />
-                      </label>
-                      <p className="text-xs text-muted-foreground">Le restaurant vérifiera cette référence avant de préparer l’envoi.</p>
-                    </div>
-                  ) : (
-                    <div className="space-y-2 rounded-xl bg-muted p-3">
+                  {paymentTiming === "livraison" ? (
+                    <div className="space-y-2 rounded-xl border bg-card p-3">
                       <p className="text-xs font-semibold text-muted-foreground">Choisissez le moyen de paiement à la livraison</p>
                       <div className="grid grid-cols-2 gap-2">
                         {(["especes", "wave"] as const).map((method) => (
@@ -1942,68 +2061,61 @@ function RestaurantBrowse({
                             type="button"
                             aria-pressed={deliveryPaymentMethod === method}
                             onClick={() => setDeliveryPaymentMethod(method)}
-                            className={`rounded-xl border px-3 py-2 text-sm font-semibold ${deliveryPaymentMethod === method ? "border-primary bg-primary/10 text-primary" : "bg-card"}`}
-                          >
-                            {PAYMENT_METHOD_LABELS[method]}
-                          </button>
+                            className={`min-h-10 rounded-xl border px-3 text-sm font-semibold ${deliveryPaymentMethod === method ? "border-primary bg-primary/10 text-primary" : "bg-background"}`}
+                          >{PAYMENT_METHOD_LABELS[method]}</button>
                         ))}
                       </div>
-                      <p className="text-xs text-muted-foreground">
-                        {deliveryPaymentMethod === "wave"
-                          ? "Le livreur affichera le QR Wave et enregistrera la référence après vérification."
-                          : "Remettez le montant au livreur, qui confirmera l’encaissement."}
-                      </p>
+                      <p className="text-xs text-muted-foreground">Remettez le montant au livreur, qui confirmera l’encaissement.</p>
+                      {deliveryPaymentMethod === "wave" && <p className="text-xs text-muted-foreground">Le livreur affichera le QR Wave et enregistrera la référence après vérification.</p>}
+                    </div>
+                  ) : (
+                    <div className="space-y-2 rounded-xl border bg-card p-3 text-sm">
+                      <p className="font-semibold">Transférez au restaurant par {directPaymentMethod ? PAYMENT_METHOD_LABELS[directPaymentMethod] : "Mobile Money"}</p>
+                      <p className="font-mono font-bold">{selected.mobile_money_numero}</p>
+                      <label className="block text-xs font-semibold text-muted-foreground">
+                        {directPaymentMethod === "wave" ? "Référence Wave" : "Référence du paiement"}
+                        <input
+                          value={paymentReference}
+                          onChange={(event) => setPaymentReference(event.target.value)}
+                          maxLength={100}
+                          placeholder="Saisissez la référence reçue"
+                          className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground"
+                        />
+                      </label>
+                      <p className="text-xs text-muted-foreground">Le restaurant vérifiera la référence avant de préparer la commande.</p>
                     </div>
                   )}
-                  {!directPaymentAvailable && (
-                    <p className="text-xs text-muted-foreground">Le paiement direct n’est pas disponible : le restaurant n’a pas renseigné de compte mobile money.</p>
-                  )}
-                </fieldset>
-              )}
-              {ownRestaurantMode && deliveryNeighborhoods.length === 0 && !deliveryNeighborhoodLoadError && (
-                <div>
-                  <p className="mb-1 text-xs font-semibold text-muted-foreground">Frais de livraison</p>
+                  {!directPaymentAvailable && <p className="text-xs text-muted-foreground">Le paiement au restaurant n’est pas configuré. Vous pouvez payer à la livraison.</p>}
+                </section>
+              ) : deliveryNeighborhoods.length === 0 && !deliveryNeighborhoodLoadError ? (
+                <section aria-label="Frais de livraison" className="space-y-2">
+                  <h3 className="text-sm font-bold">Frais de livraison</h3>
                   <div className="grid grid-cols-3 gap-2">
                     {[500, 1000].map((amount) => (
-                      <button
-                        key={amount}
-                        type="button"
-                        onClick={() => {
-                          setDeliveryFeeChoice(amount);
-                          setCustomDeliveryFee("");
-                        }}
-                        className={`rounded-xl py-2 text-sm font-semibold ${!customDeliveryFee && deliveryFeeChoice === amount ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}
-                      >
-                        {fcfa(amount)}
-                      </button>
+                      <button key={amount} type="button" onClick={() => { setDeliveryFeeChoice(amount); setCustomDeliveryFee(""); }} className={`min-h-10 rounded-xl text-sm font-semibold ${!customDeliveryFee && deliveryFeeChoice === amount ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{fcfa(amount)}</button>
                     ))}
-                    <input
-                      aria-label="Autres frais de livraison en F CFA"
-                      value={customDeliveryFee}
-                      onChange={(event) => setCustomDeliveryFee(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                      inputMode="numeric"
-                      placeholder="Autre"
-                      className="min-w-0 rounded-xl border bg-muted px-2 text-sm"
-                    />
+                    <input aria-label="Autres frais de livraison en F CFA" value={customDeliveryFee} onChange={(event) => setCustomDeliveryFee(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" placeholder="Autre" className="min-w-0 rounded-xl border bg-background px-2 text-sm" />
                   </div>
-                  {deliveryFeeInvalid && (
-                    <p role="alert" className="mt-1 text-xs text-destructive">
-                      Saisissez un montant entre 0 et 100 000 F.
-                    </p>
-                  )}
-                </div>
-              )}
-              <div className="space-y-1 border-t pt-3 text-sm">
-                <div className="flex justify-between"><span>Plats</span><b>{fcfa(total)}</b></div>
-                <div className="flex justify-between"><span>Livraison</span><b>{deliveryNeighborhoods.length > 0 ? deliveryQuoteMatches ? fcfa(deliveryQuote!.fee) : "À calculer" : fcfa(delivery)}</b></div>
-                <div className="flex justify-between text-base"><b>Total client</b><b>{deliveryNeighborhoods.length > 0 && !deliveryQuoteMatches ? "Après calcul des frais" : fcfa(total + delivery)}</b></div>
-              </div>
-              <Button disabled={busy || !selected.ouvert || deliveryFeeInvalid || !deliveryNeighborhoodsLoaded || !!deliveryNeighborhoodLoadError || (deliveryNeighborhoods.length > 0 && (!matchingDeliveryNeighborhood || !deliveryQuoteMatches || deliveryQuoteBusy || !!deliveryQuoteError))} onClick={submit} className="w-full">{busy ? "Envoi…" : "Commander"}</Button>
+                  {deliveryFeeInvalid && <p role="alert" className="text-xs text-destructive">Saisissez un montant entre 0 et 100 000 F.</p>}
+                </section>
+              ) : null}
             </div>
-          )}
-        </>
-      )}
-    </Card>
+
+            <div className="shrink-0 space-y-2 border-t bg-card px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 sm:px-6 sm:pb-5">
+              <div className="flex justify-between text-sm"><span>Sous-total</span><strong>{fcfa(total)}</strong></div>
+              <div className="flex justify-between text-sm"><span>Frais de livraison</span><strong>{deliveryNeighborhoods.length > 0 ? deliveryQuoteMatches ? fcfa(deliveryQuote!.fee) : "À calculer" : fcfa(delivery)}</strong></div>
+              <div className="flex justify-between text-base"><strong>Total client</strong><strong>{deliveryNeighborhoods.length > 0 && !deliveryQuoteMatches ? "À calculer" : fcfa(total + delivery)}</strong></div>
+              <Button
+                disabled={checkoutDisabled || total <= 0}
+                onClick={submit}
+                className="min-h-12 w-full text-base font-bold"
+              >{busy ? "Envoi…" : `Commander · ${fcfa(total + (deliveryQuoteMatches ? deliveryQuote!.fee : delivery))}`}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </>
+    )}
+    </>
   );
 }
 
@@ -4388,6 +4500,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const loadCustomerProfile = useServerFn(getCustomerProfile);
   const loadWhatsAppSupport = useServerFn(getWhatsAppSupportSettings);
   const [customerProfilePhotoUrl, setCustomerProfilePhotoUrl] = useState<string | null>(null);
+  const [customerPhone, setCustomerPhone] = useState<string | null>(null);
   const [whatsAppSupport, setWhatsAppSupport] = useState<WhatsAppSupportSettings | null>(null);
   const loadOrderNotifications = useServerFn(listOrderNotifications);
   const loadSupplierStockNotifications = useServerFn(listSupplierStockNotifications);
@@ -4494,13 +4607,22 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   useEffect(() => {
     if (!["client", "particulier"].includes(user.role)) {
       setCustomerProfilePhotoUrl(null);
+      setCustomerPhone(null);
       return;
     }
     let active = true;
     setCustomerProfilePhotoUrl(null);
     void loadCustomerProfile({ data: { code: user.code } })
-      .then((profile) => { if (active) setCustomerProfilePhotoUrl(profile.photoUrl); })
-      .catch(() => { if (active) setCustomerProfilePhotoUrl(null); });
+      .then((profile) => {
+        if (!active) return;
+        setCustomerProfilePhotoUrl(profile.photoUrl);
+        setCustomerPhone(profile.phone);
+      })
+      .catch(() => {
+        if (!active) return;
+        setCustomerProfilePhotoUrl(null);
+        setCustomerPhone(null);
+      });
     return () => { active = false; };
   }, [loadCustomerProfile, user.code, user.role]);
   const saveCustomerLocation = async (location: CustomerDeliveryLocation) => {
@@ -5212,6 +5334,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             <RestaurantBrowse
               code={user.code}
               defaultLocation={customerLocation}
+              defaultPhone={customerPhone}
               done={() => setTab("suivi")}
             />
             {!customerLocationLoading && !customerLocation && (
