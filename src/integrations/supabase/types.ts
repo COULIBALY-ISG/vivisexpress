@@ -51,6 +51,7 @@ export type Database = {
           driver_payment_method: string;
           driver_payment_other_label: string | null;
           driver_vehicle_registration: string | null;
+          driver_vehicle_model: string | null;
           driver_vehicle_type: string | null;
           name: string;
           restaurant_id: string | null;
@@ -86,6 +87,7 @@ export type Database = {
           driver_payment_method?: string;
           driver_payment_other_label?: string | null;
           driver_vehicle_registration?: string | null;
+          driver_vehicle_model?: string | null;
           driver_vehicle_type?: string | null;
           name: string;
           restaurant_id?: string | null;
@@ -120,6 +122,7 @@ export type Database = {
           driver_payment_method?: string;
           driver_payment_other_label?: string | null;
           driver_vehicle_registration?: string | null;
+          driver_vehicle_model?: string | null;
           driver_vehicle_type?: string | null;
           name?: string;
           restaurant_id?: string | null;

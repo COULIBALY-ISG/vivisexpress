@@ -87,6 +87,10 @@ export type Order = {
   driverCode?: string | null;
   dbId?: string;
   driver?: string | null;
+  restaurantName?: string | null;
+  restaurantLat?: number | null;
+  restaurantLng?: number | null;
+  deliveredAt?: string | null;
   goods?: number;
   description?: string | null;
   address?: string | null;

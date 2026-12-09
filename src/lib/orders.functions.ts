@@ -337,6 +337,23 @@ export const listOrders = createServerFn({ method: "POST" })
       if (linesError) throw new Error("Impossible de charger le détail des commandes restaurant");
       restaurantLines.push(...(lines ?? []));
     }
+    const trackedRestaurantIds = isCustomer(me.role)
+      ? [...new Set(rows.filter((row) => row.type_commande === "restaurant" && row.restaurant_id).map((row) => row.restaurant_id!))]
+      : [];
+    const trackedRestaurants = new Map<string, { nom: string; latitude: number | null; longitude: number | null }>();
+    for (let offset = 0; offset < trackedRestaurantIds.length; offset += 500) {
+      const ids = trackedRestaurantIds.slice(offset, offset + 500);
+      const { data: restaurants, error: restaurantsError } = await me.db.from("restaurants")
+        .select("id,nom,latitude,longitude").in("id", ids);
+      if (restaurantsError) throw new Error("Impossible de charger les coordonnées du restaurant");
+      for (const restaurant of restaurants ?? []) {
+        trackedRestaurants.set(restaurant.id, {
+          nom: restaurant.nom,
+          latitude: restaurant.latitude,
+          longitude: restaurant.longitude,
+        });
+      }
+    }
     const ratedOrderIds = isCustomer(me.role)
       ? rows.filter((row) => row.kind === "restaurant" && row.type_commande === "restaurant").map((row) => row.id)
       : [];
@@ -396,6 +413,9 @@ export const listOrders = createServerFn({ method: "POST" })
       ...(isCustomer(me.role) && r.kind === "restaurant" && r.type_commande === "restaurant"
         ? {
             restaurantId: r.restaurant_id,
+            restaurantName: trackedRestaurants.get(r.restaurant_id ?? "")?.nom ?? null,
+            restaurantLat: trackedRestaurants.get(r.restaurant_id ?? "")?.latitude ?? null,
+            restaurantLng: trackedRestaurants.get(r.restaurant_id ?? "")?.longitude ?? null,
             restaurantItems: restaurantLines.filter((line) => line.order_id === r.id)
               .map((line) => ({ dishId: line.plat_id, name: line.nom_plat, quantity: line.quantite })),
             restaurantReviews: restaurantReviews.filter((review) => review.order_id === r.id)
@@ -415,6 +435,7 @@ export const listOrders = createServerFn({ method: "POST" })
         ? { gps_tracking_enabled: false, driver_lat: null, driver_lng: null, driver_location_updated_at: null }
         : {}),
       gps_track: canViewGps ? gpsTracks.get(r.id) ?? [] : [],
+      deliveredAt: r.type_commande === "restaurant" ? r.restaurant_delivered_at : r.paid_at,
       ...(!["admin", "livreur"].includes(me.role)
         ? {
             delivery_driver_amount: null,
@@ -903,6 +924,66 @@ export const refuseOrder = createServerFn({ method: "POST" })
     const { error } = await me.db.from("order_refusals").insert({ order_id: data.id, driver_code: me.code, driver_name: me.name, reason: data.reason });
     if (error) throw new Error("Impossible d'enregistrer le refus");
     return { ok: true };
+  });
+
+export const getCustomerDeliveryDriver = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ code: codeSchema, orderId: z.string().uuid() }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (!isCustomer(me.role)) throw new Error("Réservé au client de la commande");
+
+    const { data: order, error: orderError } = await me.db.from("orders")
+      .select("id,driver_code,status")
+      .eq("id", data.orderId)
+      .eq("client_code", me.code)
+      .maybeSingle();
+    if (orderError || !order || !order.driver_code || order.status === "annulee") {
+      throw new Error("Fiche du livreur indisponible pour cette commande");
+    }
+
+    const { data: driver, error: driverError } = await me.db.from("access_codes")
+      .select("name,driver_legal_name,driver_phone,driver_vehicle_type,driver_vehicle_model,driver_vehicle_registration,driver_profile_photo_path")
+      .eq("code", order.driver_code)
+      .eq("role", "livreur")
+      .maybeSingle();
+    if (driverError || !driver) throw new Error("Impossible de charger la fiche du livreur");
+
+    const completedOrders: { rating: number | null }[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: page, error } = await me.db.from("orders")
+        .select("rating")
+        .eq("driver_code", order.driver_code)
+        .or("status.in.(livree,payee),statut_preparation.eq.livree")
+        .order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger les évaluations du livreur");
+      completedOrders.push(...(page ?? []));
+      if (!page || page.length < 500) break;
+    }
+
+    let profilePhotoUrl: string | null = null;
+    if (driver.driver_profile_photo_path) {
+      const { data: photo } = await me.db.storage
+        .from("driver_private_files")
+        .createSignedUrl(driver.driver_profile_photo_path, 300);
+      profilePhotoUrl = photo?.signedUrl ?? null;
+    }
+    const ratings = completedOrders.flatMap((item) => item.rating == null ? [] : [item.rating]);
+    const averageRating = ratings.length
+      ? Number((ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length).toFixed(1))
+      : null;
+
+    return {
+      name: driver.driver_legal_name?.trim() || driver.name,
+      phone: driver.driver_phone,
+      profilePhotoUrl,
+      vehicleType: driver.driver_vehicle_type,
+      vehicleModel: driver.driver_vehicle_model,
+      vehicleRegistration: driver.driver_vehicle_registration,
+      averageRating,
+      ratingCount: ratings.length,
+      deliveredCount: completedOrders.length,
+    };
   });
 
 export const rateOrder = createServerFn({ method: "POST" })

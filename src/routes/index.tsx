@@ -14,6 +14,7 @@ import {
   createPurchaseOrder,
   issueInvoice,
   listOrders,
+  getCustomerDeliveryDriver,
   listOrderNotifications,
   listHistoryActions,
   markPaid,
@@ -3578,6 +3579,7 @@ type DriverProfileField = keyof Pick<
   | "licenseCategory"
   | "licenseExpiresAt"
   | "vehicleType"
+  | "vehicleModel"
   | "vehicleRegistration"
   | "emergencyName"
   | "emergencyPhone"
@@ -3595,6 +3597,7 @@ const DRIVER_PROFILE_FIELDS: { key: DriverProfileField; label: string; type?: st
   { key: "licenseCategory", label: "Catégorie de permis" },
   { key: "licenseExpiresAt", label: "Expiration du permis", type: "date" },
   { key: "vehicleType", label: "Type de véhicule" },
+  { key: "vehicleModel", label: "Modèle du véhicule" },
   { key: "vehicleRegistration", label: "Immatriculation" },
   { key: "emergencyName", label: "Nom du contact d’urgence" },
   { key: "emergencyPhone", label: "Téléphone du contact d’urgence", type: "tel" },
@@ -3719,6 +3722,7 @@ function AdminDrivers({ admin }: { admin: string }) {
             licenseCategory: profile.licenseCategory,
             licenseExpiresAt: profile.licenseExpiresAt,
             vehicleType: profile.vehicleType,
+            vehicleModel: profile.vehicleModel,
             affiliation: profile.affiliation,
             paymentMethod: profile.paymentMethod,
             paymentFrequency: profile.paymentFrequency,
@@ -4561,6 +4565,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       : ["acceptee", "chauffeur_assigne", "retiree", "livree"].includes(r.status) ? "en_livraison"
       : r.status === "annulee" ? "annulee" : "payee", fee: r.fee, driver: r.driver_name,
     goods: r.goods, description: r.description, address: r.address, lat: r.lat, lng: r.lng, kind: r.kind as Order["kind"],
+    restaurantName: r.restaurantName, restaurantLat: r.restaurantLat, restaurantLng: r.restaurantLng, deliveredAt: r.deliveredAt,
     restaurantStatus: r.statut_preparation, restaurantDeliveredAt: r.restaurant_delivered_at, deliveryConfirmationCode: r.deliveryConfirmationCode,
     restaurantCommission: r.commission_vivis, restaurantNet: r.part_restaurant,
     driverEarning: r.delivery_driver_amount, vivisDeliveryEarning: r.delivery_vivis_amount,
@@ -6632,6 +6637,7 @@ function OrderHistory({ store, user, session }: { store: Store; user: { role: Ro
             : r.status === "annulee" ? "annulee" : "payee",
           fee: r.fee, driver: r.driver_name, goods: r.goods, description: r.description,
           address: r.address, lat: r.lat, lng: r.lng, kind: r.kind as Order["kind"],
+          restaurantName: r.restaurantName, restaurantLat: r.restaurantLat, restaurantLng: r.restaurantLng, deliveredAt: r.deliveredAt,
            restaurantStatus: r.statut_preparation, restaurantDeliveredAt: r.restaurant_delivered_at, deliveryConfirmationCode: r.deliveryConfirmationCode,
           restaurantCommission: r.commission_vivis, restaurantNet: r.part_restaurant,
           driverEarning: r.delivery_driver_amount, vivisDeliveryEarning: r.delivery_vivis_amount,
@@ -7146,6 +7152,227 @@ function CustomerDeliveryLocationSettings({
   );
 }
 
+type CustomerDeliveryDriver = {
+  name: string;
+  phone: string | null;
+  profilePhotoUrl: string | null;
+  vehicleType: string | null;
+  vehicleModel: string | null;
+  vehicleRegistration: string | null;
+  averageRating: number | null;
+  ratingCount: number;
+  deliveredCount: number;
+};
+
+function useCustomerDeliveryDriver(order: Order, session: Session) {
+  const load = useServerFn(getCustomerDeliveryDriver);
+  const [driver, setDriver] = useState<CustomerDeliveryDriver | null>(null);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setDriver(null);
+    if (!order.dbId) {
+      setLoading(false);
+      return () => { active = false; };
+    }
+    void load({ data: { code: session.code, orderId: order.dbId } })
+      .then((result) => { if (active) setDriver(result); })
+      .catch(() => { if (active) setDriver(null); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [load, order.dbId, order.rating, session.code]);
+  return { driver, loading };
+}
+
+function formatIvorianPhone(phone: string | null) {
+  if (!phone) return "Numéro non renseigné";
+  const digits = phone.replace(/\D/g, "");
+  const local = digits.startsWith("225") ? digits.slice(3) : digits;
+  if (local.length === 10) return `+225 ${local.match(/.{1,2}/g)?.join(" ") ?? local}`;
+  return phone;
+}
+
+function telephoneLink(phone: string | null) {
+  return phone?.replace(/[^\d+]/g, "") ?? "";
+}
+
+function DriverAvatar({ driver, size = "size-14" }: { driver: CustomerDeliveryDriver; size?: string }) {
+  return (
+    <span className={`${size} shrink-0 overflow-hidden rounded-full border-2 border-success/30 bg-success/10`}>
+      {driver.profilePhotoUrl
+        ? <img src={driver.profilePhotoUrl} alt="" className="size-full object-cover" />
+        : <span className="grid size-full place-items-center text-sm font-bold text-success">{driver.name.split(/\s+/).map((name) => name[0]).slice(0, 2).join("").toUpperCase()}</span>}
+    </span>
+  );
+}
+
+function CustomerDriverCard({ order, session }: { order: Order; session: Session }) {
+  const { driver, loading } = useCustomerDeliveryDriver(order, session);
+  const [open, setOpen] = useState(false);
+  if (!order.driverCode) return null;
+  const phoneHref = telephoneLink(driver?.phone ?? null);
+  const vehicle = driver?.vehicleModel || (driver?.vehicleType === "moto" ? "Moto" : driver?.vehicleType);
+  return (
+    <section className="mt-3 rounded-2xl border border-success/20 bg-card p-3 shadow-sm sm:p-4" aria-label="Informations du livreur">
+      <div className="flex items-center justify-between gap-3">
+        <button type="button" onClick={() => setOpen(true)} className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          {driver ? <DriverAvatar driver={driver} /> : <span className="grid size-14 shrink-0 place-items-center rounded-full bg-success/10 text-success"><UserRound aria-hidden="true" className="size-6" /></span>}
+          <span className="min-w-0">
+            <span className="block truncate font-bold">{loading ? "Chargement du livreur…" : driver?.name ?? order.driver ?? "Votre livreur"}</span>
+            <span className="block truncate text-xs text-muted-foreground">{vehicle ?? "Véhicule non renseigné"}</span>
+            <span className="mt-0.5 block text-xs font-semibold text-success">{driver?.averageRating == null ? "Pas encore évalué" : `★ ${driver.averageRating.toFixed(1)} · ${driver.ratingCount} avis`}</span>
+          </span>
+        </button>
+        {phoneHref
+          ? <a href={`tel:${phoneHref}`} aria-label={`Appeler ${driver?.name ?? "le livreur"}`} className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full bg-success px-4 text-sm font-bold text-success-foreground shadow-sm transition-colors hover:bg-success/90"><Phone aria-hidden="true" className="size-4" /><span className="hidden sm:inline">Appeler</span></a>
+          : <button type="button" disabled className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-full bg-muted px-4 text-sm font-bold text-muted-foreground"><Phone aria-hidden="true" className="size-4" /><span className="hidden sm:inline">Appeler</span></button>}
+      </div>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="h-[100dvh] max-h-[100dvh] max-w-none overflow-y-auto rounded-none p-5 sm:h-auto sm:max-h-[90dvh] sm:max-w-lg sm:rounded-3xl sm:p-6">
+          <DialogTitle>Informations du livreur</DialogTitle>
+          <DialogDescription>Les informations du livreur affecté à votre commande.</DialogDescription>
+          {driver ? <>
+            <div className="flex flex-col items-center gap-3 py-3 text-center">
+              <DriverAvatar driver={driver} size="size-24" />
+              <div><p className="text-lg font-bold">{driver.name}</p><p className="mt-1 text-sm text-muted-foreground">{vehicle ?? "Véhicule non renseigné"}</p></div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-2xl bg-success/10 p-3 text-center"><p className="text-lg font-extrabold text-success">{driver.averageRating == null ? "—" : `★ ${driver.averageRating.toFixed(1)}`}</p><p className="text-xs text-muted-foreground">Évaluations ({driver.ratingCount})</p></div>
+              <div className="rounded-2xl bg-success/10 p-3 text-center"><p className="text-lg font-extrabold text-success">{driver.deliveredCount.toLocaleString("fr-FR")}</p><p className="text-xs text-muted-foreground">Courses livrées</p></div>
+            </div>
+            <div className="space-y-2 rounded-2xl border p-3 text-sm">
+              <p><span className="font-semibold">Téléphone :</span> {formatIvorianPhone(driver.phone)}</p>
+              <p><span className="font-semibold">Modèle :</span> {driver.vehicleModel || (driver.vehicleType === "moto" ? "Moto" : driver.vehicleType) || "Non renseigné"}</p>
+              <p><span className="font-semibold">Immatriculation :</span> {driver.vehicleRegistration || "Non renseignée"}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" disabled={!driver.phone} onClick={() => {
+                if (!driver.phone) return;
+                void navigator.clipboard.writeText(driver.phone).then(() => toast.success("Numéro copié")).catch(() => toast.error("Copie impossible sur cet appareil"));
+              }} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border px-3 text-sm font-semibold disabled:opacity-50"><Copy aria-hidden="true" className="size-4" />Copier le numéro</button>
+              {phoneHref ? <a href={`tel:${phoneHref}`} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-success px-3 text-sm font-bold text-success-foreground"><Phone aria-hidden="true" className="size-4" />Appeler</a> : <span className="inline-flex min-h-11 items-center justify-center rounded-xl bg-muted px-3 text-sm text-muted-foreground">Téléphone absent</span>}
+            </div>
+          </> : <p className="py-8 text-center text-sm text-muted-foreground">{loading ? "Chargement…" : "La fiche du livreur est momentanément indisponible."}</p>}
+        </DialogContent>
+      </Dialog>
+    </section>
+  );
+}
+
+type ClosureStep = "arrival" | "meal" | "driver" | "thanks";
+
+function DeliveryClosureDialog({ order, session, onDismiss }: { order: Order; session: Session; onDismiss: () => void }) {
+  const saveMealReview = useServerFn(rateRestaurantOrder);
+  const saveDriverReview = useServerFn(rateOrder);
+  const { driver } = useCustomerDeliveryDriver(order, session);
+  const mealAlreadyReviewed = (order.restaurantReviews ?? []).some((review) => review.dishId === null);
+  const [step, setStep] = useState<ClosureStep>("arrival");
+  const [emotion, setEmotion] = useState(0);
+  const [stars, setStars] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const emotions = [
+    { rating: 1, face: "😞", label: "Pas satisfait" },
+    { rating: 2, face: "😕", label: "Peut mieux faire" },
+    { rating: 3, face: "😐", label: "Correct" },
+    { rating: 4, face: "😋", label: "Très bon" },
+    { rating: 5, face: "🤩", label: "Excellent" },
+  ];
+  const phoneHref = telephoneLink(driver?.phone ?? null);
+  const submitMealReview = async () => {
+    if (!order.dbId || !order.restaurantId || !emotion) return;
+    setBusy(true);
+    try {
+      await saveMealReview({ data: {
+        code: session.code,
+        orderId: order.dbId,
+        restaurantRating: emotion,
+        restaurantReview: emotions.find((item) => item.rating === emotion)?.label ?? "",
+        dishes: [],
+      } });
+      toast.success("Votre avis sur le repas a été enregistré");
+      setStep("driver");
+      void session.refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible d’enregistrer votre avis");
+    } finally { setBusy(false); }
+  };
+  const submitDriverReview = async () => {
+    if (!order.dbId || !stars) return;
+    setBusy(true);
+    try {
+      await saveDriverReview({ data: { code: session.code, id: order.dbId, rating: stars, review: "" } });
+      setStep("thanks");
+      void session.refresh();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible d’enregistrer la note du livreur");
+    } finally { setBusy(false); }
+  };
+  const continueFromArrival = () => setStep(order.kind === "restaurant" && !mealAlreadyReviewed ? "meal" : "driver");
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onDismiss(); }}>
+      <DialogContent className="h-[100dvh] max-h-[100dvh] max-w-none overflow-y-auto rounded-none p-5 sm:h-auto sm:max-h-[90dvh] sm:max-w-lg sm:rounded-3xl sm:p-6">
+        {step === "arrival" && <div className="space-y-5 text-center">
+          <DialogTitle className="text-2xl">Votre livreur est arrivé !</DialogTitle>
+          <DialogDescription className="text-base">Bon appétit ! À très bientôt sur VIVIS.</DialogDescription>
+          <div className="mx-auto grid size-20 place-items-center rounded-full bg-success/10 text-success"><CheckCircle2 aria-hidden="true" className="size-10" /></div>
+          <Button className="min-h-12 w-full" onClick={continueFromArrival}>OK</Button>
+        </div>}
+        {step === "meal" && <div className="space-y-5">
+          <div><DialogTitle className="text-xl">Quel est votre avis sur ce repas ?</DialogTitle><DialogDescription className="mt-1">Choisissez l’émotion qui correspond le mieux à votre expérience.</DialogDescription></div>
+          <div className="grid grid-cols-5 gap-2" role="group" aria-label="Émotion sur le repas">
+            {emotions.map((item) => <button key={item.rating} type="button" aria-label={item.label} aria-pressed={emotion === item.rating} onClick={() => setEmotion(item.rating)} className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-2xl border text-3xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${emotion === item.rating ? "border-success bg-success/10" : "bg-card hover:bg-muted"}`}><span aria-hidden="true">{item.face}</span><span className="text-[10px] font-semibold text-foreground">{item.label}</span></button>)}
+          </div>
+          <div className="grid grid-cols-2 gap-2"><Button variant="outline" className="min-h-11" disabled={busy} onClick={onDismiss}>Annuler</Button><Button className="min-h-11" disabled={busy || !emotion} onClick={() => void submitMealReview()}>{busy ? "Enregistrement…" : "Valider"}</Button></div>
+        </div>}
+        {step === "driver" && <div className="space-y-5">
+          <div><DialogTitle className="text-xl">Notez la livraison de votre livreur</DialogTitle><DialogDescription className="mt-1">Votre note reste associée à cette commande.</DialogDescription></div>
+          {driver && <div className="flex items-center gap-3 rounded-2xl bg-muted p-3"><DriverAvatar driver={driver} /><div><p className="font-bold">{driver.name}</p><p className="text-xs text-muted-foreground">{driver.vehicleModel || "Votre livreur VIVIS"}</p></div></div>}
+          <div className="flex justify-center gap-1" role="group" aria-label="Note de la livraison">
+            {[1, 2, 3, 4, 5].map((value) => <button key={value} type="button" aria-label={`${value} étoile${value > 1 ? "s" : ""}`} aria-pressed={stars === value} onClick={() => setStars(value)} className={`grid min-h-12 min-w-12 place-items-center rounded-xl text-3xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${value <= stars ? "text-amber-500" : "text-muted-foreground/35"}`}>★</button>)}
+          </div>
+          {phoneHref ? <a href={`tel:${phoneHref}`} className="block text-center text-sm font-semibold text-primary underline underline-offset-4">Vous n’avez pas reçu votre commande ? Appeler votre livreur</a> : <p className="text-center text-sm text-muted-foreground">Contact téléphonique indisponible.</p>}
+          <div className="grid grid-cols-2 gap-2"><Button variant="outline" className="min-h-11" disabled={busy} onClick={onDismiss}>Annuler</Button><Button className="min-h-11" disabled={busy || !stars} onClick={() => void submitDriverReview()}>{busy ? "Enregistrement…" : "Valider"}</Button></div>
+        </div>}
+        {step === "thanks" && <div className="space-y-4 py-5 text-center"><div className="mx-auto grid size-16 place-items-center rounded-full bg-success/10 text-success"><CheckCircle2 aria-hidden="true" className="size-9" /></div><DialogTitle>Merci pour votre avis !</DialogTitle><DialogDescription>Vos retours aident la communauté VIVIS à Korhogo.</DialogDescription><Button className="min-h-11 w-full" onClick={onDismiss}>Terminer</Button></div>}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ClientDeliveryClosureFlow({ orders, session }: { orders: Order[]; session: Session }) {
+  const storageKey = `vivis-delivery-closure-dismissed:${session.code}`;
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+      setDismissed(Array.isArray(saved) ? saved.filter((value): value is string => typeof value === "string") : []);
+    } catch { setDismissed([]); }
+    setReady(true);
+  }, [storageKey]);
+  const pendingOrder = ready ? [...orders]
+    .filter((order) => {
+      if (!order.dbId || !order.driverCode || order.status === "annulee" || dismissed.includes(order.dbId)) return false;
+      const delivered = order.status === "payee" || (order.kind === "restaurant" && order.restaurantStatus === "livree");
+      if (!delivered) return false;
+      const needsDriverReview = !order.rating;
+      const needsMealReview = order.kind === "restaurant" && !(order.restaurantReviews ?? []).some((review) => review.dishId === null);
+      return needsDriverReview || needsMealReview;
+    })
+    .sort((left, right) => Date.parse(right.deliveredAt ?? right.restaurantDeliveredAt ?? "") - Date.parse(left.deliveredAt ?? left.restaurantDeliveredAt ?? ""))[0] : null;
+  const dismiss = (orderId: string) => {
+    setDismissed((current) => {
+      const next = [...new Set([...current, orderId])].slice(-200);
+      try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* storage may be unavailable */ }
+      return next;
+    });
+  };
+  if (!pendingOrder?.dbId) return null;
+  return <DeliveryClosureDialog key={pendingOrder.dbId} order={pendingOrder} session={session} onDismiss={() => dismiss(pendingOrder.dbId!)} />;
+}
+
 function ClientTrack({ store, session }: { store: Store; session: Session }) {
   const labels = { bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course" };
   return (
@@ -7166,14 +7393,22 @@ function ClientTrack({ store, session }: { store: Store; session: Session }) {
           {o.kind === "restaurant" && o.paymentReference && (
             <p className="mt-1 text-xs text-muted-foreground">Référence du paiement : <span className="font-mono">{o.paymentReference}</span></p>
           )}
-          {o.status === "en_livraison" && o.restaurantStatus !== "livree" && <OrderGpsMap order={o} collapsible />}
+          {o.status === "en_livraison" && o.restaurantStatus !== "livree" && <>
+            <p aria-live="polite" className="mt-3 flex items-center gap-2 rounded-xl bg-success/10 px-3 py-2 text-xs font-semibold text-success">
+              <Navigation aria-hidden="true" className="size-4 shrink-0" />
+              {o.kind === "restaurant" && o.restaurantStatus === "chauffeur_assigne" ? "Le livreur se dirige vers le restaurant…" : "Le livreur est en route vers votre adresse…"}
+            </p>
+            <OrderGpsMap order={o} collapsible />
+          </>}
           {o.kind === "restaurant" && o.deliveryConfirmationCode && o.status !== "payee" && (
             <p className="mt-2 rounded-xl bg-accent/30 px-3 py-2 text-sm font-semibold">Code à donner au livreur : {o.deliveryConfirmationCode}</p>
           )}
           <Where o={o} />
+          {o.status === "en_livraison" && o.restaurantStatus !== "livree" && o.driverCode && <CustomerDriverCard order={o} session={session} />}
           <RateOrder o={o} session={session} />
         </div>
       ))}
+      <ClientDeliveryClosureFlow orders={store.orders} session={session} />
     </Card>
   );
 }

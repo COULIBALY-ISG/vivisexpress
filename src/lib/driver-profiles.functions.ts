@@ -21,6 +21,7 @@ export type DriverProfile = {
   licenseCategory: string | null;
   licenseExpiresAt: string | null;
   vehicleType: string | null;
+  vehicleModel: string | null;
   vehicleRegistration: string | null;
   emergencyName: string | null;
   emergencyPhone: string | null;
@@ -41,6 +42,7 @@ const profileSchema = z.object({
   licenseCategory: z.string().trim().max(40).nullable(),
   licenseExpiresAt: z.string().date().nullable(),
   vehicleType: z.string().trim().max(60).nullable(),
+  vehicleModel: z.string().trim().max(120).nullable(),
   affiliation: z.enum(["independant", "vivis"]),
   paymentMethod: z.enum(["wave", "especes"]),
   paymentFrequency: z.enum(["jour", "semaine", "mois", "autre"]),
@@ -51,7 +53,7 @@ const profileSchema = z.object({
 });
 
 const PROFILE_COLUMNS =
-  "driver_legal_name,driver_birth_date,driver_nationality,driver_phone,driver_identity_type,driver_identity_number,driver_identity_expires_at,driver_license_number,driver_license_category,driver_license_expires_at,driver_vehicle_type,driver_vehicle_registration,driver_emergency_name,driver_emergency_phone,driver_profile_photo_path,driver_identity_document_path,driver_license_document_path,driver_affiliation,driver_payment_method,driver_payment_frequency,driver_payment_other_label";
+  "driver_legal_name,driver_birth_date,driver_nationality,driver_phone,driver_identity_type,driver_identity_number,driver_identity_expires_at,driver_license_number,driver_license_category,driver_license_expires_at,driver_vehicle_type,driver_vehicle_model,driver_vehicle_registration,driver_emergency_name,driver_emergency_phone,driver_profile_photo_path,driver_identity_document_path,driver_license_document_path,driver_affiliation,driver_payment_method,driver_payment_frequency,driver_payment_other_label";
 
 async function getDb() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -105,6 +107,7 @@ function mapProfile(row: Record<string, unknown>, code: string, name: string, ac
     licenseCategory: row["driver_license_category"] as string | null,
     licenseExpiresAt: row["driver_license_expires_at"] as string | null,
     vehicleType: row["driver_vehicle_type"] as string | null,
+    vehicleModel: row["driver_vehicle_model"] as string | null,
     vehicleRegistration: row["driver_vehicle_registration"] as string | null,
     emergencyName: row["driver_emergency_name"] as string | null,
     emergencyPhone: row["driver_emergency_phone"] as string | null,
@@ -204,6 +207,7 @@ export const saveDriverProfile = createServerFn({ method: "POST" })
         driver_license_category: data.profile.licenseCategory || null,
         driver_license_expires_at: data.profile.licenseExpiresAt,
         driver_vehicle_type: data.profile.vehicleType || null,
+        driver_vehicle_model: data.profile.vehicleModel || null,
         driver_affiliation: data.profile.affiliation,
         driver_payment_method: data.profile.paymentMethod,
         driver_payment_frequency: data.profile.paymentFrequency,
