@@ -567,6 +567,12 @@ export const listActiveOrders = createServerFn({ method: "POST" })
       address: string | null;
       lat: number | null;
       lng: number | null;
+      delivery_quartier: string | null;
+      goods: number;
+      fee: number;
+      restaurant_id: string | null;
+      type_commande: string;
+      statut_preparation: string | null;
       gps_tracking_enabled: boolean;
       driver_lat: number | null;
       driver_lng: number | null;
@@ -575,7 +581,7 @@ export const listActiveOrders = createServerFn({ method: "POST" })
     for (let offset = 0; ; offset += 500) {
       const { data: rows, error } = await me.db
         .from("orders")
-        .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,lat,lng,gps_tracking_enabled,driver_lat,driver_lng,driver_location_updated_at")
+        .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,lat,lng,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,gps_tracking_enabled,driver_lat,driver_lng,driver_location_updated_at")
         .in("status", [...ACTIVE_ORDER_STATUSES])
         .order("created_at")
         .order("id")
@@ -600,7 +606,205 @@ export const listActiveOrders = createServerFn({ method: "POST" })
         gpsTracks.set(location.order_id, points);
       }
     }
-    return activeOrders.map((order) => ({ ...order, gps_track: gpsTracks.get(order.id) ?? [] }));
+    const restaurantIds = [...new Set(activeOrders.flatMap((order) => order.restaurant_id ? [order.restaurant_id] : []))];
+    const restaurantDetails = new Map<string, {
+      restaurant_name: string;
+      business_category: string | null;
+      business_specialty: string | null;
+      categorie_restaurant: string | null;
+    }>();
+    for (let offset = 0; offset < restaurantIds.length; offset += 500) {
+      const ids = restaurantIds.slice(offset, offset + 500);
+      const { data: restaurants, error: restaurantError } = await me.db.from("restaurants")
+        .select("id,nom,business_category,business_specialty,categorie_restaurant")
+        .in("id", ids);
+      if (restaurantError) throw new Error("Impossible de charger les commerces associés aux commandes");
+      for (const restaurant of restaurants ?? []) {
+        restaurantDetails.set(restaurant.id, {
+          restaurant_name: restaurant.nom,
+          business_category: restaurant.business_category,
+          business_specialty: restaurant.business_specialty,
+          categorie_restaurant: restaurant.categorie_restaurant,
+        });
+      }
+    }
+    return activeOrders.map((order) => ({
+      ...order,
+      ...(
+        order.restaurant_id && restaurantDetails.has(order.restaurant_id)
+          ? restaurantDetails.get(order.restaurant_id)!
+          : { restaurant_name: null, business_category: null, business_specialty: null, categorie_restaurant: null }
+      ),
+      gps_track: gpsTracks.get(order.id) ?? [],
+    }));
+  });
+
+type AdminDashboardOrderRow = Pick<
+  Database["public"]["Tables"]["orders"]["Row"],
+  | "id"
+  | "ref"
+  | "client_name"
+  | "created_at"
+  | "status"
+  | "kind"
+  | "driver_code"
+  | "driver_name"
+  | "address"
+  | "delivery_quartier"
+  | "goods"
+  | "fee"
+  | "restaurant_id"
+  | "type_commande"
+  | "statut_preparation"
+  | "paid_at"
+  | "restaurant_delivered_at"
+  | "motif_annulation"
+>;
+
+export const getAdminCommandDashboard = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Abidjan",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const part = (type: Intl.DateTimeFormatPartTypes) => Number(today.find((item) => item.type === type)?.value);
+    const dayStart = new Date(Date.UTC(part("year"), part("month") - 1, part("day")));
+    const dayEnd = new Date(dayStart);
+    dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
+    const start = dayStart.toISOString();
+    const end = dayEnd.toISOString();
+
+    const [{ count: todayOrderCount, error: countError }, { count: onlineDriverCount, error: driversError }] = await Promise.all([
+      me.db.from("orders").select("id", { count: "exact", head: true })
+        .gte("created_at", start).lt("created_at", end),
+      me.db.from("access_codes").select("code", { count: "exact", head: true })
+        .eq("role", "livreur").eq("active", true).eq("available", true),
+    ]);
+    if (countError) throw new Error("Impossible de calculer les commandes du jour");
+    if (driversError) throw new Error("Impossible de compter les livreurs en ligne");
+
+    let todayRevenue = 0;
+    for (let offset = 0; ; offset += 500) {
+      const { data: rows, error } = await me.db.from("orders")
+        .select("goods,fee")
+        .eq("status", "payee")
+        .eq("paiement_statut", "payes")
+        .gte("paid_at", start).lt("paid_at", end)
+        .order("paid_at", { ascending: false }).order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de calculer le chiffre d’affaires du jour");
+      todayRevenue += (rows ?? []).reduce((sum, order) => sum + order.goods + order.fee, 0);
+      if (!rows || rows.length < 500) break;
+    }
+
+    const readOrderPages = async (
+      readPage: (from: number, to: number) => PromiseLike<{
+        data: AdminDashboardOrderRow[] | null;
+        error: { message: string } | null;
+      }>,
+      message: string,
+    ) => {
+      const rows: AdminDashboardOrderRow[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const page = await readPage(offset, offset + 499);
+        if (page.error) throw new Error(message);
+        rows.push(...(page.data ?? []));
+        if (!page.data || page.data.length < 500) break;
+      }
+      return rows;
+    };
+    const fields = "id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,paid_at,restaurant_delivered_at,motif_annulation";
+    const [restaurantDeliveries, otherDeliveries] = await Promise.all([
+      readOrderPages((from, to) => me.db.from("orders").select(fields)
+        .eq("type_commande", "restaurant").eq("statut_preparation", "livree")
+        .gte("restaurant_delivered_at", start).lt("restaurant_delivered_at", end)
+        .order("restaurant_delivered_at", { ascending: false }).order("id").range(from, to),
+      "Impossible de charger les livraisons terminées aujourd’hui"),
+      readOrderPages((from, to) => me.db.from("orders").select(fields)
+        .neq("type_commande", "restaurant").in("status", ["payee", "livree"])
+        .gte("paid_at", start).lt("paid_at", end)
+        .order("paid_at", { ascending: false }).order("id").range(from, to),
+      "Impossible de charger les livraisons terminées aujourd’hui"),
+    ]);
+    const cancellationEvents: { order_id: string; created_at: string }[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: events, error } = await me.db.from("admin_order_events")
+        .select("order_id,created_at")
+        .eq("status", "annulee")
+        .gte("created_at", start).lt("created_at", end)
+        .order("created_at", { ascending: false }).order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger les commandes annulées aujourd’hui");
+      cancellationEvents.push(...(events ?? []));
+      if (!events || events.length < 500) break;
+    }
+    const cancellations: AdminDashboardOrderRow[] = [];
+    const cancelledAt = new Map<string, string>();
+    const cancelledIds = [...new Set(cancellationEvents.map((event) => event.order_id))];
+    for (let offset = 0; offset < cancelledIds.length; offset += 500) {
+      const ids = cancelledIds.slice(offset, offset + 500);
+      const { data: rows, error } = await me.db.from("orders").select(fields)
+        .eq("status", "annulee").in("id", ids);
+      if (error) throw new Error("Impossible de charger les commandes annulées aujourd’hui");
+      cancellations.push(...(rows ?? []));
+    }
+    for (const event of cancellationEvents) {
+      if (!cancelledAt.has(event.order_id)) cancelledAt.set(event.order_id, event.created_at);
+    }
+    const completedById = new Map<string, AdminDashboardOrderRow>();
+    for (const order of [...restaurantDeliveries, ...otherDeliveries, ...cancellations]) {
+      completedById.set(order.id, order);
+    }
+    const completedAt = new Map<string, string>();
+    for (const order of [...restaurantDeliveries, ...otherDeliveries]) {
+      const at = order.type_commande === "restaurant" ? order.restaurant_delivered_at : order.paid_at;
+      if (at) completedAt.set(order.id, at);
+    }
+    for (const [orderId, at] of cancelledAt) completedAt.set(orderId, at);
+    const completed = [...completedById.values()].sort((left, right) => {
+      return Date.parse(completedAt.get(right.id) ?? "") - Date.parse(completedAt.get(left.id) ?? "");
+    });
+    const restaurantIds = [...new Set(completed.flatMap((order) => order.restaurant_id ? [order.restaurant_id] : []))];
+    const restaurantDetails = new Map<string, {
+      restaurant_name: string;
+      business_category: string | null;
+      business_specialty: string | null;
+      categorie_restaurant: string | null;
+    }>();
+    for (let offset = 0; offset < restaurantIds.length; offset += 500) {
+      const ids = restaurantIds.slice(offset, offset + 500);
+      const { data: restaurants, error } = await me.db.from("restaurants")
+        .select("id,nom,business_category,business_specialty,categorie_restaurant")
+        .in("id", ids);
+      if (error) throw new Error("Impossible de charger les commerces associés aux livraisons");
+      for (const restaurant of restaurants ?? []) {
+        restaurantDetails.set(restaurant.id, {
+          restaurant_name: restaurant.nom,
+          business_category: restaurant.business_category,
+          business_specialty: restaurant.business_specialty,
+          categorie_restaurant: restaurant.categorie_restaurant,
+        });
+      }
+    }
+
+    return {
+      todayOrderCount: todayOrderCount ?? 0,
+      onlineDriverCount: onlineDriverCount ?? 0,
+      todayRevenue,
+      completedToday: completed.map((order) => ({
+        ...order,
+        completed_at: completedAt.get(order.id) ?? null,
+        ...(order.restaurant_id && restaurantDetails.has(order.restaurant_id)
+          ? restaurantDetails.get(order.restaurant_id)!
+          : { restaurant_name: null, business_category: null, business_specialty: null, categorie_restaurant: null }),
+      })),
+    };
   });
 
 export const cancelActiveOrder = createServerFn({ method: "POST" })

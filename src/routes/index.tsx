@@ -5,10 +5,10 @@ import { useServerFn } from "@tanstack/react-start";
 import {
   acceptOrder,
   assignOrderToDriver,
-  cancelActiveOrder,
   listActiveOrders,
   createCourse,
   getClientSpending,
+  getAdminCommandDashboard,
   createOrder,
   createParcel,
   createPurchaseOrder,
@@ -126,7 +126,7 @@ import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { restaurantCategoryLabel } from "@/lib/restaurant-categories";
 import { BUSINESS_CATEGORIES, businessCategoryLabel, businessSpecialtyLabel, businessSpecialtyPlaceholder, type BusinessCategoryId, type BusinessSpecialtyId } from "@/lib/business-categories";
-import { Bell, BarChart3, Boxes, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
+import { Bell, BarChart3, Bike, Boxes, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -5918,7 +5918,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 </section>
               )}
             </div>
-            {!compactHeaderIdentity && <button onClick={onLogout} aria-label="Déconnexion" className="grid min-h-11 min-w-11 place-items-center rounded-full hover:bg-hero-foreground/10"><LogOut className="size-5" /></button>}
+            {!compactHeaderIdentity && user.role !== "admin" && <button onClick={onLogout} aria-label="Déconnexion" className="grid min-h-11 min-w-11 place-items-center rounded-full hover:bg-hero-foreground/10"><LogOut className="size-5" /></button>}
           </div>
         </div>
         {user.role === "livreur" && (
@@ -7687,40 +7687,62 @@ function RestaurantReviewReminder({ orders, session }: { orders: Order[]; sessio
   );
 }
 
+type AdminDashboardOrder = {
+  id: string;
+  ref: string;
+  client_name: string;
+  created_at: string;
+  status: string;
+  kind: string;
+  driver_code: string | null;
+  driver_name: string | null;
+  address: string | null;
+  delivery_quartier: string | null;
+  goods: number;
+  fee: number;
+  restaurant_id: string | null;
+  type_commande: string;
+  statut_preparation: string | null;
+  restaurant_name: string | null;
+  business_category: string | null;
+  business_specialty: string | null;
+  categorie_restaurant: string | null;
+  motif_annulation?: string | null;
+  completed_at?: string | null;
+  paid_at?: string | null;
+  restaurant_delivered_at?: string | null;
+  lat: number | null;
+  lng: number | null;
+  gps_tracking_enabled: boolean;
+  driver_lat: number | null;
+  driver_lng: number | null;
+  driver_location_updated_at: string | null;
+  gps_track: { lat: number; lng: number; captured_at: string }[];
+};
+
 function AdminOrders({ session }: { session: Session }) {
   const loadCodes = useServerFn(listCodes);
   const loadActiveOrders = useServerFn(listActiveOrders);
+  const loadDashboard = useServerFn(getAdminCommandDashboard);
   const assign = useServerFn(assignOrderToDriver);
-  const cancel = useServerFn(cancelActiveOrder);
   const setGpsTracking = useServerFn(setOrderGpsTracking);
   const [drivers, setDrivers] = useState<{ code: string; name: string }[]>([]);
-  const [orders, setOrders] = useState<
-    {
-      id: string;
-      ref: string;
-      client_name: string;
-      created_at: string;
-      status: string;
-      kind: string;
-      driver_code: string | null;
-      driver_name: string | null;
-      address: string | null;
-      lat: number | null;
-      lng: number | null;
-      gps_tracking_enabled: boolean;
-      driver_lat: number | null;
-      driver_lng: number | null;
-      driver_location_updated_at: string | null;
-      gps_track: { lat: number; lng: number; captured_at: string }[];
-    }[]
-  >([]);
+  const [orders, setOrders] = useState<AdminDashboardOrder[]>([]);
+  const [dashboard, setDashboard] = useState<{
+    todayOrderCount: number;
+    onlineDriverCount: number;
+    todayRevenue: number;
+    completedToday: AdminDashboardOrder[];
+  } | null>(null);
+  const [dashboardError, setDashboardError] = useState("");
+  const [selectedTab, setSelectedTab] = useState<"assign" | "progress" | "completed">("assign");
+  const [assignmentOrderId, setAssignmentOrderId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
   const [assigning, setAssigning] = useState<string | null>(null);
   const [driverError, setDriverError] = useState("");
   const [ordersError, setOrdersError] = useState("");
   const [loading, setLoading] = useState(true);
   const [gpsBusy, setGpsBusy] = useState<string | null>(null);
-  const [cancelling, setCancelling] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -7746,6 +7768,45 @@ function AdminOrders({ session }: { session: Session }) {
       clearInterval(timer);
     };
   }, [loadCodes, session.code]);
+  useEffect(() => {
+    let active = true;
+    let refreshing = false;
+    const refreshDashboard = async () => {
+      if (!active || refreshing) return;
+      refreshing = true;
+      try {
+        const data = await loadDashboard({ data: { code: session.code } });
+        if (active) {
+          setDashboard({
+            todayOrderCount: data.todayOrderCount,
+            onlineDriverCount: data.onlineDriverCount,
+            todayRevenue: data.todayRevenue,
+            completedToday: data.completedToday.map((order) => ({
+              ...order,
+              lat: null,
+              lng: null,
+              gps_tracking_enabled: false,
+              driver_lat: null,
+              driver_lng: null,
+              driver_location_updated_at: null,
+              gps_track: [],
+            })),
+          });
+          setDashboardError("");
+        }
+      } catch {
+        if (active) setDashboardError("Impossible d’actualiser les indicateurs du jour.");
+      } finally {
+        refreshing = false;
+      }
+    };
+    void refreshDashboard();
+    const timer = setInterval(() => void refreshDashboard(), 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [loadDashboard, session.code]);
   useEffect(() => {
     let active = true;
     let refreshing = false;
@@ -7785,6 +7846,7 @@ function AdminOrders({ session }: { session: Session }) {
       });
       if (!result.ok) throw new Error("La course n'a pas été attribuée.");
       toast.success(`${order.ref} confiée à ${result.driverName}`);
+      setAssignmentOrderId(null);
       setSelected((current) => {
         const next = { ...current };
         delete next[order.id];
@@ -7826,24 +7888,11 @@ function AdminOrders({ session }: { session: Session }) {
     }
   };
 
-  const cancelOrder = async (order: (typeof orders)[number]) => {
-    if (!window.confirm(`Annuler la commande ${order.ref} ? Elle sera retirée des commandes en cours, mais restera dans l’historique.`)) return;
-    setCancelling(order.id);
-    setOrdersError("");
-    try {
-      await cancel({ data: { code: session.code, orderId: order.id } });
-      setOrders((current) => current.filter((item) => item.id !== order.id));
-      toast.success(`${order.ref} annulée`);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Impossible d’annuler la commande");
-    } finally {
-      setCancelling(null);
-    }
-  };
-
-  const unassignedCount = orders.filter(
-    (order) => order.status === "nouvelle" && !order.driver_code,
-  ).length;
+  const unassignedOrders = orders.filter((order) => order.status === "nouvelle" && !order.driver_code);
+  const inProgressOrders = orders.filter((order) => !unassignedOrders.some((unassigned) => unassigned.id === order.id));
+  const completedOrders = dashboard?.completedToday ?? [];
+  const visibleOrders = selectedTab === "assign" ? unassignedOrders : selectedTab === "progress" ? inProgressOrders : completedOrders;
+  const selectedAssignmentOrder = assignmentOrderId ? orders.find((order) => order.id === assignmentOrderId) ?? null : null;
   const statusLabels: Record<string, string> = {
     bon: "Bon en attente de facture",
     restaurant_recue: "En attente du restaurant",
@@ -7854,6 +7903,9 @@ function AdminOrders({ session }: { session: Session }) {
     chauffeur_assigne: "Livreur assigné",
     retiree: "Récupérée",
     en_livraison: "En livraison",
+    livree: "Livrée",
+    payee: "Livrée · payée",
+    annulee: "Annulée",
   };
   const kindLabels: Record<string, string> = {
     bon: "Provisions",
@@ -7863,112 +7915,192 @@ function AdminOrders({ session }: { session: Session }) {
     catalogue: "Catalogue",
     course: "Course",
   };
+  const tabs = [
+    { id: "assign" as const, label: "À attribuer", count: unassignedOrders.length },
+    { id: "progress" as const, label: "En cours", count: inProgressOrders.length },
+    { id: "completed" as const, label: "Terminées", count: completedOrders.length },
+  ];
+  const emptyTitle = selectedTab === "assign"
+    ? "Aucune commande à attribuer"
+    : selectedTab === "progress"
+      ? "Aucune commande en cours"
+      : "Aucune commande terminée aujourd’hui";
+  const currentOrdersLoading = selectedTab === "completed" ? dashboard === null : loading;
+  const money = (amount: number) => `${new Intl.NumberFormat("fr-FR").format(amount)} FCFA`;
 
   return (
-    <Card title={`Commandes en cours (${orders.length})`} managementTone="orders" leading={<ClipboardList aria-hidden="true" className="size-4" />}>
-      <p className="mb-3 text-sm text-muted-foreground">
-        {unassignedCount} commande{unassignedCount === 1 ? "" : "s"} à attribuer.
-      </p>
-      {driverError && (
-        <p role="alert" className="mb-2 text-sm text-destructive">
-          {driverError}
-        </p>
+    <div className="space-y-4 sm:space-y-5">
+      <section aria-label="Indicateurs du jour" className="grid grid-cols-3 gap-2 sm:gap-3">
+        <article className="min-w-0 rounded-2xl border border-border bg-card p-3 shadow-soft sm:rounded-3xl sm:p-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary sm:size-10"><ShoppingBag aria-hidden="true" className="size-5" /></span>
+            <p className="min-w-0 text-[11px] font-semibold leading-tight text-muted-foreground sm:text-sm">Commandes du jour</p>
+          </div>
+          <p className="mt-3 truncate text-xl font-extrabold sm:text-2xl">{dashboard ? dashboard.todayOrderCount : "—"}</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground sm:text-xs">Aujourd’hui</p>
+        </article>
+        <article className="min-w-0 rounded-2xl border border-border bg-card p-3 shadow-soft sm:rounded-3xl sm:p-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-success/10 text-success sm:size-10"><Bike aria-hidden="true" className="size-5" /></span>
+            <p className="min-w-0 text-[11px] font-semibold leading-tight text-muted-foreground sm:text-sm">Livreurs actifs</p>
+          </div>
+          <p className="mt-3 truncate text-xl font-extrabold sm:text-2xl">{dashboard ? dashboard.onlineDriverCount : "—"}</p>
+          <p className="mt-0.5 truncate text-[11px] font-semibold text-success sm:text-xs">{dashboard ? `${dashboard.onlineDriverCount} en ligne` : "En direct"}</p>
+        </article>
+        <article className="min-w-0 rounded-2xl border border-border bg-card p-3 shadow-soft sm:rounded-3xl sm:p-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary sm:size-10"><Wallet aria-hidden="true" className="size-5" /></span>
+            <p className="min-w-0 text-[11px] font-semibold leading-tight text-muted-foreground sm:text-sm">Chiffre d’affaires</p>
+          </div>
+          <p className="mt-3 break-words text-[12px] font-extrabold leading-tight sm:text-xl">{dashboard ? money(dashboard.todayRevenue) : "—"}</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground sm:text-xs">Ventes du jour</p>
+        </article>
+      </section>
+
+      {(dashboardError || driverError || ordersError) && (
+        <div role="alert" className="rounded-2xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+          {ordersError || dashboardError || driverError}
+        </div>
       )}
-      {ordersError && (
-        <p role="alert" className="mb-2 text-sm text-destructive">
-          {ordersError}
-        </p>
-      )}
-      {orders.length > 0 && <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Seul l’administrateur peut annuler une commande en cours. Les commandes terminées restent dans l’historique.</p>}
-      {loading && <p className="text-sm text-muted-foreground">Chargement des commandes…</p>}
-      {!loading && orders.length === 0 && !ordersError && (
-        <p className="text-sm text-muted-foreground">Aucune commande en cours.</p>
-      )}
-      {orders.map((order) => {
-        const canAssign = order.status === "nouvelle" && !order.driver_code;
-        return (
-          <div key={order.id} className="border-b py-3 last:border-0">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <p className="font-semibold">{order.ref} · {order.client_name}</p>
-                <p className="text-xs text-muted-foreground">
-                  {kindLabels[order.kind] ?? order.kind} · Lancée le{" "}
-                  {new Date(order.created_at).toLocaleString("fr-FR")}
-                </p>
+
+      <section aria-label="Commandes" className="rounded-3xl border border-border bg-card p-4 shadow-soft sm:p-6">
+        <div role="tablist" aria-label="Filtrer les commandes" className="grid grid-cols-3 gap-2 rounded-2xl bg-secondary/70 p-1.5">
+          {tabs.map((tab) => {
+            const active = selectedTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSelectedTab(tab.id)}
+                className={`flex min-h-11 min-w-0 items-center justify-center gap-1 rounded-full px-1 py-2 text-[10px] font-bold transition-colors sm:min-h-12 sm:gap-2 sm:px-4 sm:text-sm ${active ? "bg-primary text-primary-foreground shadow-sm" : "bg-transparent text-foreground hover:bg-card"}`}
+              >
+                <span className="truncate">{tab.label}</span>
+                <span className={`shrink-0 rounded-full px-1 py-0.5 text-[10px] sm:px-2 sm:text-xs ${active ? "bg-white/20 text-white" : "bg-card text-muted-foreground"}`}>{tab.count}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div role="tabpanel" className="mt-4 space-y-3">
+          {currentOrdersLoading && (
+            <div aria-live="polite" className="py-12 text-center text-sm text-muted-foreground">Chargement des commandes…</div>
+          )}
+          {!currentOrdersLoading && visibleOrders.length === 0 && (
+            <div className="flex min-h-60 flex-col items-center justify-center px-4 py-10 text-center">
+              <span className="grid size-16 place-items-center rounded-full bg-primary/10 text-primary"><Bike aria-hidden="true" className="size-8" /></span>
+              <h2 className="mt-4 text-base font-bold sm:text-lg">{emptyTitle}</h2>
+              <p className="mt-1 max-w-md text-sm leading-relaxed text-muted-foreground">Tout est calme pour le moment. Les nouvelles commandes apparaîtront ici en temps réel.</p>
+            </div>
+          )}
+          {visibleOrders.map((order) => {
+            const canAssign = selectedTab === "assign" && order.status === "nouvelle" && !order.driver_code;
+            const status = statusLabels[order.status] ?? order.status.replaceAll("_", " ");
+            const merchantName = order.restaurant_name || kindLabels[order.kind] || order.kind;
+            const merchantCategory = businessSpecialtyLabel(order.business_specialty)
+              ?? businessCategoryLabel(order.business_category)
+              ?? restaurantCategoryLabel(order.categorie_restaurant);
+            const statusStyle = order.status === "annulee"
+              ? "bg-destructive/10 text-destructive"
+              : order.status === "payee" || order.status === "livree"
+                ? "bg-success/10 text-success"
+                : "bg-primary/10 text-primary";
+            return (
+              <article key={order.id} className="rounded-2xl border border-border bg-background/80 p-3 sm:p-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="break-all text-sm font-extrabold sm:text-base">{order.ref}</p>
+                    <p className="mt-0.5 truncate text-sm font-semibold">{merchantName}{merchantCategory ? <span className="font-normal text-muted-foreground"> · {merchantCategory}</span> : null}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">Client : {order.client_name}</p>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold sm:text-xs ${statusStyle}`}>{status}{order.status === "annulee" && order.motif_annulation ? ` · ${order.motif_annulation}` : ""}</span>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border/70 pt-3 text-xs sm:text-sm">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"><MapPin aria-hidden="true" className="size-4 shrink-0 text-primary" /><span className="truncate">{order.delivery_quartier || order.address || "Quartier à confirmer"}</span></span>
+                  <span className="font-extrabold">{money(order.goods + order.fee)}</span>
+                </div>
+                {order.driver_name && <p className="mt-2 text-xs text-muted-foreground">Livreur : <span className="font-semibold text-foreground">{order.driver_name}</span></p>}
+                {canAssign && (
+                  <Button className="mt-3 min-h-11 w-full sm:w-auto" disabled={drivers.length === 0 || assigning !== null} onClick={() => setAssignmentOrderId(order.id)}>
+                    <Bike aria-hidden="true" className="size-4" />Attribuer un livreur
+                  </Button>
+                )}
+                {canAssign && drivers.length === 0 && !driverError && <p className="mt-2 text-xs text-muted-foreground">Aucun livreur en ligne pour le moment.</p>}
+                {order.driver_code && selectedTab !== "completed" && (
+                  <details className="mt-3 rounded-xl border border-border bg-card p-3">
+                    <summary className="cursor-pointer text-xs font-semibold">Suivi GPS · {order.gps_tracking_enabled ? "activé" : "désactivé"}</summary>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs text-muted-foreground">Position du livreur et itinéraire de livraison</p>
+                      <Button size="sm" variant="outline" disabled={gpsBusy === order.id} onClick={() => void toggleGps(order)}>
+                        {gpsBusy === order.id ? "Mise à jour…" : order.gps_tracking_enabled ? "Arrêter le GPS" : "Activer le GPS"}
+                      </Button>
+                    </div>
+                    <OrderGpsMap order={{
+                      address: order.address,
+                      lat: order.lat,
+                      lng: order.lng,
+                      gpsTrackingEnabled: order.gps_tracking_enabled,
+                      driverLat: order.driver_lat,
+                      driverLng: order.driver_lng,
+                      driverLocationUpdatedAt: order.driver_location_updated_at,
+                      gpsTrack: order.gps_track.map((point) => ({ lat: point.lat, lng: point.lng, capturedAt: point.captured_at })),
+                    }} />
+                  </details>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </section>
+
+      <Dialog open={!!selectedAssignmentOrder} onOpenChange={(open) => {
+        if (!open) {
+          setAssignmentOrderId(null);
+          if (assignmentOrderId) setSelected((current) => {
+            const next = { ...current };
+            delete next[assignmentOrderId];
+            return next;
+          });
+        }
+      }}>
+        <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto">
+          <DialogTitle>Attribuer un livreur</DialogTitle>
+          <DialogDescription>
+            {selectedAssignmentOrder ? `Choisissez un livreur actuellement en ligne pour ${selectedAssignmentOrder.ref}.` : "Sélectionnez une commande à attribuer."}
+          </DialogDescription>
+          {selectedAssignmentOrder && (
+            <div className="space-y-4 pt-2">
+              <div className="rounded-2xl bg-secondary/70 p-3 text-sm">
+                <p className="font-bold">{selectedAssignmentOrder.restaurant_name || kindLabels[selectedAssignmentOrder.kind] || selectedAssignmentOrder.kind}</p>
+                <p className="mt-1 text-muted-foreground">{selectedAssignmentOrder.delivery_quartier || selectedAssignmentOrder.address || "Quartier à confirmer"}</p>
               </div>
-              <div className="flex items-center gap-2">
-                <span className="rounded-full bg-muted px-3 py-1 text-xs font-semibold">
-                  {statusLabels[order.status] ?? order.status.replaceAll("_", " ")}
-                </span>
-                <Button
-                  size="sm"
-                  variant="destructive"
-                  disabled={cancelling !== null || assigning !== null}
-                  onClick={() => void cancelOrder(order)}
-                  aria-label={`Annuler la commande ${order.ref}`}
-                >
-                  {cancelling === order.id ? "Annulation…" : "Annuler"}
+              {drivers.length > 0 ? (
+                <label className="block space-y-1.5 text-sm font-semibold">
+                  Livreur en ligne
+                  <select
+                    aria-label={`Livreur pour ${selectedAssignmentOrder.ref}`}
+                    value={selected[selectedAssignmentOrder.id] ?? ""}
+                    onChange={(event) => setSelected((current) => ({ ...current, [selectedAssignmentOrder.id]: event.target.value }))}
+                    className="min-h-12 w-full rounded-2xl border border-border bg-background px-3 text-sm font-normal"
+                  >
+                    <option value="">Choisir un livreur</option>
+                    {drivers.map((driver) => <option key={driver.code} value={driver.code}>{driver.name}</option>)}
+                  </select>
+                </label>
+              ) : <p className="rounded-xl bg-muted p-3 text-sm text-muted-foreground">Aucun livreur actif n’est disponible. Réessayez dès qu’un livreur se met en ligne.</p>}
+              {driverError && <p role="alert" className="text-sm text-destructive">{driverError}</p>}
+              <div className="grid grid-cols-2 gap-2">
+                <Button variant="outline" className="min-h-11" disabled={assigning !== null} onClick={() => setAssignmentOrderId(null)}>Annuler</Button>
+                <Button className="min-h-11" disabled={!selected[selectedAssignmentOrder.id] || assigning !== null} onClick={() => void submit(selectedAssignmentOrder)}>
+                  {assigning === selectedAssignmentOrder.id ? "Attribution…" : "Confirmer l’attribution"}
                 </Button>
               </div>
             </div>
-            {order.driver_name && (
-              <p className="mt-2 text-sm">Livreur : <span className="font-semibold">{order.driver_name}</span></p>
-            )}
-            {order.driver_code && (
-              <div className="mt-2 rounded-xl bg-muted p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold">Suivi GPS : {order.gps_tracking_enabled ? "activé" : "désactivé"}</p>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={gpsBusy === order.id}
-                    onClick={() => void toggleGps(order)}
-                  >
-                    {gpsBusy === order.id ? "…" : order.gps_tracking_enabled ? "Arrêter" : "Activer"}
-                  </Button>
-                </div>
-                <OrderGpsMap order={{
-                  address: order.address,
-                  lat: order.lat,
-                  lng: order.lng,
-                  gpsTrackingEnabled: order.gps_tracking_enabled,
-                  driverLat: order.driver_lat,
-                  driverLng: order.driver_lng,
-                  driverLocationUpdatedAt: order.driver_location_updated_at,
-                  gpsTrack: order.gps_track.map((point) => ({ lat: point.lat, lng: point.lng, capturedAt: point.captured_at })),
-                }} />
-              </div>
-            )}
-            {canAssign && (
-              <div className="mt-2 flex gap-2">
-                <select
-                  aria-label={`Livreur pour ${order.ref}`}
-                  value={selected[order.id] ?? ""}
-                  onChange={(e) =>
-                    setSelected((current) => ({ ...current, [order.id]: e.target.value }))
-                  }
-                  className="min-w-0 flex-1 rounded-xl border bg-muted px-2 py-2 text-sm"
-                >
-                  <option value="">Choisir un livreur disponible</option>
-                  {drivers.map((driver) => (
-                    <option key={driver.code} value={driver.code}>{driver.name}</option>
-                  ))}
-                </select>
-                <Button
-                  disabled={!selected[order.id] || assigning !== null}
-                  onClick={() => void submit(order)}
-                >
-                  {assigning === order.id ? "Attribution…" : "Attribuer"}
-                </Button>
-              </div>
-            )}
-            {canAssign && drivers.length === 0 && !driverError && (
-              <p className="mt-2 text-xs text-muted-foreground">Aucun livreur actif disponible.</p>
-            )}
-          </div>
-        );
-      })}
-    </Card>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
   );
 }
 
