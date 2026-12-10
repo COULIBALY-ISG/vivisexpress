@@ -91,6 +91,22 @@ export function normalizeNeighborhood(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLocaleLowerCase("fr");
 }
 
+export function straightLineDistanceKm(
+  from: { lat: number | null | undefined; lng: number | null | undefined },
+  to: { lat: number | null | undefined; lng: number | null | undefined },
+) {
+  if (from.lat == null || from.lng == null || to.lat == null || to.lng == null) return 0;
+  const toRadians = (degrees: number) => degrees * Math.PI / 180;
+  const latitudeDelta = toRadians(to.lat - from.lat);
+  const longitudeDelta = toRadians(to.lng - from.lng);
+  const fromLatitude = toRadians(from.lat);
+  const toLatitude = toRadians(to.lat);
+  const haversine = Math.sin(latitudeDelta / 2) ** 2
+    + Math.cos(fromLatitude) * Math.cos(toLatitude) * Math.sin(longitudeDelta / 2) ** 2;
+  const angle = 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(Math.max(0, 1 - haversine)));
+  return Math.round(6371.0088 * angle * 100) / 100;
+}
+
 export function calculateDeliveryRate(
   rule: DeliveryZoneRate,
   input: { distanceKm: number; night: boolean; difficultAccess: boolean },

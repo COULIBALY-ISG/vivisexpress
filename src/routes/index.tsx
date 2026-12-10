@@ -11,6 +11,7 @@ import {
   getAdminCommandDashboard,
   createOrder,
   createParcel,
+  confirmParcelDeliveryStep,
   createPurchaseOrder,
   issueInvoice,
   listOrders,
@@ -179,8 +180,18 @@ function requestErrorMessage(reason: unknown, fallback: string) {
   return message;
 }
 
+function createClientRequestKey() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (character) => {
+    const random = Math.floor(Math.random() * 16);
+    return (character === "x" ? random : (random & 0x3) | 0x8).toString(16);
+  });
+}
+
 function useStore() {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersLoaded, setOrdersLoaded] = useState(false);
+  const [orderSyncError, setOrderSyncError] = useState("");
   const [depots, setDepots] = useState<Depot[]>(DEPOTS);
   const [products, setProducts] = useState<Product[]>(PRODUCTS);
   const [inventoryLoading, setInventoryLoading] = useState(true);
@@ -221,7 +232,7 @@ function useStore() {
     setOrders((os) => os.map((x) => (x.id === o.id ? { ...o, status: "payee", fee } : x)));
   };
 
-  return { products, setProducts, inventoryLoading, setInventoryLoading, inventoryError, setInventoryError, orders, setOrders, depots, setDepots, tiers, setTiers, driverShare, setDriverShare, ledger, setLedger, alerts, setAlerts, confirmWave };
+  return { products, setProducts, inventoryLoading, setInventoryLoading, inventoryError, setInventoryError, orders, setOrders, ordersLoaded, setOrdersLoaded, orderSyncError, setOrderSyncError, depots, setDepots, tiers, setTiers, driverShare, setDriverShare, ledger, setLedger, alerts, setAlerts, confirmWave };
 }
 
 function App() {
@@ -1174,11 +1185,13 @@ function RestaurantBrowse({
   const [pricingClock, setPricingClock] = useState(() => new Date());
   const deliveryAtNight = isNightDelivery(pricingClock);
   const [deliveryQuote, setDeliveryQuote] = useState<DeliveryRateQuote | null>(null);
+  const [deliveryQuoteKey, setDeliveryQuoteKey] = useState("");
   const [deliveryQuoteBusy, setDeliveryQuoteBusy] = useState(false);
   const [deliveryQuoteError, setDeliveryQuoteError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [menuError, setMenuError] = useState("");
   const [busy, setBusy] = useState(false);
+  const orderRequestKey = useRef<{ signature: string; key: string } | null>(null);
   const menuRails = useRef<Record<string, HTMLDivElement | null>>({});
   const showcaseRail = useRef<HTMLDivElement | null>(null);
   const ownRestaurantMode = ownRestaurant !== undefined;
@@ -1375,34 +1388,46 @@ function RestaurantBrowse({
   const matchingDeliveryNeighborhood = deliveryNeighborhoods.find(
     (entry) => normalizeNeighborhood(entry.quartier) === normalizeNeighborhood(neighborhood),
   ) ?? null;
-  const parsedDistanceKm = 0;
+  const currentDeliveryQuoteKey = [
+    selected?.id ?? "",
+    matchingDeliveryNeighborhood?.quartier ?? "",
+    position ? `${position.lat},${position.lng}` : "no-gps",
+    deliveryAtNight ? "night" : "day",
+  ].join("|");
   const deliveryQuoteMatches = Boolean(deliveryQuote && matchingDeliveryNeighborhood
     && normalizeNeighborhood(deliveryQuote.quartier) === normalizeNeighborhood(matchingDeliveryNeighborhood.quartier)
-    && deliveryQuote.distanceKm === parsedDistanceKm
+    && deliveryQuoteKey === currentDeliveryQuoteKey
     && deliveryQuote.night === deliveryAtNight
     && deliveryQuote.difficultAccess === (matchingDeliveryNeighborhood.accessibility_surcharge > 0));
   useEffect(() => {
     setDeliveryQuote(null);
+    setDeliveryQuoteKey("");
     setDeliveryQuoteError("");
-    if (!code || !matchingDeliveryNeighborhood) {
+    if (!code || !selected || !matchingDeliveryNeighborhood) {
       setDeliveryQuoteBusy(false);
       return;
     }
     let active = true;
+    const requestKey = currentDeliveryQuoteKey;
     const timer = window.setTimeout(() => {
       setDeliveryQuoteBusy(true);
       void quoteDelivery({ data: {
         code,
+        restaurantId: selected.id,
         quartier: matchingDeliveryNeighborhood.quartier,
-        distanceKm: parsedDistanceKm,
+        lat: position?.lat ?? null,
+        lng: position?.lng ?? null,
       } }).then((quote) => {
-        if (active) setDeliveryQuote(quote);
+        if (active) {
+          setDeliveryQuote(quote);
+          setDeliveryQuoteKey(requestKey);
+        }
       }).catch((reason) => {
         if (active) setDeliveryQuoteError(reason instanceof Error ? reason.message : "Calcul du tarif impossible.");
       }).finally(() => { if (active) setDeliveryQuoteBusy(false); });
     }, 250);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [code, matchingDeliveryNeighborhood, parsedDistanceKm, deliveryAtNight, quoteDelivery]);
+  }, [code, currentDeliveryQuoteKey, matchingDeliveryNeighborhood, position?.lat, position?.lng, quoteDelivery, selected]);
   const delivery = ownRestaurantMode
     ? deliveryQuoteMatches ? deliveryQuote!.fee : customDeliveryFee === ""
       ? deliveryFeeChoice
@@ -1421,7 +1446,7 @@ function RestaurantBrowse({
   const checkoutDisabled = busy || !selected?.ouvert || deliveryFeeInvalid || !deliveryNeighborhoodsLoaded
     || !!deliveryNeighborhoodLoadError || deliveryQuotePending || !neighborhood.trim()
     || !address.trim() || !phone.trim()
-    || (!ownRestaurantMode && paymentTiming === "prepayes" && (!directPaymentAvailable || paymentReference.trim().length < 2));
+    || (!ownRestaurantMode && paymentTiming === "prepayes" && !directPaymentAvailable);
   const featuredDishes = menu.dishes.filter((dish) => dish.mis_en_avant);
   const menuCategoryById = new Map(menu.categories.map((category) => [category.id, category.nom]));
   const categorizedMenuSections: RestaurantMenuSection[] = RESTAURANT_MENU_CATEGORY_GROUPS.flatMap((group) => {
@@ -1617,41 +1642,42 @@ function RestaurantBrowse({
         toast.error("Le restaurant n'a pas configuré de paiement mobile direct");
         return;
       }
-      if (paymentReference.trim().length < 2) {
-        toast.error("Saisissez la référence du transfert effectué au restaurant");
-        return;
-      }
     }
+    const requestData = {
+      code,
+      restaurantId: selected.id,
+      address: deliveryAddress,
+      deliveryContact: phone,
+      paiementMode: ownRestaurantMode ? "livraison" as const : paymentTiming,
+      paymentMethod: ownRestaurantMode
+        ? "especes" as const
+        : paymentTiming === "prepayes"
+          ? directPaymentMethod ?? "wave" as const
+          : deliveryPaymentMethod,
+      ...(paymentTiming === "prepayes" && !ownRestaurantMode && paymentReference.trim()
+        ? { paymentReference: paymentReference.trim() }
+        : {}),
+      ...(matchingDeliveryNeighborhood && deliveryQuoteMatches ? {
+        deliveryPricing: { quartier: matchingDeliveryNeighborhood.quartier },
+      } : ownRestaurantMode ? { deliveryFee: delivery } : {}),
+      lat: position?.lat ?? null,
+      lng: position?.lng ?? null,
+      lines: menu.dishes.filter((dish) => cart[dish.id]).map((dish) => ({
+        platId: dish.id, quantity: cart[dish.id], optionIds: selectedOptions[dish.id] ?? [], note: "",
+      })),
+    };
+    const signature = JSON.stringify(requestData);
+    const requestKey = orderRequestKey.current?.signature === signature
+      ? orderRequestKey.current.key
+      : createClientRequestKey();
+    orderRequestKey.current = { signature, key: requestKey };
     setBusy(true);
     try {
-      await create({ data: {
-        code,
-        restaurantId: selected.id,
-        address: deliveryAddress,
-        deliveryContact: phone,
-        paiementMode: ownRestaurantMode ? "livraison" : paymentTiming,
-        paymentMethod: ownRestaurantMode
-          ? "especes"
-          : paymentTiming === "prepayes"
-            ? directPaymentMethod ?? "wave"
-            : deliveryPaymentMethod,
-        ...(paymentTiming === "prepayes" && !ownRestaurantMode
-          ? { paymentReference: paymentReference.trim() }
-          : {}),
-        ...(matchingDeliveryNeighborhood && deliveryQuoteMatches ? {
-          deliveryPricing: {
-            quartier: matchingDeliveryNeighborhood.quartier,
-            distanceKm: parsedDistanceKm,
-          },
-        } : ownRestaurantMode ? { deliveryFee: delivery } : {}),
-        lat: position?.lat ?? null, lng: position?.lng ?? null,
-        lines: menu.dishes.filter((dish) => cart[dish.id]).map((dish) => ({
-          platId: dish.id, quantity: cart[dish.id], optionIds: selectedOptions[dish.id] ?? [], note: "",
-        })),
-      } });
+      await create({ data: { ...requestData, requestKey } });
       setCart({});
       setSelectedOptions({});
       setPaymentReference("");
+      orderRequestKey.current = null;
       setCheckoutOpen(false);
       toast.success("Commande restaurant envoyée");
       done();
@@ -2242,6 +2268,7 @@ function RestaurantBrowse({
                         {(matchingDeliveryNeighborhood.night_surcharge > 0 || matchingDeliveryNeighborhood.accessibility_surcharge > 0) && (
                           <p className="mt-1">La majoration de nuit ou d’accès difficile est calculée automatiquement.</p>
                         )}
+                        <p className="mt-1">Le supplément kilométrique utilise les positions GPS disponibles; sans GPS complet, seul le tarif de zone s’applique.</p>
                       </>
                     ) : <p>Choisissez un quartier pour calculer les frais de livraison.</p>}
                   </div>
@@ -2312,23 +2339,23 @@ function RestaurantBrowse({
                         ))}
                       </div>
                       <p className="text-xs text-muted-foreground">Remettez le montant au livreur, qui confirmera l’encaissement.</p>
-                      {deliveryPaymentMethod === "wave" && <p className="text-xs text-muted-foreground">Le livreur affichera le QR Wave et enregistrera la référence après vérification.</p>}
+                      {deliveryPaymentMethod === "wave" && <p className="text-xs text-muted-foreground">Le livreur vérifiera le paiement Wave; la référence est facultative.</p>}
                     </div>
                   ) : (
                     <div className="space-y-2 rounded-xl border bg-card p-3 text-sm">
                       <p className="font-semibold">Transférez au restaurant par {directPaymentMethod ? PAYMENT_METHOD_LABELS[directPaymentMethod] : "Mobile Money"}</p>
                       <p className="font-mono font-bold">{selected.mobile_money_numero}</p>
                       <label className="block text-xs font-semibold text-muted-foreground">
-                        {directPaymentMethod === "wave" ? "Référence Wave" : "Référence du paiement"}
+                        {directPaymentMethod === "wave" ? "Référence Wave (facultative)" : "Référence du paiement (facultative)"}
                         <input
                           value={paymentReference}
                           onChange={(event) => setPaymentReference(event.target.value)}
                           maxLength={100}
-                          placeholder="Saisissez la référence reçue"
+                          placeholder="Facultatif"
                           className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground"
                         />
                       </label>
-                      <p className="text-xs text-muted-foreground">Le restaurant vérifiera la référence avant de préparer la commande.</p>
+                      <p className="text-xs text-muted-foreground">Le restaurant vérifiera le transfert avant de préparer la commande. La référence est facultative.</p>
                     </div>
                   )}
                   {!directPaymentAvailable && <p className="text-xs text-muted-foreground">Le paiement au restaurant n’est pas configuré. Vous pouvez payer à la livraison.</p>}
@@ -3791,10 +3818,10 @@ function RestaurantDesk({
                   )}
                   {role === "restaurateur" && o.paiement_mode === "prepayes" && o.paiement_statut !== "payes" && (
                     <div className="rounded-xl bg-muted p-3">
-                      <p className="text-xs font-semibold">{o.payment_method === "wave" ? "Référence Wave" : "Référence du transfert"}</p>
-                      <p className="mt-1 break-all font-mono text-sm">{o.payment_reference || "Référence manquante"}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">Vérifiez le transfert dans votre compte avant de confirmer.</p>
-                      <Button disabled={!!busy || !o.payment_reference} onClick={() => void confirmPayment(o.id)} className="mt-2 w-full">{busy === `payment:${o.id}` ? "Confirmation…" : "Confirmer le paiement reçu"}</Button>
+                      <p className="text-xs font-semibold">{o.payment_method === "wave" ? "Référence Wave (facultative)" : "Référence du transfert (facultative)"}</p>
+                      <p className="mt-1 break-all font-mono text-sm">{o.payment_reference || "Aucune référence fournie"}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">Vérifiez le transfert dans votre compte avant de confirmer, même si aucune référence n’a été saisie.</p>
+                      <Button disabled={!!busy} onClick={() => void confirmPayment(o.id)} className="mt-2 w-full">{busy === `payment:${o.id}` ? "Confirmation…" : "Confirmer le paiement reçu"}</Button>
                     </div>
                   )}
                   {o.statut_preparation === "recue" && (
@@ -5206,7 +5233,8 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     mode: row.mode === "bloquee" ? "bloquee" : "modifiable",
     status: row.status === "bon" ? "bon"
       : ["nouvelle", "restaurant_recue"].includes(row.status) ? "en_attente"
-      : ["acceptee", "chauffeur_assigne", "retiree", "livree"].includes(row.status) ? "en_livraison"
+      : row.status === "livree" ? "livree"
+      : ["acceptee", "chauffeur_assigne", "retiree"].includes(row.status) ? "en_livraison"
       : row.status === "annulee" ? "annulee" : "payee",
     rawStatus: row.status,
     cancelReason: row.motif_annulation,
@@ -5226,7 +5254,7 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     ...(row.restaurantReviews ? { restaurantReviews: row.restaurantReviews } : {}),
     restaurantStatus: row.statut_preparation,
     restaurantDeliveredAt: row.restaurant_delivered_at,
-    deliveredAt: row.deliveredAt,
+    deliveredAt: row.delivered_at ?? row.deliveredAt,
     receivedAt: row.created_at,
     readyAt: row.heure_prete,
     pickedUpAt: row.heure_retrait,
@@ -5539,8 +5567,15 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     return () => clearInterval(timer);
   }, [user.code]);
   const refresh = () => list({ data: { code: user.code } })
-    .then((rows) => store.setOrders(rows.map(mapListedOrder)))
-    .catch(() => {});
+    .then((rows) => {
+      store.setOrders(rows.map(mapListedOrder));
+      store.setOrderSyncError("");
+      store.setOrdersLoaded(true);
+    })
+    .catch((error) => {
+      store.setOrderSyncError(requestErrorMessage(error, "Impossible d’actualiser vos commandes."));
+      store.setOrdersLoaded(true);
+    });
   useEffect(() => { refresh(); const t = setInterval(refresh, ["livreur", "restaurateur", "restaurateur_equipe"].includes(user.role) ? 3000 : ["admin", "client"].includes(user.role) ? 5000 : 10000); return () => clearInterval(t); }, []);
   useEffect(() => {
     const storageKey = `vivis-order-events-seen:${user.code}`;
@@ -5918,7 +5953,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 </section>
               )}
             </div>
-            {!compactHeaderIdentity && user.role !== "admin" && <button onClick={onLogout} aria-label="Déconnexion" className="grid min-h-11 min-w-11 place-items-center rounded-full hover:bg-hero-foreground/10"><LogOut className="size-5" /></button>}
+            {!compactHeaderIdentity && <button type="button" onClick={onLogout} aria-label="Déconnexion" title="Déconnexion" className="grid min-h-11 min-w-11 place-items-center rounded-full hover:bg-hero-foreground/10"><LogOut className="size-5" /></button>}
           </div>
         </div>
         {user.role === "livreur" && (
@@ -6763,7 +6798,7 @@ function Invoices({ store }: { store: Store }) {
 }
 
 const Status = ({ s }: { s: Order["status"] }) => {
-  const m = { bon: ["Bon envoyé", "bg-muted text-muted-foreground border"], en_attente: ["Nouvelle", "bg-secondary text-secondary-foreground"], en_livraison: ["En livraison", "bg-accent text-accent-foreground"], payee: ["Payée", "bg-success text-success-foreground"], annulee: ["Annulée", "bg-destructive/10 text-destructive"] }[s];
+  const m = { bon: ["Bon envoyé", "bg-muted text-muted-foreground border"], en_attente: ["Nouvelle", "bg-secondary text-secondary-foreground"], en_livraison: ["En livraison", "bg-accent text-accent-foreground"], livree: ["Livrée", "bg-success/10 text-success"], payee: ["Payée", "bg-success text-success-foreground"], annulee: ["Annulée", "bg-destructive/10 text-destructive"] }[s];
   return <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${m[1]}`}>{m[0]}</span>;
 };
 
@@ -7263,8 +7298,10 @@ function Where({ o }: { o: Order }) {
 function Delivery({ order, store, session, back }: { order: Order; store: Store; session: Session; back: () => void }) {
   const pay = useServerFn(markPaid);
   const confirmStep = useServerFn(confirmRestaurantDeliveryStep);
+  const confirmParcelStep = useServerFn(confirmParcelDeliveryStep);
   const [lines, setLines] = useState(order.lines);
   const [paymentReference, setPaymentReference] = useState("");
+  const [paymentBusy, setPaymentBusy] = useState(false);
   const [paymentMethodChoice, setPaymentMethodChoice] = useState<PaymentMethod>(
     order.paymentMethod === "wave" || order.paymentMethod === "especes" ? order.paymentMethod : "especes",
   );
@@ -7281,6 +7318,7 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
     : currentSplit;
   const editable = order.mode === "modifiable" && order.status !== "payee";
   const restaurantOrder = order.kind === "restaurant";
+  const parcelOrder = order.kind === "colis";
   const directPaymentAtRestaurant = restaurantOrder
     && order.paymentMode === "prepayes"
     && order.paymentMethod != null;
@@ -7298,6 +7336,17 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
       } });
       await session.refresh();
       toast.success(action === "retiree" ? "Retrait confirmé" : "Livraison confirmée");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Confirmation impossible");
+    } finally { setStepBusy(false); }
+  };
+  const runParcelStep = async (action: "retiree" | "livree") => {
+    if (!order.dbId) return;
+    setStepBusy(true);
+    try {
+      await confirmParcelStep({ data: { code: session.code, orderId: order.dbId, action } });
+      await session.refresh();
+      toast.success(action === "retiree" ? "Ramassage confirmé" : "Livraison du colis confirmée");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Confirmation impossible");
     } finally { setStepBusy(false); }
@@ -7344,12 +7393,29 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
           </Button>
         </Card>
       )}
+      {parcelOrder && order.rawStatus === "acceptee" && (
+        <Card title="Ramassage du colis">
+          <p className="mb-3 text-sm">Confirmez la prise en charge du colis au point de ramassage.</p>
+          <Button disabled={stepBusy} onClick={() => runParcelStep("retiree")} className="w-full">
+            {stepBusy ? "Confirmation…" : "Confirmer le ramassage"}
+          </Button>
+        </Card>
+      )}
+      {parcelOrder && order.rawStatus === "retiree" && (
+        <Card title="Remise au destinataire">
+          <p className="mb-3 text-sm">Confirmez la remise du colis au destinataire avant d’enregistrer le paiement.</p>
+          <Button disabled={stepBusy} onClick={() => runParcelStep("livree")} className="w-full">
+            {stepBusy ? "Confirmation…" : "Confirmer la livraison"}
+          </Button>
+        </Card>
+      )}
       {order.status === "payee" ? (
         <Card>
           <p className="flex items-center gap-2 font-bold text-success"><CheckCircle2 /> Paiement enregistré à {order.paidAt} · portefeuilles crédités</p>
           {restaurantOrder && <p className="mt-2 text-sm">Livreur : {fcfa(s.driver)} · Restaurant : {fcfa(order.restaurantNet ?? 0)} · VIVIS : {fcfa(s.vivis + (order.restaurantCommission ?? 0))}</p>}
         </Card>
-      ) : restaurantOrder && order.restaurantStatus !== "livree" ? null : directPaymentAtRestaurant ? (
+      ) : restaurantOrder && order.restaurantStatus !== "livree" ? null
+      : parcelOrder && order.rawStatus !== "livree" ? null : directPaymentAtRestaurant ? (
         <Card title="Paiement déjà effectué au restaurant">
           <p className="text-sm">Le restaurant a confirmé le paiement. Aucun paiement ne doit être encaissé à la livraison.</p>
         </Card>
@@ -7357,9 +7423,9 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
         <Card>
           <p className="font-bold">Confirmer le paiement reçu</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {restaurantOrder ? "Choisissez le moyen utilisé par le client et confirmez après réception." : "Vérifiez le transfert Wave ou l'encaissement en espèces avant de confirmer."}
+            {restaurantOrder ? "Choisissez le moyen utilisé par le client et confirmez après réception." : parcelOrder ? "Le destinataire paie à la livraison. Choisissez le moyen reçu et confirmez l’encaissement." : "Vérifiez le transfert Wave ou l'encaissement en espèces avant de confirmer."}
           </p>
-          {restaurantOrder && (
+          {(restaurantOrder || parcelOrder) && (
             <>
               {!order.paymentMethod && (
                 <div className="mt-3 grid grid-cols-2 gap-2">
@@ -7374,26 +7440,29 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
               )}
               {deliveryPaymentMethod === "wave" ? (
                 <>
-                  <p className="mt-3 text-sm">Le client règle le total exact de <b>{fcfa(goods + fee)}</b> par Wave.</p>
-                  <img src="/wave-qr.png" alt="QR code Wave VIVIS pour régler la commande" width={280} height={280} className="mx-auto my-3 aspect-square w-56 rounded-xl border bg-white object-contain p-2" />
-                  <label htmlFor="restaurant-wave-reference" className="mt-2 block text-xs font-semibold">Référence Wave du paiement</label>
-                  <input id="restaurant-wave-reference" value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} maxLength={100}
-                    placeholder="Saisir la référence Wave" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5" />
+                  <p className="mt-3 text-sm">{parcelOrder ? "Le destinataire remet" : "Le client règle"} le total exact de <b>{fcfa(goods + fee)}</b> par Wave.</p>
+                  {restaurantOrder && <img src="/wave-qr.png" alt="QR code Wave VIVIS pour régler la commande" width={280} height={280} className="mx-auto my-3 aspect-square w-56 rounded-xl border bg-white object-contain p-2" />}
+                  <label htmlFor="delivery-wave-reference" className="mt-2 block text-xs font-semibold">Référence Wave (facultative)</label>
+                  <input id="delivery-wave-reference" value={paymentReference} onChange={(e) => setPaymentReference(e.target.value)} maxLength={100}
+                    placeholder="Ajouter une référence si disponible" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5" />
                 </>
               ) : (
                 <p className="mt-3 rounded-xl bg-muted p-3 text-sm">Confirmez après avoir reçu <b>{fcfa(goods + fee)}</b> en espèces.</p>
               )}
             </>
           )}
-          <Button disabled={restaurantOrder && deliveryPaymentMethod === "wave" && paymentReference.trim().length < 2}
+          <Button disabled={paymentBusy}
             onClick={async () => {
               if (!order.dbId) return;
+              setPaymentBusy(true);
               try {
                 const payment = await pay({ data: {
                   code: session.code,
                   id: order.dbId,
-                  ...(restaurantOrder ? { paymentMethod: deliveryPaymentMethod as "especes" | "wave" } : {}),
-                  ...(restaurantOrder && deliveryPaymentMethod === "wave" ? { paymentReference: paymentReference.trim() } : {}),
+                  ...((restaurantOrder || parcelOrder) ? { paymentMethod: deliveryPaymentMethod as "especes" | "wave" } : {}),
+                  ...((restaurantOrder || parcelOrder) && deliveryPaymentMethod === "wave" && paymentReference.trim()
+                    ? { paymentReference: paymentReference.trim() }
+                    : {}),
                 } });
                 if (!payment.ok) throw new Error("La commande a changé. Actualisez-la avant de confirmer le paiement.");
                 store.confirmWave({
@@ -7404,12 +7473,14 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
                   ...(payment.vivisDeliveryEarning !== undefined ? { vivisDeliveryEarning: payment.vivisDeliveryEarning } : {}),
                   ...(payment.distributorEarning !== undefined ? { distributorEarning: payment.distributorEarning } : {}),
                   ...(payment.driverSharePercent !== undefined ? { driverSharePercent: payment.driverSharePercent } : {}),
-                  ...(restaurantOrder
+                  ...((restaurantOrder || parcelOrder)
                     ? {
-                        restaurantCommission: payment.restaurantCommission ?? order.restaurantCommission,
-                        restaurantNet: payment.restaurantNet ?? order.restaurantNet,
+                        ...(restaurantOrder ? {
+                          restaurantCommission: payment.restaurantCommission ?? order.restaurantCommission,
+                          restaurantNet: payment.restaurantNet ?? order.restaurantNet,
+                        } : {}),
                         paymentMethod: deliveryPaymentMethod,
-                        paymentReference: deliveryPaymentMethod === "wave" ? paymentReference.trim() : null,
+                        paymentReference: deliveryPaymentMethod === "wave" && paymentReference.trim() ? paymentReference.trim() : null,
                         paymentStatus: "payes",
                       }
                     : {}),
@@ -7417,9 +7488,11 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
                 await session.refresh();
               } catch (error) {
                 toast.error(error instanceof Error ? error.message : "Paiement non enregistré");
+              } finally {
+                setPaymentBusy(false);
               }
             }} className="mt-3 w-full bg-success text-success-foreground">
-            Confirmer le paiement reçu
+            {paymentBusy ? "Enregistrement…" : "Confirmer le paiement reçu"}
           </Button>
         </Card>
       )}
@@ -8546,6 +8619,7 @@ function LaunchCourse({ session, done }: { session: Session; done: () => void })
 
 function ParcelForm({ session, done }: { session: Session; done: () => void }) {
   const create = useServerFn(createParcel);
+  const requestKey = useRef<{ signature: string; key: string } | null>(null);
   const [description, setDescription] = useState("");
   const [pickupAddress, setPickupAddress] = useState(""); const [pickupContact, setPickupContact] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState(""); const [deliveryContact, setDeliveryContact] = useState("");
@@ -8566,15 +8640,27 @@ function ParcelForm({ session, done }: { session: Session; done: () => void }) {
     if (!description.trim()) return setErr("Décrivez le colis ou la marchandise.");
     if (!pickupAddress.trim() || !pickupContact.trim()) return setErr("Indiquez le lieu de ramassage et le contact expéditeur.");
     if (!deliveryAddress.trim() || !deliveryContact.trim()) return setErr("Indiquez le lieu de livraison et le contact destinataire.");
+    const requestData = {
+      code: session.code,
+      description: description.trim(),
+      fee: finalFee,
+      pickupAddress: pickupAddress.trim(),
+      pickupContact: pickupContact.trim(),
+      deliveryAddress: deliveryAddress.trim(),
+      deliveryContact: deliveryContact.trim(),
+      lat: pos?.lat ?? null,
+      lng: pos?.lng ?? null,
+    };
+    const signature = JSON.stringify(requestData);
+    const idempotencyKey = requestKey.current?.signature === signature
+      ? requestKey.current.key
+      : createClientRequestKey();
+    requestKey.current = { signature, key: idempotencyKey };
     setBusy(true);
     try {
-      await create({ data: {
-        code: session.code, description: description.trim(), fee: finalFee,
-        pickupAddress: pickupAddress.trim(), pickupContact: pickupContact.trim(),
-        deliveryAddress: deliveryAddress.trim(), deliveryContact: deliveryContact.trim(),
-        lat: pos?.lat ?? null, lng: pos?.lng ?? null,
-      } });
+      await create({ data: { ...requestData, requestKey: idempotencyKey } });
       setDescription(""); setPickupAddress(""); setPickupContact(""); setDeliveryAddress(""); setDeliveryContact(""); setPos(null); setGeo(""); setCustom("");
+      requestKey.current = null;
       await session.refresh(); done();
     } catch (e) { setErr((e as Error).message || "Erreur, réessayez."); } finally { setBusy(false); }
   };
@@ -8958,9 +9044,15 @@ function ClientDeliveryClosureFlow({ orders, session }: { orders: Order[]; sessi
 
 function ClientTrack({ store, session }: { store: Store; session: Session }) {
   const labels = { bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course" };
+  const retry = () => { void session.refresh(); };
   return (
     <Card title="Mes commandes et livraisons">
-      {store.orders.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande pour le moment.</p>}
+      {store.orderSyncError && <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+        <span>{store.orderSyncError}</span>
+        <button onClick={retry} className="rounded-full border border-current px-3 py-1.5 font-semibold">Réessayer</button>
+      </div>}
+      {!store.ordersLoaded && store.orders.length === 0 && <p role="status" className="text-sm text-muted-foreground">Chargement de vos commandes…</p>}
+      {store.ordersLoaded && !store.orderSyncError && store.orders.length === 0 && <p className="text-sm text-muted-foreground">Aucune commande pour le moment.</p>}
       {store.orders.some((order) => ["bon", "en_attente", "en_livraison"].includes(order.status)) && (
         <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Pour demander l’annulation d’une commande en cours, appelez l’administrateur. La masquer de l’historique ne l’annule pas.</p>
       )}
@@ -8973,14 +9065,28 @@ function ClientTrack({ store, session }: { store: Store; session: Session }) {
           {o.kind === "restaurant" && paymentDescription(o.paymentMode, o.paymentMethod) && (
             <p className="mt-1 text-xs font-semibold">Mode de paiement : {paymentDescription(o.paymentMode, o.paymentMethod)}</p>
           )}
-          {o.kind === "restaurant" && o.paymentReference && (
+          {o.kind === "colis" && o.paymentMethod && (
+            <p className="mt-1 text-xs font-semibold">Paiement à la livraison : {PAYMENT_METHOD_LABELS[o.paymentMethod]}</p>
+          )}
+          {(o.kind === "restaurant" || o.kind === "colis") && o.paymentReference && (
             <p className="mt-1 text-xs text-muted-foreground">Référence du paiement : <span className="font-mono">{o.paymentReference}</span></p>
           )}
-          {o.status === "en_livraison" && o.restaurantStatus !== "livree" && <>
-            <p aria-live="polite" className="mt-3 flex items-center gap-2 rounded-xl bg-success/10 px-3 py-2 text-xs font-semibold text-success">
-              <Navigation aria-hidden="true" className="size-4 shrink-0" />
-              {o.kind === "restaurant" && o.restaurantStatus === "chauffeur_assigne" ? "Le livreur se dirige vers le restaurant…" : "Le livreur est en route vers votre adresse…"}
+          {o.kind === "colis" && o.rawStatus && (
+            <p aria-live="polite" className="mt-2 rounded-xl bg-muted px-3 py-2 text-xs font-medium">
+              {o.rawStatus === "nouvelle" ? "Votre demande attend un livreur."
+                : o.rawStatus === "acceptee" ? "Le livreur se dirige vers le point de ramassage."
+                : o.rawStatus === "retiree" ? "Le colis a été ramassé et est en route vers le destinataire."
+                : o.rawStatus === "livree" ? "Colis remis au destinataire. Paiement à confirmer."
+                : o.rawStatus === "payee" ? "Livraison et paiement terminés."
+                : o.rawStatus === "annulee" ? `Commande annulée${o.cancelReason ? ` : ${o.cancelReason}` : "."}`
+                : "Mise à jour de votre livraison."}
             </p>
+          )}
+          {o.status === "en_livraison" && o.restaurantStatus !== "livree" && <>
+            {o.kind !== "colis" && <p aria-live="polite" className="mt-3 flex items-center gap-2 rounded-xl bg-success/10 px-3 py-2 text-xs font-semibold text-success">
+                <Navigation aria-hidden="true" className="size-4 shrink-0" />
+                {o.kind === "restaurant" && o.restaurantStatus === "chauffeur_assigne" ? "Le livreur se dirige vers le restaurant…" : "Le livreur est en route vers votre adresse…"}
+            </p>}
             <OrderGpsMap order={o} collapsible />
           </>}
           {o.kind === "restaurant" && o.deliveryConfirmationCode && o.status !== "payee" && (

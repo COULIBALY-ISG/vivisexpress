@@ -5,6 +5,7 @@ import {
   DELIVERY_ZONES,
   isNightDelivery,
   normalizeNeighborhood,
+  straightLineDistanceKm,
 } from "@/lib/delivery-pricing";
 
 async function getDb() {
@@ -202,21 +203,38 @@ export const saveDeliverySurcharge = createServerFn({ method: "POST" })
 export const quoteDeliveryZoneRate = createServerFn({ method: "POST" })
   .inputValidator((input) => z.object({
     code: codeSchema,
+    restaurantId: z.string().uuid(),
     quartier: z.string().trim().min(1).max(100),
-    distanceKm: z.number().min(0).max(500),
+    lat: z.number().min(-90).max(90).nullable().optional().default(null),
+    lng: z.number().min(-180).max(180).nullable().optional().default(null),
     night: z.boolean().optional(),
     difficultAccess: z.boolean().optional().default(false),
-  }).parse(input))
+  }).refine(({ lat, lng }) => (lat === null) === (lng === null), "Coordonnées GPS incomplètes").parse(input))
   .handler(async ({ data }) => {
-    const { db } = await requireCode(data.code);
-    const { data: rows, error } = await db.from("delivery_zone_rates")
+    const me = await requireCode(data.code);
+    if (!["client", "restaurant", "restaurateur", "restaurateur_equipe"].includes(me.role)) {
+      throw new Error("Réservé aux clients et restaurants");
+    }
+    if (["restaurant", "restaurateur", "restaurateur_equipe"].includes(me.role) && me.restaurantId !== data.restaurantId) {
+      throw new Error("Vous pouvez uniquement calculer le tarif de votre restaurant");
+    }
+    const { data: restaurant, error: restaurantError } = await me.db.from("restaurants")
+      .select("latitude,longitude")
+      .eq("id", data.restaurantId)
+      .maybeSingle();
+    if (restaurantError || !restaurant) throw new Error("Impossible de vérifier la position du restaurant");
+    const distanceKm = straightLineDistanceKm(
+      { lat: restaurant.latitude, lng: restaurant.longitude },
+      { lat: data.lat, lng: data.lng },
+    );
+    const { data: rows, error } = await me.db.from("delivery_zone_rates")
       .select("quartier,zone,base_fee,included_distance_km,per_km_fee,night_surcharge,accessibility_surcharge")
       .eq("active", true);
     if (error) throw new Error("Impossible de calculer le tarif de livraison");
     const rule = (rows ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.quartier));
     if (!rule) throw new Error("Aucun tarif n'est configuré pour ce quartier.");
     return calculateDeliveryRate(rule, {
-      distanceKm: data.distanceKm,
+      distanceKm,
       night: isNightDelivery(),
       difficultAccess: data.difficultAccess || rule.accessibility_surcharge > 0,
     });

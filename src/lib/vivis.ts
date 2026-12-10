@@ -70,7 +70,7 @@ export type Order = {
   depotId: string;
   lines: Line[];
   mode: "bloquee" | "modifiable";
-  status: "bon" | "en_attente" | "en_livraison" | "payee" | "annulee";
+  status: "bon" | "en_attente" | "en_livraison" | "livree" | "payee" | "annulee";
   fee?: number;
   paidAt?: string;
   createdAt?: string;

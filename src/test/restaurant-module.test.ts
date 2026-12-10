@@ -64,6 +64,14 @@ describe("Restaurant module", () => {
     restaurantQuery.insert.mockReturnValue(restaurantQuery);
     restaurantQuery.select.mockReturnValue(restaurantQuery);
     db.from.mockReturnValueOnce(restaurantQuery);
+    const accessCodeUpdate = {
+      update: vi.fn(),
+      eq: vi.fn(),
+      then: (resolve: (value: unknown) => unknown) => Promise.resolve({ error: null }).then(resolve),
+    };
+    accessCodeUpdate.update.mockReturnValue(accessCodeUpdate);
+    accessCodeUpdate.eq.mockReturnValue(accessCodeUpdate);
+    db.from.mockReturnValueOnce(accessCodeUpdate);
     db.rpc.mockResolvedValue({ data: "VV-RSML26JA01", error: null });
 
     try {
@@ -72,6 +80,9 @@ describe("Restaurant module", () => {
           data: {
             code: "ADMIN-TEST",
             name: "Maquis Le Poro",
+            managerName: "Aminata Poro",
+            businessCategory: "grillades_braises",
+            businessSpecialty: "choukouya_braisseries",
             commissionPercent: 0,
             payoutMode: "hebdomadaire",
           },
@@ -201,6 +212,7 @@ describe("Restaurant module", () => {
       createRestaurantOrder({
         data: {
           code: "TEST",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           restaurantId: "11111111-1111-1111-1111-111111111111",
           address: "Quartier Test",
           lat: null,
@@ -219,7 +231,7 @@ describe("Restaurant module", () => {
       }),
     ).rejects.toThrow("Ce restaurant est fermé");
     expect(db.rpc).toHaveBeenCalledWith(
-      "creer_commande_restaurant_avec_paiement",
+      "create_restaurant_order_idempotent",
       expect.objectContaining({
         _code: "TEST",
         _coordinates: { lat: null, lng: null },
@@ -252,6 +264,7 @@ describe("Restaurant module", () => {
       createRestaurantOrder({
         data: {
           code: "TEST",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           restaurantId: "11111111-1111-1111-1111-111111111111",
           address: "Quartier Test",
           lat: null,
@@ -275,7 +288,7 @@ describe("Restaurant module", () => {
       fee: 1000,
     });
     expect(db.rpc).toHaveBeenCalledWith(
-      "creer_commande_restaurant_avec_paiement",
+      "create_restaurant_order_idempotent",
       expect.objectContaining({
         _payment_mode: "livraison",
         _payment_method: "especes",
@@ -315,6 +328,7 @@ describe("Restaurant module", () => {
       createRestaurantOrder({
         data: {
           code: "RESTAURANT",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           restaurantId: "22222222-2222-2222-2222-222222222222",
           address: "Quartier Test",
           lat: null,
@@ -334,7 +348,7 @@ describe("Restaurant module", () => {
     ).resolves.toMatchObject({ goods: 3000, fee: 1000 });
 
     expect(db.rpc).toHaveBeenCalledWith(
-      "creer_commande_restaurant_avec_paiement",
+      "create_restaurant_order_idempotent",
       expect.objectContaining({
         _code: "RESTAURANT",
         _restaurant_id: "22222222-2222-2222-2222-222222222222",
@@ -382,6 +396,7 @@ describe("Restaurant module", () => {
       await createRestaurantOrder({
         data: {
           code: "RESTAURANT",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           restaurantId: "11111111-1111-1111-1111-111111111111",
           address: "Quartier Test",
           lat: null,
@@ -401,7 +416,7 @@ describe("Restaurant module", () => {
       });
 
       expect(db.rpc).toHaveBeenCalledWith(
-        "creer_commande_restaurant_avec_paiement",
+        "create_restaurant_order_idempotent",
         expect.objectContaining({
           _code: "RESTAURANT",
           _delivery_fee: 1500,
@@ -432,6 +447,7 @@ describe("Restaurant module", () => {
       createRestaurantOrder({
         data: {
           code: "RESTAURANT",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           restaurantId: "22222222-2222-2222-2222-222222222222",
           address: "Quartier Test",
           lat: null,
@@ -508,7 +524,7 @@ describe("Restaurant module", () => {
     expect(orderQuery.eq).toHaveBeenCalledWith("type_commande", "restaurant");
   });
 
-  it("requires a client transfer reference for direct restaurant payment", async () => {
+  it("allows direct restaurant payment without a transfer reference", async () => {
     const accessQuery = {
       eq: vi.fn(),
       maybeSingle: vi.fn().mockResolvedValue({
@@ -527,10 +543,15 @@ describe("Restaurant module", () => {
     accountQuery.select.mockReturnValue(accountQuery);
     accountQuery.eq.mockReturnValue(accountQuery);
     db.from.mockReturnValueOnce({ select: () => accessQuery }).mockReturnValueOnce(accountQuery);
+    db.rpc.mockResolvedValue({
+      data: { id: "33333333-3333-3333-3333-333333333333", ref: "REST-12345678", goods: 3000, fee: 1000 },
+      error: null,
+    });
     await expect(
       createRestaurantOrder({
         data: {
           code: "TEST",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           restaurantId: "11111111-1111-1111-1111-111111111111",
           address: "Quartier Test",
           lat: null,
@@ -548,8 +569,12 @@ describe("Restaurant module", () => {
           ],
         },
       }),
-    ).rejects.toThrow("Saisissez la référence du transfert effectué au restaurant");
-    expect(db.rpc).not.toHaveBeenCalled();
+    ).resolves.toMatchObject({ ref: "REST-12345678" });
+    expect(db.rpc).toHaveBeenCalledWith("create_restaurant_order_idempotent", expect.objectContaining({
+      _payment_mode: "prepayes",
+      _payment_method: "wave",
+      _payment_reference: null,
+    }));
   });
 
   it("stores a direct Wave payment reference with the restaurant order", async () => {
@@ -584,6 +609,7 @@ describe("Restaurant module", () => {
     await createRestaurantOrder({
       data: {
         code: "TEST",
+        requestKey: "123e4567-e89b-42d3-a456-426614174000",
         restaurantId: "11111111-1111-1111-1111-111111111111",
         address: "Quartier Test",
         lat: null,
@@ -601,7 +627,7 @@ describe("Restaurant module", () => {
       },
     });
 
-    expect(db.rpc).toHaveBeenCalledWith("creer_commande_restaurant_avec_paiement", expect.objectContaining({
+    expect(db.rpc).toHaveBeenCalledWith("create_restaurant_order_idempotent", expect.objectContaining({
       _payment_mode: "prepayes",
       _payment_method: "wave",
       _payment_reference: "WAVE-REF-123",
@@ -786,9 +812,11 @@ describe("Restaurant module", () => {
     profileQuery.eq.mockReturnValue(profileQuery);
     profileQuery.select.mockReturnValue(profileQuery);
     const profileUpdate = vi.fn().mockReturnValue(profileQuery);
+    const accessUpdateQuery = { eq: vi.fn().mockResolvedValue({ error: null }) };
+    const accessCodeUpdate = vi.fn().mockReturnValue(accessUpdateQuery);
     const photoUpload = vi.fn().mockResolvedValue({ error: null });
     db.from.mockImplementation((table: string) => {
-      if (table === "access_codes") return { select: () => accessQuery };
+      if (table === "access_codes") return { select: () => accessQuery, update: accessCodeUpdate };
       if (table === "restaurants") return { update: profileUpdate };
       throw new Error(`Unexpected table ${table}`);
     });

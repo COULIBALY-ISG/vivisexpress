@@ -18,7 +18,9 @@ const ACTIVE_ORDER_STATUSES = [
   "chauffeur_assigne",
   "retiree",
   "en_livraison",
+  "livree",
 ] as const;
+const CANCELLABLE_ORDER_STATUSES = ACTIVE_ORDER_STATUSES.filter((status) => status !== "livree");
 const ADMIN_HISTORY_OWNER = "__ADMIN__";
 const positionSchema = {
   address: z.string().trim().max(200).default(""),
@@ -165,11 +167,12 @@ export const getDriverRatingSummary = createServerFn({ method: "POST" })
       rating: number | null;
       type_commande: string | null;
       paid_at: string | null;
+      delivered_at: string | null;
       restaurant_delivered_at: string | null;
     }[] = [];
     for (let offset = 0; ; offset += 500) {
       const { data: page, error } = await me.db.from("orders")
-        .select("rating,type_commande,paid_at,restaurant_delivered_at")
+        .select("rating,type_commande,paid_at,delivered_at,restaurant_delivered_at")
         .eq("driver_code", me.code)
         .or("status.in.(livree,payee),statut_preparation.eq.livree")
         .order("id")
@@ -188,7 +191,9 @@ export const getDriverRatingSummary = createServerFn({ method: "POST" })
     });
     const today = abidjanDate.format(new Date());
     const deliveredToday = completedOrders.filter((order) => {
-      const deliveredAt = order.type_commande === "restaurant" ? order.restaurant_delivered_at : order.paid_at;
+      const deliveredAt = order.type_commande === "restaurant"
+        ? order.restaurant_delivered_at
+        : order.delivered_at ?? order.paid_at;
       return deliveredAt != null && abidjanDate.format(new Date(deliveredAt)) === today;
     }).length;
     return {
@@ -513,7 +518,7 @@ export const listOrders = createServerFn({ method: "POST" })
         ? { gps_tracking_enabled: false, driver_lat: null, driver_lng: null, driver_location_updated_at: null }
         : {}),
       gps_track: canViewGps ? gpsTracks.get(r.id) ?? [] : [],
-      deliveredAt: r.type_commande === "restaurant" ? r.restaurant_delivered_at : r.paid_at,
+      deliveredAt: r.type_commande === "restaurant" ? r.restaurant_delivered_at : r.delivered_at ?? r.paid_at,
       ...(!["admin", "livreur"].includes(me.role)
         ? {
             delivery_driver_amount: null,
@@ -657,6 +662,7 @@ type AdminDashboardOrderRow = Pick<
   | "type_commande"
   | "statut_preparation"
   | "paid_at"
+  | "delivered_at"
   | "restaurant_delivered_at"
   | "motif_annulation"
 >;
@@ -719,8 +725,8 @@ export const getAdminCommandDashboard = createServerFn({ method: "POST" })
       }
       return rows;
     };
-    const fields = "id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,paid_at,restaurant_delivered_at,motif_annulation";
-    const [restaurantDeliveries, otherDeliveries] = await Promise.all([
+    const fields = "id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,paid_at,delivered_at,restaurant_delivered_at,motif_annulation";
+    const [restaurantDeliveries, timestampedDeliveries, legacyDeliveries] = await Promise.all([
       readOrderPages((from, to) => me.db.from("orders").select(fields)
         .eq("type_commande", "restaurant").eq("statut_preparation", "livree")
         .gte("restaurant_delivered_at", start).lt("restaurant_delivered_at", end)
@@ -728,10 +734,16 @@ export const getAdminCommandDashboard = createServerFn({ method: "POST" })
       "Impossible de charger les livraisons terminées aujourd’hui"),
       readOrderPages((from, to) => me.db.from("orders").select(fields)
         .neq("type_commande", "restaurant").in("status", ["payee", "livree"])
+        .gte("delivered_at", start).lt("delivered_at", end)
+        .order("delivered_at", { ascending: false }).order("id").range(from, to),
+      "Impossible de charger les livraisons terminées aujourd’hui"),
+      readOrderPages((from, to) => me.db.from("orders").select(fields)
+        .neq("type_commande", "restaurant").eq("status", "payee").is("delivered_at", null)
         .gte("paid_at", start).lt("paid_at", end)
         .order("paid_at", { ascending: false }).order("id").range(from, to),
       "Impossible de charger les livraisons terminées aujourd’hui"),
     ]);
+    const otherDeliveries = [...timestampedDeliveries, ...legacyDeliveries];
     const cancellationEvents: { order_id: string; created_at: string }[] = [];
     for (let offset = 0; ; offset += 500) {
       const { data: events, error } = await me.db.from("admin_order_events")
@@ -763,7 +775,9 @@ export const getAdminCommandDashboard = createServerFn({ method: "POST" })
     }
     const completedAt = new Map<string, string>();
     for (const order of [...restaurantDeliveries, ...otherDeliveries]) {
-      const at = order.type_commande === "restaurant" ? order.restaurant_delivered_at : order.paid_at;
+      const at = order.type_commande === "restaurant"
+        ? order.restaurant_delivered_at
+        : order.delivered_at ?? order.paid_at;
       if (at) completedAt.set(order.id, at);
     }
     for (const [orderId, at] of cancelledAt) completedAt.set(orderId, at);
@@ -818,7 +832,7 @@ export const cancelActiveOrder = createServerFn({ method: "POST" })
       .eq("id", data.orderId)
       .maybeSingle();
     if (readError) throw new Error("Impossible de vérifier cette commande");
-    if (!order || !ACTIVE_ORDER_STATUSES.some((status) => status === order.status)) {
+    if (!order || !CANCELLABLE_ORDER_STATUSES.some((status) => status === order.status)) {
       throw new Error("Cette commande n'est plus en cours et ne peut pas être annulée");
     }
 
@@ -1075,6 +1089,7 @@ export const createCourse = createServerFn({ method: "POST" })
 export const createParcel = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({
     code: codeSchema,
+    requestKey: z.string().uuid(),
     description: z.string().trim().min(1).max(200),
     fee: z.number().int().min(0).max(100_000),
     pickupAddress: z.string().trim().min(1).max(200),
@@ -1083,20 +1098,30 @@ export const createParcel = createServerFn({ method: "POST" })
     deliveryContact: z.string().trim().min(1).max(80),
     lat: z.number().min(-90).max(90).nullable().default(null),
     lng: z.number().min(-180).max(180).nullable().default(null),
-  }).parse(d))
+  }).refine(({ lat, lng }) => (lat === null) === (lng === null), "Coordonnées GPS incomplètes").parse(d))
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     if (me.role !== "particulier" && me.role !== "client") {
       throw new Error("Réservé aux clients");
     }
-    const ref = "COLIS-" + Date.now().toString(36).toUpperCase().slice(-6);
-    const { error } = await me.db.from("orders").insert({
-      ref, client_code: me.code, client_name: me.name, lines: [], goods: 0, fee: data.fee, kind: "colis",
-      description: data.description, address: data.deliveryAddress, lat: data.lat, lng: data.lng, mode: "bloquee",
-      pickup_address: data.pickupAddress, pickup_contact: data.pickupContact, delivery_contact: data.deliveryContact,
+    const { data: created, error } = await me.db.rpc("create_customer_parcel_order", {
+      _code: me.code,
+      _request_key: data.requestKey,
+      _description: data.description,
+      _fee: data.fee,
+      _pickup_address: data.pickupAddress,
+      _pickup_contact: data.pickupContact,
+      _delivery_address: data.deliveryAddress,
+      _delivery_contact: data.deliveryContact,
+      _lat: data.lat,
+      _lng: data.lng,
     });
-    if (error) throw new Error("Impossible d'envoyer la demande de livraison");
-    await notifyOrderPushes(ref);
+    if (error || !created || typeof created !== "object" || Array.isArray(created)) {
+      throw new Error(error?.message ?? "Impossible d'envoyer la demande de livraison");
+    }
+    const ref = created["ref"];
+    if (typeof ref !== "string") throw new Error("Réponse invalide lors de la création du colis");
+    if (created["reused"] !== true) await notifyOrderPushes(ref);
     return { ref };
   });
 
@@ -1113,6 +1138,26 @@ export const acceptOrder = createServerFn({ method: "POST" })
     if (error) throw new Error(error.message);
     await notifyOrderPushes();
     return { ok: accepted };
+  });
+
+export const confirmParcelDeliveryStep = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({
+    code: codeSchema,
+    orderId: z.string().uuid(),
+    action: z.enum(["retiree", "livree"]),
+  }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "livreur") throw new Error("Réservé aux livreurs");
+    const { data: transitioned, error } = await me.db.rpc("transition_livraison_colis", {
+      _code: me.code,
+      _order_id: data.orderId,
+      _action: data.action,
+    });
+    if (error) throw new Error(error.message);
+    if (transitioned !== true) throw new Error("Cette étape a déjà été traitée. Actualisez la commande.");
+    await notifyOrderPushes();
+    return { ok: true };
   });
 
 export const assignOrderToDriver = createServerFn({ method: "POST" })
@@ -1139,7 +1184,10 @@ export const markPaid = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({
     code: codeSchema,
     id: z.string().uuid(),
-    paymentReference: z.string().trim().min(2).max(100).optional(),
+    paymentReference: z.preprocess(
+      (value) => typeof value === "string" && !value.trim() ? undefined : value,
+      z.string().trim().min(2).max(100).optional(),
+    ),
     paymentMethod: z.enum(["especes", "wave"]).optional(),
   }).parse(d))
   .handler(async ({ data }) => {
@@ -1147,9 +1195,51 @@ export const markPaid = createServerFn({ method: "POST" })
     if (me.role !== "livreur") throw new Error("Réservé aux livreurs");
     // Amounts are never taken from the caller: the stored order values are authoritative.
     const { data: order, error: readError } = await me.db.from("orders")
-      .select("kind,status,statut_preparation,paiement_mode,paiement_statut,payment_method")
+      .select("kind,status,statut_preparation,paiement_mode,paiement_statut,payment_method,paid_at")
       .eq("id", data.id).eq("driver_code", me.code).maybeSingle();
     if (readError || !order) throw new Error("Commande introuvable");
+    if (order.status === "payee" && order.paiement_statut === "payes" && (order.kind === "colis" || order.kind === "restaurant")) {
+      return {
+        ok: true,
+        paidAt: order.paid_at,
+        paymentMethod: order.payment_method,
+        driverEarning: null,
+        vivisDeliveryEarning: null,
+        distributorEarning: null,
+        driverSharePercent: null,
+        restaurantCommission: null,
+        restaurantNet: null,
+      };
+    }
+    if (order.kind === "colis") {
+      if (order.status !== "livree") throw new Error("Confirmez d'abord la livraison du colis");
+      if (data.paymentMethod !== "especes" && data.paymentMethod !== "wave") {
+        throw new Error("Choisissez espèces ou Wave selon le paiement reçu");
+      }
+      const { data: rows, error } = await me.db.from("orders")
+        .update({
+          status: "payee",
+          paiement_statut: "payes",
+          payment_method: data.paymentMethod,
+          payment_reference: data.paymentMethod === "wave" ? data.paymentReference ?? null : null,
+          paid_at: new Date().toISOString(),
+        })
+        .eq("id", data.id).eq("driver_code", me.code).eq("kind", "colis").eq("status", "livree")
+        .select("id,paid_at,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
+      if (error) throw new Error("Impossible de confirmer le paiement");
+      const paidOrder = rows[0];
+      if (paidOrder) await notifyOrderPushes();
+      return {
+        ok: !!paidOrder,
+        ...(paidOrder ? {
+          paidAt: paidOrder.paid_at,
+          driverEarning: paidOrder.delivery_driver_amount,
+          vivisDeliveryEarning: paidOrder.delivery_vivis_amount,
+          distributorEarning: paidOrder.delivery_distributor_amount,
+          driverSharePercent: paidOrder.delivery_driver_share_percent,
+        } : {}),
+      };
+    }
     if (order.kind === "restaurant") {
       if (order.status !== "livree" || order.statut_preparation !== "livree") {
         throw new Error("Confirmez d'abord la livraison");
@@ -1162,9 +1252,6 @@ export const markPaid = createServerFn({ method: "POST" })
       const paymentMethod = order.payment_method ?? data.paymentMethod;
       if (paymentMethod !== "especes" && paymentMethod !== "wave") {
         throw new Error("Choisissez le moyen de paiement utilisé par le client");
-      }
-      if (paymentMethod === "wave" && !data.paymentReference) {
-        throw new Error("Saisissez la référence Wave du paiement reçu");
       }
       const { data: rows, error } = await me.db.from("orders")
         .update({

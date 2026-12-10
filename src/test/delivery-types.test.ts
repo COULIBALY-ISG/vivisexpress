@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { splitOrderFee } from "@/lib/vivis";
 
-const { db, deliver } = vi.hoisted(() => ({ db: { from: vi.fn() }, deliver: vi.fn() }));
+const { db, deliver } = vi.hoisted(() => ({ db: { from: vi.fn(), rpc: vi.fn() }, deliver: vi.fn() }));
 vi.mock("@/lib/driver-push", () => ({ deliverDriverPush: deliver }));
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => ({
@@ -18,6 +18,7 @@ import {
   createOrder,
   createParcel,
   createPurchaseOrder,
+  confirmParcelDeliveryStep,
 } from "@/lib/orders.functions";
 
 function identifyAs(role: string) {
@@ -93,11 +94,11 @@ describe("Customer delivery types", () => {
     "stores parcel pickup, delivery and both contacts for a %s",
     async (role) => {
       identifyAs(role);
-      const insert = vi.fn().mockResolvedValue({ error: null });
-      db.from.mockReturnValueOnce({ insert });
+      db.rpc.mockResolvedValue({ data: { ref: "COLIS-ABC12345", reused: false }, error: null });
       await createParcel({
         data: {
           code: "TEST",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           description: "Un carton",
           fee: 1000,
           pickupAddress: "Soba",
@@ -106,17 +107,15 @@ describe("Customer delivery types", () => {
           deliveryContact: "Moussa 0202020202",
         },
       });
-      expect(insert).toHaveBeenCalledWith(
-        expect.objectContaining({
-          kind: "colis",
-          goods: 0,
-          fee: 1000,
-          pickup_address: "Soba",
-          pickup_contact: "Awa 0101010101",
-          address: "Koko",
-          delivery_contact: "Moussa 0202020202",
-        }),
-      );
+      expect(db.rpc).toHaveBeenCalledWith("create_customer_parcel_order", expect.objectContaining({
+        _code: "TEST",
+        _request_key: "123e4567-e89b-42d3-a456-426614174000",
+        _fee: 1000,
+        _pickup_address: "Soba",
+        _pickup_contact: "Awa 0101010101",
+        _delivery_address: "Koko",
+        _delivery_contact: "Moussa 0202020202",
+      }));
       expect(deliver).toHaveBeenCalledWith(expect.stringMatching(/^COLIS-/));
     },
   );
@@ -137,6 +136,7 @@ describe("Customer delivery types", () => {
       createParcel({
         data: {
           code: "TEST",
+          requestKey: "123e4567-e89b-42d3-a456-426614174000",
           description: "Un carton",
           fee: 1000,
           pickupAddress: "Soba",
@@ -147,5 +147,16 @@ describe("Customer delivery types", () => {
       }),
     ).rejects.toThrow("Réservé aux clients");
     expect(db.from).toHaveBeenCalledTimes(1);
+  });
+
+  it("confirms parcel pickup and delivery through the driver-verified transition", async () => {
+    identifyAs("livreur");
+    db.rpc.mockResolvedValue({ data: true, error: null });
+    await expect(confirmParcelDeliveryStep({
+      data: { code: "DRIVER", orderId: "123e4567-e89b-42d3-a456-426614174000", action: "retiree" },
+    })).resolves.toEqual({ ok: true });
+    expect(db.rpc).toHaveBeenCalledWith("transition_livraison_colis", {
+      _code: "DRIVER", _order_id: "123e4567-e89b-42d3-a456-426614174000", _action: "retiree",
+    });
   });
 });

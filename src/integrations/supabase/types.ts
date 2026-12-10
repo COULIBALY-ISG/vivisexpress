@@ -926,10 +926,12 @@ export type Database = {
           alerted_at: string | null;
           archived_at: string | null;
           client_code: string;
+          client_request_key: string | null;
           client_name: string;
           code_confirmation_livraison: string | null;
           commission_vivis: number;
           created_at: string;
+          delivered_at: string | null;
           delai_preparation_minutes: number | null;
           delivery_difficult_access: boolean;
           delivery_contact: string | null;
@@ -990,10 +992,12 @@ export type Database = {
           alerted_at?: string | null;
           archived_at?: string | null;
           client_code: string;
+          client_request_key?: string | null;
           client_name: string;
           code_confirmation_livraison?: string | null;
           commission_vivis?: number;
           created_at?: string;
+          delivered_at?: string | null;
           delai_preparation_minutes?: number | null;
           delivery_difficult_access?: boolean;
           delivery_contact?: string | null;
@@ -1053,10 +1057,12 @@ export type Database = {
           alerted_at?: string | null;
           archived_at?: string | null;
           client_code?: string;
+          client_request_key?: string | null;
           client_name?: string;
           code_confirmation_livraison?: string | null;
           commission_vivis?: number;
           created_at?: string;
+          delivered_at?: string | null;
           delai_preparation_minutes?: number | null;
           delivery_difficult_access?: boolean;
           delivery_contact?: string | null;
@@ -1609,6 +1615,43 @@ export type Database = {
         };
         Returns: Json;
       };
+      create_restaurant_order_idempotent: {
+        Args: {
+          _address: string;
+          _calculated_delivery_fee: number | null;
+          _code: string;
+          _coordinates: Json;
+          _delivery_contact: string;
+          _delivery_difficult_access: boolean;
+          _delivery_distance_km: number | null;
+          _delivery_fee: number;
+          _delivery_night: boolean;
+          _delivery_quartier: string | null;
+          _delivery_zone: string | null;
+          _lines: Json;
+          _payment_method: string;
+          _payment_mode: string;
+          _payment_reference: string | null;
+          _request_key: string;
+          _restaurant_id: string;
+        };
+        Returns: Json;
+      };
+      create_customer_parcel_order: {
+        Args: {
+          _code: string;
+          _delivery_address: string;
+          _delivery_contact: string;
+          _description: string;
+          _fee: number;
+          _lat: number | null;
+          _lng: number | null;
+          _pickup_address: string;
+          _pickup_contact: string;
+          _request_key: string;
+        };
+        Returns: Json;
+      };
       assign_order_to_driver: {
         Args: { _driver_code: string; _order_id: string };
         Returns: { driver_name: string; ref: string }[];
@@ -1678,6 +1721,10 @@ export type Database = {
       };
       transition_livraison_restaurant: {
         Args: { _action: string; _code: string; _code_confirmation?: string; _order_id: string };
+        Returns: boolean;
+      };
+      transition_livraison_colis: {
+        Args: { _action: string; _code: string; _order_id: string };
         Returns: boolean;
       };
       record_driver_order_location: {

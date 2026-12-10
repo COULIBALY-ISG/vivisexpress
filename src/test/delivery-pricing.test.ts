@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateDeliveryRate, normalizeNeighborhood } from "@/lib/delivery-pricing";
+import { calculateDeliveryRate, normalizeNeighborhood, straightLineDistanceKm } from "@/lib/delivery-pricing";
 
 describe("delivery zone pricing", () => {
   it("normalizes accents and case when matching a neighborhood", () => {
@@ -25,5 +25,10 @@ describe("delivery zone pricing", () => {
     }, { distanceKm: 2, night: false, difficultAccess: false });
     expect(quote.fee).toBe(750);
     expect(quote.distanceFee).toBe(0);
+  });
+
+  it("calculates GPS distance on the server and treats missing GPS as zone-only pricing", () => {
+    expect(straightLineDistanceKm({ lat: 0, lng: 0 }, { lat: 0, lng: 1 })).toBe(111.2);
+    expect(straightLineDistanceKm({ lat: null, lng: null }, { lat: 0, lng: 1 })).toBe(0);
   });
 });
