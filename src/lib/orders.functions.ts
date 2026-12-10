@@ -155,6 +155,51 @@ export const getWallets = createServerFn({ method: "POST" })
     return summarizeWallets(orders, drivers, driverSharePercent / 100, adjustments, metricsResetAt);
   });
 
+export const getDriverRatingSummary = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ code: codeSchema }).parse(d))
+  .handler(async ({ data }) => {
+    const me = await identify(data.code);
+    if (me.role !== "livreur") throw new Error("Réservé au livreur connecté");
+
+    const completedOrders: {
+      rating: number | null;
+      type_commande: string | null;
+      paid_at: string | null;
+      restaurant_delivered_at: string | null;
+    }[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: page, error } = await me.db.from("orders")
+        .select("rating,type_commande,paid_at,restaurant_delivered_at")
+        .eq("driver_code", me.code)
+        .or("status.in.(livree,payee),statut_preparation.eq.livree")
+        .order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger votre note livreur");
+      completedOrders.push(...(page ?? []));
+      if (!page || page.length < 500) break;
+    }
+
+    const ratings = completedOrders.flatMap((order) => order.rating == null ? [] : [order.rating]);
+    const abidjanDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Abidjan",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const today = abidjanDate.format(new Date());
+    const deliveredToday = completedOrders.filter((order) => {
+      const deliveredAt = order.type_commande === "restaurant" ? order.restaurant_delivered_at : order.paid_at;
+      return deliveredAt != null && abidjanDate.format(new Date(deliveredAt)) === today;
+    }).length;
+    return {
+      averageRating: ratings.length
+        ? Number((ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length).toFixed(1))
+        : null,
+      ratingCount: ratings.length,
+      deliveredToday,
+    };
+  });
+
 const walletAdjustmentSchema = z.object({
   code: codeSchema,
   ownerCode: z.string().min(1).max(64),
@@ -329,15 +374,33 @@ export const listOrders = createServerFn({ method: "POST" })
       }
     }
     const restaurantIds = rows.filter((row) => row.type_commande === "restaurant").map((row) => row.id);
-    const restaurantLines: { order_id: string; plat_id: string; nom_plat: string; quantite: number }[] = [];
+    const restaurantLines: {
+      order_id: string;
+      plat_id: string;
+      nom_plat: string;
+      quantite: number;
+      prix_unitaire_fige: number;
+      prix_options: number;
+    }[] = [];
     for (let offset = 0; offset < restaurantIds.length; offset += 500) {
       const ids = restaurantIds.slice(offset, offset + 500);
       const { data: lines, error: linesError } = await me.db.from("commande_lignes")
-        .select("order_id,plat_id,nom_plat,quantite").in("order_id", ids).order("created_at");
+        .select("order_id,plat_id,nom_plat,quantite,prix_unitaire_fige,prix_options").in("order_id", ids).order("created_at");
       if (linesError) throw new Error("Impossible de charger le détail des commandes restaurant");
       restaurantLines.push(...(lines ?? []));
     }
-    const trackedRestaurantIds = isCustomer(me.role)
+    const restaurantDishPhotos = new Map<string, string | null>();
+    if (me.role === "restaurateur" || me.role === "restaurateur_equipe") {
+      const dishIds = [...new Set(restaurantLines.map((line) => line.plat_id))];
+      for (let offset = 0; offset < dishIds.length; offset += 500) {
+        const ids = dishIds.slice(offset, offset + 500);
+        const { data: dishes, error: dishesError } = await me.db.from("plats")
+          .select("id,photo_url").in("id", ids);
+        if (dishesError) throw new Error("Impossible de charger les photos des plats de l’historique");
+        for (const dish of dishes ?? []) restaurantDishPhotos.set(dish.id, dish.photo_url);
+      }
+    }
+    const trackedRestaurantIds = isCustomer(me.role) || me.role === "livreur" || me.role === "admin"
       ? [...new Set(rows.filter((row) => row.type_commande === "restaurant" && row.restaurant_id).map((row) => row.restaurant_id!))]
       : [];
     const trackedRestaurants = new Map<string, { nom: string; latitude: number | null; longitude: number | null }>();
@@ -407,6 +470,20 @@ export const listOrders = createServerFn({ method: "POST" })
         ? restaurantLines.filter((line) => line.order_id === r.id)
           .map((line) => `${line.quantite} × ${line.nom_plat}`).join(", ")
         : r.description,
+      ...(r.type_commande === "restaurant"
+        ? {
+            restaurantItems: restaurantLines.filter((line) => line.order_id === r.id)
+              .map((line) => ({
+                dishId: line.plat_id,
+                name: line.nom_plat,
+                quantity: line.quantite,
+                ...(me.role !== "restaurateur_equipe"
+                  ? { unitPrice: line.prix_unitaire_fige, optionsPrice: line.prix_options }
+                  : {}),
+                photoUrl: restaurantDishPhotos.get(line.plat_id) ?? null,
+              })),
+          }
+        : {}),
       ...(isCustomer(me.role) && r.type_commande === "restaurant"
         ? { deliveryConfirmationCode: r.code_confirmation_livraison }
         : {}),
@@ -416,11 +493,12 @@ export const listOrders = createServerFn({ method: "POST" })
             restaurantName: trackedRestaurants.get(r.restaurant_id ?? "")?.nom ?? null,
             restaurantLat: trackedRestaurants.get(r.restaurant_id ?? "")?.latitude ?? null,
             restaurantLng: trackedRestaurants.get(r.restaurant_id ?? "")?.longitude ?? null,
-            restaurantItems: restaurantLines.filter((line) => line.order_id === r.id)
-              .map((line) => ({ dishId: line.plat_id, name: line.nom_plat, quantity: line.quantite })),
             restaurantReviews: restaurantReviews.filter((review) => review.order_id === r.id)
               .map(({ dish_id, rating, review }) => ({ dishId: dish_id, rating, review })),
           }
+        : {}),
+      ...((me.role === "livreur" || me.role === "admin") && r.type_commande === "restaurant"
+        ? { restaurantName: trackedRestaurants.get(r.restaurant_id ?? "")?.nom ?? null }
         : {}),
       ...(me.role === "livreur" || me.role === "restaurateur" || me.role === "restaurateur_equipe"
         ? { code_confirmation_livraison: null }
@@ -614,22 +692,37 @@ export const listHistoryActions = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     let historyCode = me.code;
+    let allTargets = false;
     if (me.role === "admin") {
       if (!data.targetCode) throw new Error("Sélectionnez un historique à consulter");
-      historyCode = data.targetCode === ADMIN_HISTORY_OWNER
-        ? ADMIN_HISTORY_OWNER
-        : data.targetCode.toUpperCase();
-      if (historyCode !== ADMIN_HISTORY_OWNER) await verifyHistoryDriver(me.db, historyCode);
+      if (data.targetCode === "__ALL__") allTargets = true;
+      else {
+        historyCode = data.targetCode === ADMIN_HISTORY_OWNER
+          ? ADMIN_HISTORY_OWNER
+          : data.targetCode.toUpperCase();
+        if (historyCode !== ADMIN_HISTORY_OWNER) await verifyHistoryDriver(me.db, historyCode);
+      }
     } else if (me.role === "fournisseur" || data.targetCode) {
       throw new Error("Historique personnel indisponible");
     }
     const actions: { order_id: string; action: string }[] = [];
     for (let offset = 0; ; offset += 500) {
-      const { data: rows, error } = await me.db.from("order_history_actions")
-        .select("order_id,action").eq("access_code", historyCode).order("updated_at", { ascending: false }).range(offset, offset + 499);
+      const query = me.db.from("order_history_actions")
+        .select("order_id,action").order("updated_at", { ascending: false }).order("order_id");
+      const { data: rows, error } = await (allTargets
+        ? query.range(offset, offset + 499)
+        : query.eq("access_code", historyCode).range(offset, offset + 499));
       if (error) throw new Error("Impossible de charger les préférences d'historique");
       actions.push(...(rows ?? []));
       if (!rows || rows.length < 500) break;
+    }
+    if (allTargets) {
+      const latestActionByOrder = new Map<string, string>();
+      for (const item of actions) {
+        const current = latestActionByOrder.get(item.order_id);
+        if (!current || item.action === "deleted") latestActionByOrder.set(item.order_id, item.action);
+      }
+      return [...latestActionByOrder].map(([order_id, action]) => ({ order_id, action }));
     }
     return actions;
   });
@@ -878,7 +971,7 @@ export const markPaid = createServerFn({ method: "POST" })
           paid_at: new Date().toISOString(),
         })
         .eq("id", data.id).eq("driver_code", me.code).eq("status", "livree")
-        .select("id,commission_vivis,part_restaurant,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
+        .select("id,paid_at,commission_vivis,part_restaurant,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
       if (error) throw new Error("Impossible de confirmer le paiement");
       const paidOrder = rows[0];
       if (paidOrder) await notifyOrderPushes();
@@ -888,6 +981,7 @@ export const markPaid = createServerFn({ method: "POST" })
           ? {
               restaurantCommission: paidOrder.commission_vivis,
               restaurantNet: paidOrder.part_restaurant,
+              paidAt: paidOrder.paid_at,
               driverEarning: paidOrder.delivery_driver_amount,
               vivisDeliveryEarning: paidOrder.delivery_vivis_amount,
               distributorEarning: paidOrder.delivery_distributor_amount,
@@ -899,13 +993,14 @@ export const markPaid = createServerFn({ method: "POST" })
     const { data: rows, error } = await me.db.from("orders")
       .update({ status: "payee", paid_at: new Date().toISOString() })
       .eq("id", data.id).eq("driver_code", me.code).eq("status", "acceptee")
-      .select("id,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
+      .select("id,paid_at,delivery_driver_amount,delivery_vivis_amount,delivery_distributor_amount,delivery_driver_share_percent");
     if (error) throw new Error("Impossible de confirmer le paiement");
     const paidOrder = rows[0];
     if (paidOrder) await notifyOrderPushes();
     return {
       ok: !!paidOrder,
       ...(paidOrder ? {
+        paidAt: paidOrder.paid_at,
         driverEarning: paidOrder.delivery_driver_amount,
         vivisDeliveryEarning: paidOrder.delivery_vivis_amount,
         distributorEarning: paidOrder.delivery_distributor_amount,

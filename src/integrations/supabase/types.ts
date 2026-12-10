@@ -54,7 +54,12 @@ export type Database = {
           driver_vehicle_model: string | null;
           driver_vehicle_type: string | null;
           name: string;
+          postal_address: string | null;
           restaurant_id: string | null;
+          business_category: string | null;
+          business_specialty: string | null;
+          business_name: string | null;
+          manager_name: string | null;
           role: string;
         };
         ComputedFields: never;
@@ -90,7 +95,12 @@ export type Database = {
           driver_vehicle_model?: string | null;
           driver_vehicle_type?: string | null;
           name: string;
+          postal_address?: string | null;
           restaurant_id?: string | null;
+          business_category?: string | null;
+          business_specialty?: string | null;
+          business_name?: string | null;
+          manager_name?: string | null;
           role: string;
         };
         Update: {
@@ -125,7 +135,12 @@ export type Database = {
           driver_vehicle_model?: string | null;
           driver_vehicle_type?: string | null;
           name?: string;
+          postal_address?: string | null;
           restaurant_id?: string | null;
+          business_category?: string | null;
+          business_specialty?: string | null;
+          business_name?: string | null;
+          manager_name?: string | null;
           role?: string;
         };
         Relationships: [
@@ -1315,6 +1330,7 @@ export type Database = {
       restaurants: {
         Row: {
           adresse: string | null;
+          categorie_restaurant: string | null;
           created_at: string;
           description: string | null;
           horaires: NonNullable<Json>;
@@ -1326,9 +1342,15 @@ export type Database = {
           mobile_money_numero: string | null;
           mode_reversement: string;
           nom: string;
+          postal_address: string | null;
           ouvert: boolean;
+          partenaire: boolean;
           quartier: string | null;
           repere: string | null;
+          business_category: string | null;
+          business_specialty: string | null;
+          business_name: string | null;
+          manager_name: string | null;
           statut: string;
           taux_commission_bps: number;
           telephone: string | null;
@@ -1337,6 +1359,7 @@ export type Database = {
         ComputedFields: never;
         Insert: {
           adresse?: string | null;
+          categorie_restaurant?: string | null;
           created_at?: string;
           description?: string | null;
           horaires?: NonNullable<Json>;
@@ -1348,9 +1371,15 @@ export type Database = {
           mobile_money_numero?: string | null;
           mode_reversement?: string;
           nom: string;
+          postal_address?: string | null;
           ouvert?: boolean;
+          partenaire?: boolean;
           quartier?: string | null;
           repere?: string | null;
+          business_category?: string | null;
+          business_specialty?: string | null;
+          business_name?: string | null;
+          manager_name?: string | null;
           statut?: string;
           taux_commission_bps?: number;
           telephone?: string | null;
@@ -1358,6 +1387,7 @@ export type Database = {
         };
         Update: {
           adresse?: string | null;
+          categorie_restaurant?: string | null;
           created_at?: string;
           description?: string | null;
           horaires?: NonNullable<Json>;
@@ -1369,9 +1399,15 @@ export type Database = {
           mobile_money_numero?: string | null;
           mode_reversement?: string;
           nom?: string;
+          postal_address?: string | null;
           ouvert?: boolean;
+          partenaire?: boolean;
           quartier?: string | null;
           repere?: string | null;
+          business_category?: string | null;
+          business_specialty?: string | null;
+          business_name?: string | null;
+          manager_name?: string | null;
           statut?: string;
           taux_commission_bps?: number;
           telephone?: string | null;

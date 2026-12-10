@@ -17,7 +17,7 @@ import {
   saveDeliveryZoneRate,
 } from "@/lib/admin-operations.functions";
 import type { Database } from "@/integrations/supabase/types";
-import { AccordionSection } from "@/components/accordion-section";
+import { AccordionSection, ManagementMenuGrid } from "@/components/accordion-section";
 
 type Rate = Database["public"]["Tables"]["delivery_zone_rates"]["Row"];
 type Neighborhood = { quartier: string; rate: Rate | null; zoneId: DeliveryZoneId | null };
@@ -226,7 +226,7 @@ export function DeliveryPricingAdmin({ code }: { code: string }) {
   };
 
   const inputClass = "mt-1 w-full rounded-xl border bg-background px-3 py-2 text-sm text-foreground";
-  return <AccordionSection title="Tarifs de livraison" leading={<MapPinned className="size-5" />} className="space-y-4 rounded-2xl border bg-card p-4" contentClassName="space-y-4 pt-3">
+  return <ManagementMenuGrid><AccordionSection title="Tarifs de livraison" leading={<MapPinned className="size-4" />} managementTone="payments" contentClassName="space-y-4">
     <div className="flex items-center justify-between gap-2">
       <p className="text-xs text-muted-foreground">Gérez les forfaits par zone et l’affectation de chaque quartier.</p>
       <Button size="icon" variant="ghost" aria-label="Actualiser les tarifs" disabled={loading} onClick={() => void refresh()}>
@@ -380,5 +380,5 @@ export function DeliveryPricingAdmin({ code }: { code: string }) {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {loading && <p role="status" className="text-xs text-muted-foreground">Chargement des quartiers…</p>}
     {!loading && rates.length === 0 && <p className="text-xs text-amber-700">Les tarifs initiaux seront ajoutés à la base lors de l’enregistrement d’une zone. Appliquez aussi la migration de configuration initiale avant d’ouvrir les commandes aux clients.</p>}
-  </AccordionSection>;
+  </AccordionSection></ManagementMenuGrid>;
 }

@@ -50,6 +50,7 @@ export function ClientAccountAuth({
   const [familyName, setFamilyName] = useState("");
   const [givenName, setGivenName] = useState("");
   const [phone, setPhone] = useState("");
+  const [postalAddress, setPostalAddress] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [otp, setOtp] = useState("");
@@ -75,7 +76,7 @@ export function ClientAccountAuth({
 
   const completeSignIn = async (
     accessToken: string,
-    profile?: { familyName: string; givenName: string; phone: string },
+    profile?: { familyName: string; givenName: string; phone: string; postalAddress?: string },
   ) => {
     const account = await resolveAccount({
       data: profile ? { accessToken, profile } : { accessToken },
@@ -99,6 +100,7 @@ export function ClientAccountAuth({
           familyName: familyName.trim(),
           givenName: givenName.trim(),
           phone: normalizedPhone(phone),
+          postalAddress: postalAddress.trim(),
         };
         const {
           data: { session: currentSession },
@@ -122,6 +124,7 @@ export function ClientAccountAuth({
               given_name: givenName.trim(),
               full_name: `${familyName.trim()} ${givenName.trim()}`,
               phone: normalizedPhone(phone),
+              postal_address: postalAddress.trim(),
             },
           },
         });
@@ -174,6 +177,7 @@ export function ClientAccountAuth({
                     given_name: givenName.trim(),
                     full_name: `${familyName.trim()} ${givenName.trim()}`,
                     phone: normalizedPhone(phone),
+                    postal_address: postalAddress.trim(),
                   },
                 }
               : {}),
@@ -199,6 +203,7 @@ export function ClientAccountAuth({
               familyName: familyName.trim(),
               givenName: givenName.trim(),
               phone: normalizedPhone(phone),
+              postalAddress: postalAddress.trim(),
             }
           : undefined,
       );
@@ -286,6 +291,17 @@ export function ClientAccountAuth({
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
               </label>
+              <label className="block space-y-1 text-sm font-medium">
+                Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
+                <input
+                  autoComplete="street-address"
+                  maxLength={120}
+                  placeholder="Ex. BP 412 Korhogo"
+                  value={postalAddress}
+                  onChange={(event) => setPostalAddress(event.target.value)}
+                  className="min-h-11 w-full rounded-xl border bg-background px-3"
+                />
+              </label>
             </>
           )}
           <label className="block space-y-1 text-sm font-medium">
@@ -348,6 +364,17 @@ export function ClientAccountAuth({
                   maxLength={40}
                   value={givenName}
                   onChange={(event) => setGivenName(event.target.value)}
+                  className="min-h-11 w-full rounded-xl border bg-background px-3"
+                />
+              </label>
+              <label className="block space-y-1 text-sm font-medium">
+                Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
+                <input
+                  autoComplete="street-address"
+                  maxLength={120}
+                  placeholder="Ex. BP 412 Korhogo"
+                  value={postalAddress}
+                  onChange={(event) => setPostalAddress(event.target.value)}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
               </label>

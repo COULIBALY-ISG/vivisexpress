@@ -25,6 +25,7 @@ export type DriverProfile = {
   vehicleRegistration: string | null;
   emergencyName: string | null;
   emergencyPhone: string | null;
+  postalAddress: string | null;
   profilePhotoUrl: string | null;
   identityDocumentUrl: string | null;
   licenseDocumentUrl: string | null;
@@ -50,10 +51,11 @@ const profileSchema = z.object({
   vehicleRegistration: z.string().trim().max(40).nullable(),
   emergencyName: z.string().trim().max(120).nullable(),
   emergencyPhone: z.string().trim().max(30).nullable(),
+  postalAddress: z.string().trim().max(120).nullable(),
 });
 
 const PROFILE_COLUMNS =
-  "driver_legal_name,driver_birth_date,driver_nationality,driver_phone,driver_identity_type,driver_identity_number,driver_identity_expires_at,driver_license_number,driver_license_category,driver_license_expires_at,driver_vehicle_type,driver_vehicle_model,driver_vehicle_registration,driver_emergency_name,driver_emergency_phone,driver_profile_photo_path,driver_identity_document_path,driver_license_document_path,driver_affiliation,driver_payment_method,driver_payment_frequency,driver_payment_other_label";
+  "driver_legal_name,driver_birth_date,driver_nationality,driver_phone,driver_identity_type,driver_identity_number,driver_identity_expires_at,driver_license_number,driver_license_category,driver_license_expires_at,driver_vehicle_type,driver_vehicle_model,driver_vehicle_registration,driver_emergency_name,driver_emergency_phone,driver_profile_photo_path,driver_identity_document_path,driver_license_document_path,driver_affiliation,driver_payment_method,driver_payment_frequency,driver_payment_other_label,postal_address";
 
 async function getDb() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -111,6 +113,7 @@ function mapProfile(row: Record<string, unknown>, code: string, name: string, ac
     vehicleRegistration: row["driver_vehicle_registration"] as string | null,
     emergencyName: row["driver_emergency_name"] as string | null,
     emergencyPhone: row["driver_emergency_phone"] as string | null,
+    postalAddress: row["postal_address"] as string | null,
     profilePhotoUrl: row["profilePhotoUrl"] as string | null,
     identityDocumentUrl: row["identityDocumentUrl"] as string | null,
     licenseDocumentUrl: row["licenseDocumentUrl"] as string | null,
@@ -215,6 +218,7 @@ export const saveDriverProfile = createServerFn({ method: "POST" })
         driver_vehicle_registration: data.profile.vehicleRegistration || null,
         driver_emergency_name: data.profile.emergencyName || null,
         driver_emergency_phone: data.profile.emergencyPhone || null,
+        postal_address: data.profile.postalAddress || null,
       })
       .eq("code", data.driverCode.toUpperCase())
       .eq("role", "livreur")

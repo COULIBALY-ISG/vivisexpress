@@ -13,7 +13,7 @@ async function requireCustomer(code: string) {
   const db = await getDb();
   const { data, error } = await db
     .from("access_codes")
-    .select("code,role,name,active,account_email,account_phone,auth_user_id,customer_profile_photo_path")
+    .select("code,role,name,active,account_email,account_phone,auth_user_id,customer_profile_photo_path,postal_address")
     .eq("code", code.toUpperCase())
     .in("role", ["client", "particulier"])
     .eq("active", true)
@@ -44,13 +44,14 @@ export const getCustomerProfile = createServerFn({ method: "POST" })
       name: customer.name,
       email: customer.account_email,
       phone: customer.account_phone,
+      postalAddress: customer.postal_address,
       photoUrl: await signedProfilePhotoUrl(db, customer.customer_profile_photo_path),
     };
   });
 
 export const saveCustomerProfile = createServerFn({ method: "POST" })
   .inputValidator((value) =>
-    z.object({ code: codeSchema, name: z.string().trim().min(2).max(80) }).parse(value),
+    z.object({ code: codeSchema, name: z.string().trim().min(2).max(80), postalAddress: z.string().trim().max(120).default("") }).parse(value),
   )
   .handler(async ({ data }) => {
     const { db, customer } = await requireCustomer(data.code);
@@ -61,21 +62,21 @@ export const saveCustomerProfile = createServerFn({ method: "POST" })
       if (authError || !authResult.user) throw new Error("Impossible de vérifier votre compte client");
       const metadata = authResult.user.user_metadata ?? {};
       const { error: metadataError } = await db.auth.admin.updateUserById(customer.auth_user_id, {
-        user_metadata: { ...metadata, full_name: name },
+        user_metadata: { ...metadata, full_name: name, postal_address: data.postalAddress },
       });
       if (metadataError) throw new Error("Impossible d’enregistrer votre nom de profil");
     }
 
     const { data: updated, error } = await db
       .from("access_codes")
-      .update({ name })
+      .update({ name, postal_address: data.postalAddress || null })
       .eq("code", customer.code)
       .eq("role", customer.role)
       .eq("active", true)
-      .select("name")
+      .select("name,postal_address")
       .maybeSingle();
     if (error || !updated) throw new Error("Impossible d’enregistrer votre nom de profil");
-    return { name: updated.name };
+    return { name: updated.name, postalAddress: updated.postal_address };
   });
 
 const avatarSchema = z.object({

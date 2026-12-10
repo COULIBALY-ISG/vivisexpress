@@ -56,6 +56,7 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
             familyName: z.string().trim().min(1).max(40),
             givenName: z.string().trim().min(1).max(40),
             phone: z.string().regex(/^\+[1-9]\d{7,14}$/),
+            postalAddress: z.string().trim().max(120).optional(),
           })
           .optional(),
       })
@@ -76,6 +77,7 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
         normalizedPhone(metadataText(metadata, "phone")) ||
         data.profile?.phone ||
         "";
+      const postalAddress = metadataText(metadata, "postal_address") || data.profile?.postalAddress || "";
       const name = data.profile
         ? [familyName, givenName].filter(Boolean).join(" ")
         : metadataText(metadata, "full_name") || [familyName, givenName].filter(Boolean).join(" ");
@@ -91,12 +93,14 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
         given_name: givenName,
         full_name: name,
         phone,
+        postal_address: postalAddress,
       };
       if (
         metadataText(metadata, "family_name") !== familyName ||
         metadataText(metadata, "given_name") !== givenName ||
         metadataText(metadata, "full_name") !== name ||
         normalizedPhone(metadataText(metadata, "phone")) !== phone
+        || metadataText(metadata, "postal_address") !== postalAddress
       ) {
         const { error: metadataError } = await supabaseAdmin.auth.admin.updateUserById(
           authData.user.id,
@@ -117,6 +121,14 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
         _phone: phone,
       });
       if (error || !code) throw new Error(error?.message ?? "Impossible de préparer votre compte client.");
+
+      if (postalAddress) {
+        const { error: addressError } = await supabaseAdmin.from("access_codes")
+          .update({ postal_address: postalAddress })
+          .eq("code", code)
+          .eq("auth_user_id", authData.user.id);
+        if (addressError) throw new Error("Impossible d’enregistrer votre adresse postale.");
+      }
 
       metric("customer.account_identity.resolved", 1, { outcome: "success" });
       return { role: "client" as const, name, code };
@@ -148,6 +160,7 @@ export const createCode = createServerFn({ method: "POST" })
         businessName: z.string().trim().max(80).optional(),
         familyName: z.string().trim().max(40).optional(),
         givenName: z.string().trim().max(40).optional(),
+        postalAddress: z.string().trim().max(120).optional().default(""),
       })
       .parse(d),
   )
@@ -178,6 +191,15 @@ export const createCode = createServerFn({ method: "POST" })
       name,
       initials,
     });
+    if (data.postalAddress) {
+      const { error } = await db.from("access_codes")
+        .update({ postal_address: data.postalAddress })
+        .eq("code", code);
+      if (error) {
+        await db.from("access_codes").delete().eq("code", code);
+        throw new Error("Impossible d’enregistrer l’adresse postale. Vérifiez que la migration des profils est appliquée.");
+      }
+    }
     return { code };
   });
 

@@ -3,7 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { RefreshCw, Phone, MapPin, UsersRound } from "lucide-react";
 import { listFrequentCustomers, type FrequentCustomer } from "@/lib/admin-operations.functions";
 import { Button } from "@/components/ui/button";
-import { AccordionSection } from "@/components/accordion-section";
+import { AccordionSection, ManagementMenuGrid } from "@/components/accordion-section";
 
 export function AddressBook({ code, title = "Carnet d’adresses" }: { code: string; title?: string }) {
   const load = useServerFn(listFrequentCustomers);
@@ -21,7 +21,7 @@ export function AddressBook({ code, title = "Carnet d’adresses" }: { code: str
   }, [code, load]);
   useEffect(() => { void refresh(); }, [refresh]);
 
-  return <AccordionSection title={title} leading={<UsersRound className="size-5" />} className="space-y-3 rounded-2xl border bg-card p-4" contentClassName="space-y-3 pt-3">
+  return <ManagementMenuGrid><AccordionSection title={title} leading={<UsersRound className="size-4" />} managementTone="clients" contentClassName="space-y-3">
     <div className="flex items-center justify-between gap-2">
       <p className="text-xs text-muted-foreground">Clients regroupés par numéro, avec au moins deux commandes.</p>
       <Button size="icon" variant="ghost" aria-label="Actualiser le carnet" disabled={loading} onClick={() => void refresh()}><RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /></Button>
@@ -40,5 +40,5 @@ export function AddressBook({ code, title = "Carnet d’adresses" }: { code: str
         <p className="mt-2 text-[11px] text-muted-foreground">Dernière commande : {new Date(customer.lastOrderAt).toLocaleDateString("fr-FR")}</p>
       </article>)}
     </div>
-  </AccordionSection>;
+  </AccordionSection></ManagementMenuGrid>;
 }

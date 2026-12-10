@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { fcfa } from "@/lib/vivis";
 import type { WalletSummary, WalletTransaction } from "@/lib/wallets";
 import { adjustWallet } from "@/lib/orders.functions";
-import { AccordionSection } from "@/components/accordion-section";
+import { AccordionSection, ManagementMenuGrid } from "@/components/accordion-section";
 
 type WalletAdjustmentRequest = {
   ownerCode: string;
@@ -18,11 +18,20 @@ type WalletAdjustmentRequest = {
 };
 
 const signedAmount = (amount: number) => `${amount < 0 ? "−" : "+"}${fcfa(Math.abs(amount))}`;
+const walletDate = (value: string | null) => {
+  if (!value) return "Date non renseignée";
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Date non renseignée" : new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Africa/Abidjan",
+    dateStyle: "short",
+    timeStyle: "short",
+  }).format(date);
+};
 
 export function Wallets({ summary, admin, adminCode, loading, error, refresh }: {
   summary: WalletSummary | null;
   admin: boolean;
-  adminCode: string | undefined;
+  adminCode?: string;
   loading: boolean;
   error: string;
   refresh: () => Promise<void>;
@@ -98,7 +107,7 @@ export function Wallets({ summary, admin, adminCode, loading, error, refresh }: 
             <b className={t.driver < 0 ? "text-destructive" : "text-success"}>{signedAmount(t.driver)}</b>
           </div>
           <p className="text-xs text-muted-foreground">
-            {t.date ? new Date(t.date).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "Date non renseignée"}
+            {walletDate(t.date)}
             {t.vivis ? ` · VIVIS : ${signedAmount(t.vivis)}` : ""}
           </p>
           {t.reason && <p className="text-xs text-muted-foreground">Motif : {t.reason}</p>}
@@ -115,7 +124,7 @@ export function Wallets({ summary, admin, adminCode, loading, error, refresh }: 
     </>
   );
 
-  return <AccordionSection title={admin ? "Portefeuilles" : "Mon portefeuille"} leading={<Wallet className="size-5" />} className="space-y-4 rounded-2xl border bg-card p-4" contentClassName="space-y-4 pt-3">
+  return <ManagementMenuGrid><AccordionSection title={admin ? "Portefeuilles" : "Mon portefeuille"} leading={<Wallet className="size-4" />} managementTone="finance" contentClassName="space-y-4">
     <div className="flex items-center justify-between gap-2">
       <Button size="icon" variant="ghost" aria-label="Actualiser les portefeuilles" title="Actualiser" disabled={loading} onClick={() => void refresh()}>
         <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
@@ -194,5 +203,5 @@ export function Wallets({ summary, admin, adminCode, loading, error, refresh }: 
         {transactionHistory(w.transactions, w.code)}
       </>}
     </>}
-  </AccordionSection>;
+  </AccordionSection></ManagementMenuGrid>;
 }

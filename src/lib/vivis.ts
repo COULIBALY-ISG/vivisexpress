@@ -75,13 +75,27 @@ export type Order = {
   paidAt?: string;
   createdAt?: string;
   archivedAt?: string | null;
+  rawStatus?: string;
+  cancelReason?: string | null;
+  deliveryQuartier?: string | null;
+  receivedAt?: string | null;
   acceptedAt?: string | null;
   adminAssignedAt?: string | null;
+  readyAt?: string | null;
+  pickedUpAt?: string | null;
+  closedAt?: string | null;
   rating?: number | null;
   review?: string | null;
   restaurantId?: string | null;
   restaurantDeliveredAt?: string | null;
-  restaurantItems?: { dishId: string; name: string; quantity: number }[];
+  restaurantItems?: {
+    dishId: string;
+    name: string;
+    quantity: number;
+    unitPrice?: number;
+    optionsPrice?: number;
+    photoUrl?: string | null;
+  }[];
   restaurantReviews?: { dishId: string | null; rating: number; review: string | null }[];
   refusals?: { driver: string; reason: string; at: string }[];
   driverCode?: string | null;
@@ -219,6 +233,18 @@ export const driverStats = (orders: Order[], driverShare: number, code: string, 
     : splitOrderFee(o.fee ?? 0, driverShare, o.kind).driver;
   const earnings = paid.reduce((s, o) => s + gain(o), 0);
   const kinds = [...new Set(paid.map((o) => o.kind ?? "course"))];
+  const abidjanDateKey = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Abidjan",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const abidjanDayLabel = new Intl.DateTimeFormat("fr-FR", {
+    timeZone: "Africa/Abidjan",
+    day: "2-digit",
+    month: "2-digit",
+  });
+  const [currentYear = 0, currentMonth = 1, currentDay = 1] = abidjanDateKey.format(now).split("-").map(Number);
   return {
     paid: paid.length,
     ongoing: ongoing.length,
@@ -233,12 +259,14 @@ export const driverStats = (orders: Order[], driverShare: number, code: string, 
       })
       .sort((a, b) => b.earnings - a.earnings),
     byDay: Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(now);
-      d.setDate(now.getDate() - (6 - i));
-      const key = d.toDateString();
+      const d = new Date(Date.UTC(currentYear, currentMonth - 1, currentDay - (6 - i)));
+      const key = abidjanDateKey.format(d);
       return {
-        day: d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" }),
-        earnings: paid.filter((o) => o.createdAt && new Date(o.createdAt).toDateString() === key).reduce((s, o) => s + gain(o), 0),
+        day: abidjanDayLabel.format(d),
+        earnings: paid.filter((o) => {
+          const date = o.paidAt ?? o.deliveredAt ?? o.createdAt;
+          return date && abidjanDateKey.format(new Date(date)) === key;
+        }).reduce((s, o) => s + gain(o), 0),
       };
     }),
   };

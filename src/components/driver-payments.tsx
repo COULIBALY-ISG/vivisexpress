@@ -7,7 +7,7 @@ import { listDriverPaymentProfiles, listDriverPayouts, recordDriverPayout, saveD
 import type { WalletSummary } from "@/lib/wallets";
 import type { Database } from "@/integrations/supabase/types";
 import { fcfa } from "@/lib/vivis";
-import { AccordionSection } from "@/components/accordion-section";
+import { AccordionSection, ManagementMenuGrid } from "@/components/accordion-section";
 
 type Payout = Database["public"]["Tables"]["driver_payouts"]["Row"];
 const today = () => new Date().toISOString().slice(0, 10);
@@ -85,7 +85,7 @@ export function DriverPayments({ code, summary, refreshSummary }: { code: string
   };
   const input = "mt-1 w-full rounded-xl border bg-background px-3 py-2 text-sm";
 
-  return <AccordionSection title="Paiement des livreurs" leading={<Wallet className="size-5" />} className="space-y-4 rounded-2xl border bg-card p-4" contentClassName="space-y-4 pt-3">
+  return <ManagementMenuGrid><AccordionSection title="Paiement des livreurs" leading={<Wallet className="size-4" />} managementTone="payments" contentClassName="space-y-4">
     <div className="flex items-center justify-between gap-2"><p className="text-xs text-muted-foreground">Choisissez le moyen et la fréquence, puis enregistrez chaque versement. Le solde est débité automatiquement.</p><Button size="icon" variant="ghost" aria-label="Actualiser les livreurs" disabled={loading} onClick={() => void refreshProfiles()}><RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} /></Button></div>
     {error && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
     <label className="block text-xs font-semibold text-muted-foreground">Livreur<select aria-label="Livreur à payer" value={selectedCode} onChange={(event) => setSelectedCode(event.target.value)} className={input}><option value="">Choisir un livreur</option>{profiles.map((profile) => <option key={profile.code} value={profile.code}>{profile.name} · {profile.code}{profile.active ? "" : " · inactif"}</option>)}</select></label>
@@ -111,5 +111,5 @@ export function DriverPayments({ code, summary, refreshSummary }: { code: string
         {payouts.map((payout) => <article key={payout.id} className="rounded-xl bg-muted p-3 text-sm"><div className="flex justify-between gap-2"><b>{fcfa(payout.amount)}</b><b>{payout.payment_method === "wave" ? "Wave" : "Espèces"}</b></div><p className="mt-1 text-xs text-muted-foreground">{new Date(payout.paid_at).toLocaleString("fr-FR")} · {frequencyLabel[payout.frequency as DriverPaymentProfile["paymentFrequency"]] ?? payout.frequency}</p><p className="text-xs text-muted-foreground">Période : {new Date(`${payout.period_start}T00:00:00`).toLocaleDateString("fr-FR")} – {new Date(`${payout.period_end}T00:00:00`).toLocaleDateString("fr-FR")}{payout.period_label ? ` · ${payout.period_label}` : ""}</p>{payout.reference && <p className="text-xs">Référence : {payout.reference}</p>}{payout.note && <p className="text-xs">{payout.note}</p>}</article>)}
       </div>
     </>}
-  </AccordionSection>;
+  </AccordionSection></ManagementMenuGrid>;
 }

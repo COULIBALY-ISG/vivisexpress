@@ -97,6 +97,7 @@ export function CustomerSignupWizard({
   const [emailConfirmationPending, setEmailConfirmationPending] = useState(false);
   const [neighborhood, setNeighborhood] = useState("");
   const [landmark, setLandmark] = useState("");
+  const [postalAddress, setPostalAddress] = useState("");
   const [position, setPosition] = useState<{ lat: number; lng: number } | null>(null);
   const [positionMessage, setPositionMessage] = useState("");
   const [positionBusy, setPositionBusy] = useState(false);
@@ -119,6 +120,7 @@ export function CustomerSignupWizard({
       const nextFamilyName = metadataValue(metadata, "family_name") || metadataValue(metadata, "last_name") || nameParts.slice(1).join(" ");
       const nextGivenName = metadataValue(metadata, "given_name") || metadataValue(metadata, "first_name") || nameParts[0] || "";
       const nextPhone = metadataValue(metadata, "phone");
+      setPostalAddress(metadataValue(metadata, "postal_address"));
       setFamilyName(nextFamilyName);
       setGivenName(nextGivenName);
       setPhone(nextPhone || "+225 ");
@@ -238,6 +240,7 @@ export function CustomerSignupWizard({
       setFamilyName(metadataValue(metadata, "family_name") || metadataValue(metadata, "last_name") || nameParts.slice(1).join(" "));
       setGivenName(metadataValue(metadata, "given_name") || metadataValue(metadata, "first_name") || nameParts[0] || "");
       setPhone(metadataValue(metadata, "phone"));
+      setPostalAddress(metadataValue(metadata, "postal_address"));
       setEmail(data.session.user.email ?? email);
       setEmailLocked(true);
       setAuthReady(true);
@@ -298,6 +301,7 @@ export function CustomerSignupWizard({
           given_name: givenName.trim(),
           full_name: `${familyName.trim()} ${givenName.trim()}`,
           phone: normalizedPhone,
+          postal_address: postalAddress.trim(),
           delivery_neighborhood: neighborhood.trim(),
           delivery_landmark: landmark.trim(),
         },
@@ -306,7 +310,7 @@ export function CustomerSignupWizard({
       const account = await resolveAccount({
         data: {
           accessToken: sessionData.session.access_token,
-          profile: { familyName: familyName.trim(), givenName: givenName.trim(), phone: normalizedPhone },
+          profile: { familyName: familyName.trim(), givenName: givenName.trim(), phone: normalizedPhone, postalAddress: postalAddress.trim() },
         },
       });
       await saveLocation({ data: {
@@ -498,6 +502,9 @@ export function CustomerSignupWizard({
                 </label>
                 <label className="text-sm font-semibold">Point de repère
                   <input required maxLength={100} placeholder="Ex. en face de la pharmacie" value={landmark} onChange={(event) => setLandmark(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                </label>
+                <label className="text-sm font-semibold">Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
+                  <input maxLength={120} placeholder="Ex. BP 412 Korhogo" value={postalAddress} onChange={(event) => setPostalAddress(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
                 </label>
                 {position && <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">Coordonnées GPS enregistrées pour aider à la livraison.</p>}
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

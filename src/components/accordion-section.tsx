@@ -1,4 +1,4 @@
-import { createContext, useContext, useId, useState, type ReactNode } from "react";
+import { Children, createContext, useContext, useId, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 
 type AccordionState = {
@@ -6,11 +6,25 @@ type AccordionState = {
   setOpenId: (id: string | null) => void;
 };
 
+export type ManagementMenuTone = "codes" | "payments" | "settings" | "clients" | "finance" | "orders" | "creation";
+
 const AccordionContext = createContext<AccordionState | null>(null);
+type ManagementMenuGridState = { insideGrid: boolean; singleItem: boolean };
+const ManagementMenuGridContext = createContext<ManagementMenuGridState>({ insideGrid: false, singleItem: false });
 
 export function AccordionGroup({ children }: { children: ReactNode }) {
   const [openId, setOpenId] = useState<string | null>(null);
   return <AccordionContext.Provider value={{ openId, setOpenId }}>{children}</AccordionContext.Provider>;
+}
+
+export function ManagementMenuGrid({ children, className = "" }: { children: ReactNode; className?: string }) {
+  const itemCount = Children.toArray(children).length;
+  const layoutClass = itemCount === 2 ? "management-menu-grid--pair" : itemCount >= 3 ? "management-menu-grid--many" : "management-menu-grid--single";
+  return (
+    <ManagementMenuGridContext.Provider value={{ insideGrid: true, singleItem: itemCount === 1 }}>
+      <div className={`management-menu-grid ${layoutClass} ${className}`.trim()}>{children}</div>
+    </ManagementMenuGridContext.Provider>
+  );
 }
 
 export function AccordionSection({
@@ -21,16 +35,19 @@ export function AccordionSection({
   contentClassName = "pt-3",
   id,
   leading,
+  managementTone,
 }: {
-  title: string;
+  title: ReactNode;
   children: ReactNode;
   className?: string;
   headerClassName?: string;
   contentClassName?: string;
   id?: string;
   leading?: ReactNode;
+  managementTone?: ManagementMenuTone;
 }) {
   const parent = useContext(AccordionContext);
+  const menuGrid = useContext(ManagementMenuGridContext);
   const panelId = useId();
   const [localOpen, setLocalOpen] = useState(false);
   const [childOpenId, setChildOpenId] = useState<string | null>(null);
@@ -41,24 +58,45 @@ export function AccordionSection({
     else setLocalOpen((current) => !current);
   };
 
-  return (
-    <section id={id} className={className}>
+  const renderContent = () => (
+    <AccordionContext.Provider value={{ openId: childOpenId, setOpenId: setChildOpenId }}>
+      <ManagementMenuGridContext.Provider value={{ insideGrid: false, singleItem: false }}>
+        {children}
+      </ManagementMenuGridContext.Provider>
+    </AccordionContext.Provider>
+  );
+
+  if (managementTone && (!menuGrid.insideGrid || menuGrid.singleItem)) {
+    return (
+      <section id={id} className="management-menu-static">
+        <div className="management-menu-static-heading">
+          {leading && <span className="management-menu-icon-wrap">{leading}</span>}
+          <h2>{title}</h2>
+        </div>
+        <div className={`management-menu-static-content ${contentClassName}`.trim()}>{renderContent()}</div>
+      </section>
+    );
+  }
+
+  const section = (
+    <section id={id} data-management-menu={managementTone ? "true" : undefined} data-active={managementTone ? String(open) : undefined} className={managementTone ? "management-menu-item" : className}>
       <button
         type="button"
         aria-expanded={open}
         aria-controls={`${panelId}-content`}
         onClick={toggle}
-        className={`flex min-h-10 w-full items-center justify-between gap-3 text-left font-bold ${headerClassName}`}
+        data-tone={managementTone}
+        className={`${managementTone ? `management-menu-tile ${open ? "active" : ""}` : "flex min-h-10 w-full items-center justify-between gap-3 text-left font-bold"} ${headerClassName}`}
       >
-        {leading && <span className="flex shrink-0 items-center text-primary">{leading}</span>}
-        <span className="min-w-0 flex-1">{title}</span>
+        {leading && <span className="management-menu-icon-wrap">{leading}</span>}
+        <span className="management-menu-label">{title}</span>
         <ChevronDown className={`size-5 shrink-0 text-muted-foreground transition-transform duration-200 ${open ? "rotate-180" : ""}`} aria-hidden="true" />
       </button>
-      <div id={`${panelId}-content`} hidden={!open} className={contentClassName}>
-        <AccordionContext.Provider value={{ openId: childOpenId, setOpenId: setChildOpenId }}>
-          {children}
-        </AccordionContext.Provider>
+      <div id={`${panelId}-content`} hidden={!open} className={managementTone ? `management-menu-content ${contentClassName}` : contentClassName}>
+        {renderContent()}
       </div>
     </section>
   );
+
+  return section;
 }

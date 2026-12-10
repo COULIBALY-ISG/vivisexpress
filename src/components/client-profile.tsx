@@ -13,6 +13,7 @@ type CustomerProfile = {
   name: string;
   email: string | null;
   phone: string | null;
+  postalAddress: string | null;
   photoUrl: string | null;
 };
 
@@ -78,6 +79,7 @@ export function ClientProfilePage({
   const photoInput = useRef<HTMLInputElement>(null);
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
   const [name, setName] = useState("");
+  const [postalAddress, setPostalAddress] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savingPhoto, setSavingPhoto] = useState(false);
@@ -90,6 +92,7 @@ export function ClientProfilePage({
       const result = await loadProfile({ data: { code } });
       setProfile(result);
       setName(result.name);
+      setPostalAddress(result.postalAddress ?? "");
       setError("");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Impossible de charger votre profil");
@@ -108,9 +111,10 @@ export function ClientProfilePage({
     setSaving(true);
     setError("");
     try {
-      const result = await saveProfile({ data: { code, name: name.trim() } });
+      const result = await saveProfile({ data: { code, name: name.trim(), postalAddress: postalAddress.trim() } });
       setName(result.name);
-      setProfile((current) => current ? { ...current, name: result.name } : current);
+      setPostalAddress(result.postalAddress ?? "");
+      setProfile((current) => current ? { ...current, name: result.name, postalAddress: result.postalAddress } : current);
       onNameUpdated(result.name);
       toast.success("Profil mis à jour");
     } catch (reason) {
@@ -235,6 +239,17 @@ export function ClientProfilePage({
                 <input value={profile.phone} readOnly className="mt-1 min-h-11 w-full rounded-xl border bg-muted px-3 py-2.5 font-normal text-foreground" />
               </label>
             )}
+            <label className="block text-sm font-semibold">
+              Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
+              <input
+                value={postalAddress}
+                onChange={(event) => setPostalAddress(event.target.value)}
+                maxLength={120}
+                autoComplete="street-address"
+                placeholder="Ex. BP 412 Korhogo"
+                className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 py-2.5 font-normal text-foreground"
+              />
+            </label>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             <Button type="submit" disabled={saving || name.trim().length < 2} className="w-full">
               {saving ? "Enregistrement…" : "Enregistrer les modifications"}
