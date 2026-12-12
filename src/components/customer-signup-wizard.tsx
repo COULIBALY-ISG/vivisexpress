@@ -26,8 +26,21 @@ import { composeDeliveryAddress } from "@/lib/delivery-address";
 import { ensureCustomerAccount } from "@/lib/access.functions";
 import { saveCustomerDeliveryLocation } from "@/lib/location.functions";
 import { supabase } from "@/integrations/supabase/client";
+import { LegalConsentFields } from "@/components/legal-account-controls";
+import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
 
 const signupPendingKey = "vivis_signup_pending";
+const signupLegalPendingKey = "vivis_signup_legal_pending";
+
+function readSignupLegalPending() {
+  if (typeof window === "undefined") return { accepted: false, marketingOptIn: false };
+  try {
+    const value = JSON.parse(localStorage.getItem(signupLegalPendingKey) ?? "null") as { accepted?: boolean; marketingOptIn?: boolean } | null;
+    return { accepted: value?.accepted === true, marketingOptIn: value?.marketingOptIn === true };
+  } catch {
+    return { accepted: false, marketingOptIn: false };
+  }
+}
 
 type SignupStep = "intro" | "form" | "address" | "code";
 type SignupUser = {
@@ -35,6 +48,9 @@ type SignupUser = {
   name: string;
   code: string;
   accountAuthenticated: true;
+  loginType: "client_email" | "client_phone";
+  loginIdentifier: string;
+  authProvider?: "google";
 };
 
 const welcomeSlides: { title: string; text: string; icon: LucideIcon }[] = [
@@ -98,6 +114,8 @@ export function CustomerSignupWizard({
   const [neighborhood, setNeighborhood] = useState("");
   const [landmark, setLandmark] = useState("");
   const [postalAddress, setPostalAddress] = useState("");
+  const [legalConsent, setLegalConsent] = useState(() => readSignupLegalPending().accepted);
+  const [marketingOptIn, setMarketingOptIn] = useState(() => readSignupLegalPending().marketingOptIn);
   const [position, setPosition] = useState<{ lat: number; lng: number } | null>(null);
   const [positionMessage, setPositionMessage] = useState("");
   const [positionBusy, setPositionBusy] = useState(false);
@@ -135,13 +153,17 @@ export function CustomerSignupWizard({
   }, [open, resume]);
 
   const closeSignup = async () => {
-    if (!emailConfirmationPending) localStorage.removeItem(signupPendingKey);
+    if (!emailConfirmationPending) {
+      localStorage.removeItem(signupPendingKey);
+      localStorage.removeItem(signupLegalPendingKey);
+    }
     if (authReady) await supabase.auth.signOut().catch(() => undefined);
     onOpenChange(false);
   };
 
   const switchToLogin = async () => {
     localStorage.removeItem(signupPendingKey);
+    localStorage.removeItem(signupLegalPendingKey);
     if (authReady) await supabase.auth.signOut().catch(() => undefined);
     onOpenChange(false);
     onSwitchToLogin();
@@ -149,9 +171,14 @@ export function CustomerSignupWizard({
 
   const continueWithGoogle = async () => {
     if (busy) return;
+    if (!legalConsent) {
+      setError("Acceptez les informations juridiques avant de continuer avec Google.");
+      return;
+    }
     setError("");
     setBusy(true);
     localStorage.setItem(signupPendingKey, "true");
+    localStorage.setItem(signupLegalPendingKey, JSON.stringify({ accepted: true, marketingOptIn }));
     try {
       const { error: authError } = await supabase.auth.signInWithOAuth({
         provider: "google",
@@ -170,6 +197,10 @@ export function CustomerSignupWizard({
     if (busy) return;
     setError("");
     setMessage("");
+    if (!legalConsent) {
+      setError("Acceptez les informations juridiques pour créer votre compte.");
+      return;
+    }
     const normalizedPhone = normalizeIvoryCoastPhone(phone);
     if (!/^\+225\d{10}$/.test(normalizedPhone)) {
       setError("Saisissez un numéro ivoirien au format +225 07 00 00 00 00.");
@@ -185,6 +216,10 @@ export function CustomerSignupWizard({
       given_name: givenName.trim(),
       full_name: `${familyName.trim()} ${givenName.trim()}`,
       phone: normalizedPhone,
+      legal_consent_accepted: true,
+      legal_terms_version: LEGAL_TERMS_VERSION,
+      legal_privacy_version: LEGAL_PRIVACY_VERSION,
+      marketing_opt_in: marketingOptIn,
     };
     setBusy(true);
     try {
@@ -206,7 +241,7 @@ export function CustomerSignupWizard({
         password,
         options: {
           emailRedirectTo: window.location.origin,
-          data: profile,
+          data: { ...profile, legal_consent_accepted: true, legal_terms_version: LEGAL_TERMS_VERSION, legal_privacy_version: LEGAL_PRIVACY_VERSION, marketing_opt_in: marketingOptIn },
         },
       });
       if (authError) throw authError;
@@ -302,6 +337,10 @@ export function CustomerSignupWizard({
           full_name: `${familyName.trim()} ${givenName.trim()}`,
           phone: normalizedPhone,
           postal_address: postalAddress.trim(),
+          legal_consent_accepted: true,
+          legal_terms_version: LEGAL_TERMS_VERSION,
+          legal_privacy_version: LEGAL_PRIVACY_VERSION,
+          marketing_opt_in: marketingOptIn,
           delivery_neighborhood: neighborhood.trim(),
           delivery_landmark: landmark.trim(),
         },
@@ -310,7 +349,7 @@ export function CustomerSignupWizard({
       const account = await resolveAccount({
         data: {
           accessToken: sessionData.session.access_token,
-          profile: { familyName: familyName.trim(), givenName: givenName.trim(), phone: normalizedPhone, postalAddress: postalAddress.trim() },
+          profile: { familyName: familyName.trim(), givenName: givenName.trim(), phone: normalizedPhone, postalAddress: postalAddress.trim(), legalConsentAccepted: true, marketingOptIn },
         },
       });
       await saveLocation({ data: {
@@ -350,9 +389,32 @@ export function CustomerSignupWizard({
     }
   };
 
-  const finishSignup = () => {
+  const finishSignup = async () => {
+    let loginType: SignupUser["loginType"] = email.trim() ? "client_email" : "client_phone";
+    let loginIdentifier = email.trim() || phone.trim();
+    let authProvider: SignupUser["authProvider"];
+    try {
+      const { data } = await supabase.auth.getSession();
+      const authUser = data.session?.user;
+      if (authUser) {
+        const provider = typeof authUser.app_metadata?.provider === "string" ? authUser.app_metadata.provider : "";
+        const isPhone = provider === "phone" || (!provider && Boolean(authUser.phone) && !authUser.email);
+        loginType = isPhone ? "client_phone" : "client_email";
+        loginIdentifier = isPhone ? authUser.phone ?? phone.trim() : authUser.email ?? email.trim();
+        if (provider === "google") authProvider = "google";
+      }
+    } catch { /* The account details already entered remain a usable fallback. */ }
     localStorage.removeItem(signupPendingKey);
-    onAuthenticated({ role: "client", name: `${familyName.trim()} ${givenName.trim()}`, code, accountAuthenticated: true });
+    localStorage.removeItem(signupLegalPendingKey);
+    onAuthenticated({
+      role: "client",
+      name: `${familyName.trim()} ${givenName.trim()}`,
+      code,
+      accountAuthenticated: true,
+      loginType,
+      loginIdentifier,
+      ...(authProvider ? { authProvider } : {}),
+    });
   };
 
   const currentSlide = welcomeSlides[slideIndex]!;
@@ -455,6 +517,7 @@ export function CustomerSignupWizard({
                     <input autoComplete="new-password" type="password" minLength={6} required value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
                   </label>
                 )}
+                <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} />
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
                 {message && <p role="status" className="rounded-xl bg-primary/5 p-3 text-sm text-muted-foreground">{message}</p>}
                 {emailConfirmationPending ? (
@@ -462,7 +525,7 @@ export function CustomerSignupWizard({
                     J’ai confirmé mon e-mail
                   </Button>
                 ) : (
-                  <Button type="submit" disabled={busy} className="mt-auto min-h-11 w-full">
+                  <Button type="submit" disabled={busy || !legalConsent} className="mt-auto min-h-11 w-full">
                     {busy ? "Veuillez patienter…" : "Continuer"}
                   </Button>
                 )}
@@ -470,7 +533,7 @@ export function CustomerSignupWizard({
               {!authReady && !emailConfirmationPending && (
                 <>
                   <div className="my-4 flex items-center gap-3 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />ou<span className="h-px flex-1 bg-border" /></div>
-                  <Button type="button" variant="outline" disabled={busy} onClick={() => void continueWithGoogle()} className="min-h-11 w-full">
+                  <Button type="button" variant="outline" disabled={busy || !legalConsent} onClick={() => void continueWithGoogle()} className="min-h-11 w-full">
                     <GoogleMark /> Continuer avec Google
                   </Button>
                 </>

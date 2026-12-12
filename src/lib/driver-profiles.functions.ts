@@ -199,6 +199,7 @@ export const saveDriverProfile = createServerFn({ method: "POST" })
     const { data: updated, error } = await db
       .from("access_codes")
       .update({
+        ...(data.profile.legalName?.trim() ? { name: data.profile.legalName.trim() } : {}),
         driver_legal_name: data.profile.legalName || null,
         driver_birth_date: data.profile.birthDate,
         driver_nationality: data.profile.nationality || null,

@@ -1,4 +1,4 @@
-import { Children, createContext, useContext, useId, useState, type ReactNode } from "react";
+import { Children, createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 
 type AccordionState = {
@@ -36,6 +36,7 @@ export function AccordionSection({
   id,
   leading,
   managementTone,
+  defaultOpen = false,
 }: {
   title: ReactNode;
   children: ReactNode;
@@ -45,13 +46,21 @@ export function AccordionSection({
   id?: string;
   leading?: ReactNode;
   managementTone?: ManagementMenuTone;
+  defaultOpen?: boolean;
 }) {
   const parent = useContext(AccordionContext);
   const menuGrid = useContext(ManagementMenuGridContext);
   const panelId = useId();
-  const [localOpen, setLocalOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(defaultOpen);
+  const defaultOpenRequested = useRef(false);
   const [childOpenId, setChildOpenId] = useState<string | null>(null);
   const open = parent ? parent.openId === panelId : localOpen;
+
+  useEffect(() => {
+    if (!defaultOpen || !parent || defaultOpenRequested.current) return;
+    defaultOpenRequested.current = true;
+    parent.setOpenId(panelId);
+  }, [defaultOpen, parent, panelId]);
 
   const toggle = () => {
     if (parent) parent.setOpenId(open ? null : panelId);

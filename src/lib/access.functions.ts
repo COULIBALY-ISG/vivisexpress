@@ -3,6 +3,7 @@ import { metric } from "@vercel/functions";
 import { z } from "zod";
 import { businessCodeInitials, personCodeInitials } from "@/lib/access-code-format";
 import { createRegisteredAccessCode } from "@/lib/access-code-generator";
+import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
 
 const ROLES = ["distributeur", "fournisseur", "livreur", "client", "restaurant", "restaurateur", "restaurateur_equipe", "particulier"] as const;
 
@@ -57,6 +58,8 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
             givenName: z.string().trim().min(1).max(40),
             phone: z.string().regex(/^\+[1-9]\d{7,14}$/),
             postalAddress: z.string().trim().max(120).optional(),
+            legalConsentAccepted: z.boolean().optional(),
+            marketingOptIn: z.boolean().optional(),
           })
           .optional(),
       })
@@ -128,6 +131,32 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
           .eq("code", code)
           .eq("auth_user_id", authData.user.id);
         if (addressError) throw new Error("Impossible d’enregistrer votre adresse postale.");
+      }
+
+      const consentAccepted = metadata["legal_consent_accepted"] === true || data.profile?.legalConsentAccepted === true;
+      const acceptedTermsVersion = metadataText(metadata, "legal_terms_version") || (data.profile?.legalConsentAccepted ? LEGAL_TERMS_VERSION : "");
+      const acceptedPrivacyVersion = metadataText(metadata, "legal_privacy_version") || (data.profile?.legalConsentAccepted ? LEGAL_PRIVACY_VERSION : "");
+      if (consentAccepted && acceptedTermsVersion === LEGAL_TERMS_VERSION && acceptedPrivacyVersion === LEGAL_PRIVACY_VERSION) {
+        const legalDb = supabaseAdmin as any;
+        const { data: legalRow, error: legalReadError } = await legalDb.from("access_codes")
+          .select("legal_terms_version,legal_privacy_version,legal_consent_at,marketing_opt_in")
+          .eq("code", code).eq("auth_user_id", authData.user.id).maybeSingle();
+        if (legalReadError) throw new Error("Impossible de vérifier le consentement juridique.");
+        const marketingOptIn = data.profile?.marketingOptIn ?? (metadata["marketing_opt_in"] === true);
+        if (legalRow?.legal_terms_version !== LEGAL_TERMS_VERSION
+          || legalRow?.legal_privacy_version !== LEGAL_PRIVACY_VERSION
+          || !legalRow?.legal_consent_at
+          || Boolean(legalRow?.marketing_opt_in) !== marketingOptIn) {
+          const { error: consentError } = await legalDb.rpc("record_vivis_legal_consent", {
+            _code: code,
+            _auth_user_id: authData.user.id,
+            _terms_version: LEGAL_TERMS_VERSION,
+            _privacy_version: LEGAL_PRIVACY_VERSION,
+            _marketing_opt_in: marketingOptIn,
+            _source: "signup",
+          });
+          if (consentError) throw new Error("Impossible de journaliser votre consentement.");
+        }
       }
 
       metric("customer.account_identity.resolved", 1, { outcome: "success" });

@@ -8,6 +8,7 @@ const { auth, resolveAccount } = vi.hoisted(() => ({
     signInWithPassword: vi.fn(),
     signInWithOtp: vi.fn(),
     verifyOtp: vi.fn(),
+    signInWithOAuth: vi.fn(),
   },
   resolveAccount: vi.fn(),
 }));
@@ -27,6 +28,7 @@ describe("Client account authentication", () => {
       error: null,
     });
     auth.signInWithOtp.mockResolvedValue({ error: null });
+    auth.signInWithOAuth.mockResolvedValue({ error: null });
     auth.verifyOtp.mockResolvedValue({
       data: { session: { access_token: "account-token" } },
       error: null,
@@ -59,6 +61,8 @@ describe("Client account authentication", () => {
         name: "Diallo Awa",
         code: "VV-CLDA26JA01",
         accountAuthenticated: true,
+        loginType: "client_email",
+        loginIdentifier: "awa@example.com",
       });
     });
     expect(auth.signUp).toHaveBeenCalledWith({
@@ -70,6 +74,7 @@ describe("Client account authentication", () => {
           given_name: "Awa",
           full_name: "Diallo Awa",
           phone: "+2250700000000",
+          postal_address: "",
         },
       },
     });
@@ -80,6 +85,7 @@ describe("Client account authentication", () => {
           familyName: "Diallo",
           givenName: "Awa",
           phone: "+2250700000000",
+          postalAddress: "",
         },
       },
     });
@@ -117,6 +123,7 @@ describe("Client account authentication", () => {
             familyName: "Diallo",
             givenName: "Awa",
             phone: "+2250700000000",
+            postalAddress: "",
           },
         },
       });
@@ -127,6 +134,8 @@ describe("Client account authentication", () => {
       name: "Diallo Awa",
       code: "VV-CLDA26JA01",
       accountAuthenticated: true,
+      loginType: "client_email",
+      loginIdentifier: "awa@example.com",
     });
   });
 
@@ -180,6 +189,7 @@ describe("Client account authentication", () => {
             given_name: "Awa",
             full_name: "Diallo Awa",
             phone: "+2250700000000",
+            postal_address: "",
           },
         },
       });
@@ -199,6 +209,8 @@ describe("Client account authentication", () => {
         name: "Diallo Awa",
         code: "VV-CLDA26JA01",
         accountAuthenticated: true,
+        loginType: "client_phone",
+        loginIdentifier: "+2250700000000",
       });
       expect(resolveAccount).toHaveBeenCalledWith({
         data: {
@@ -207,9 +219,64 @@ describe("Client account authentication", () => {
             familyName: "Diallo",
             givenName: "Awa",
             phone: "+2250700000000",
+            postalAddress: "",
           },
         },
       });
     });
+  });
+
+  it("prefills a remembered email and focuses the password without filling it", async () => {
+    render(
+      <ClientAccountAuth
+        initialView="login"
+        initialIdentifier="awa@example.com"
+        initialMethod="email"
+        onAuthenticated={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("Adresse e-mail")).toHaveValue("awa@example.com");
+    expect(screen.getByLabelText("Mot de passe")).toHaveValue("");
+    await waitFor(() => expect(screen.getByLabelText("Mot de passe")).toHaveFocus());
+  });
+
+  it("prefills a remembered phone but waits for the user to request an SMS", async () => {
+    render(
+      <ClientAccountAuth
+        initialView="login"
+        initialMethod="phone"
+        initialIdentifier="+2250700000000"
+        onAuthenticated={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("Téléphone")).toHaveValue("+2250700000000");
+    expect(auth.signInWithOtp).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByLabelText("Téléphone")).toHaveFocus());
+
+    fireEvent.click(screen.getByRole("button", { name: "Recevoir un code de connexion" }));
+    await waitFor(() => expect(auth.signInWithOtp).toHaveBeenCalledWith({
+      phone: "+2250700000000",
+      options: { shouldCreateUser: false },
+    }));
+  });
+
+  it("offers Google again for a remembered Google account", async () => {
+    render(
+      <ClientAccountAuth
+        initialView="login"
+        initialMethod="email"
+        initialIdentifier="awa@example.com"
+        initialProvider="google"
+        onAuthenticated={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Continuer avec Google" }));
+    await waitFor(() => expect(auth.signInWithOAuth).toHaveBeenCalledWith({
+      provider: "google",
+      options: { redirectTo: window.location.origin },
+    }));
   });
 });

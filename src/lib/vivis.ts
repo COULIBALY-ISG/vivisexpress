@@ -47,6 +47,66 @@ export type OrderKind = "course" | "catalogue" | "bon" | "repas" | "restaurant" 
 export type PaymentMethod = "especes" | "wave" | "orange_money" | "mtn_momo" | "moov_money";
 export type PaymentTiming = "prepayes" | "livraison";
 export type CustomerDeliveryLocation = { address: string; lat: number | null; lng: number | null };
+export type OrderInvoiceLine = {
+  name: string;
+  quantity: number;
+  unitPrice?: number;
+  optionsPrice?: number;
+  lineTotal: number;
+  options?: string[];
+};
+
+export type OrderInvoice = {
+  id: string;
+  invoice_type: "restaurant_customer" | "vivis_delivery";
+  invoice_number: string;
+  issued_at: string;
+  issuer_name: string;
+  issuer_code: string | null;
+  issuer_address: string | null;
+  issuer_phone: string | null;
+  recipient_name: string;
+  recipient_phone: string | null;
+  order_ref: string;
+  delivery_neighborhood: string | null;
+  line_items: OrderInvoiceLine[];
+  goods_amount: number;
+  delivery_fee: number;
+  total_amount: number;
+  currency: string;
+  fne_status?: "disabled" | "configuration_required" | "submitted" | "certified" | "error";
+  fne_number?: string | null;
+  fne_qr_code_url?: string | null;
+  fne_certified_at?: string | null;
+};
+
+export function normalizeOrderInvoiceLines(value: unknown): OrderInvoiceLine[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const line = entry as Record<string, unknown>;
+    const number = (key: string) => {
+      const candidate = line[key];
+      return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null;
+    };
+    const quantity = number("quantity");
+    const lineTotal = number("lineTotal");
+    if (quantity === null || lineTotal === null || typeof line["name"] !== "string") return [];
+    const unitPrice = number("unitPrice");
+    const optionsPrice = number("optionsPrice");
+    const options = Array.isArray(line["options"])
+      ? line["options"].filter((option): option is string => typeof option === "string")
+      : undefined;
+    return [{
+      name: line["name"],
+      quantity,
+      lineTotal,
+      ...(unitPrice !== null ? { unitPrice } : {}),
+      ...(optionsPrice !== null ? { optionsPrice } : {}),
+      ...(options?.length ? { options } : {}),
+    }];
+  });
+}
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   especes: "Espèces",
   wave: "Wave",
@@ -126,6 +186,7 @@ export type Order = {
   paymentMethod?: PaymentMethod | null;
   paymentStatus?: string | null;
   paymentReference?: string | null;
+  invoices?: OrderInvoice[];
   gpsTrackingEnabled?: boolean;
   driverLat?: number | null;
   driverLng?: number | null;

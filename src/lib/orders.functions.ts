@@ -3,7 +3,7 @@ import { metric } from "@vercel/functions";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { summarizeWallets, type WalletAdjustment, type WalletOrder, type WalletDriver } from "@/lib/wallets";
-import { customerSpendingStats, DEFAULT_TIERS, PRODUCTS, deliveryFee, type CustomerSpendingOrder } from "@/lib/vivis";
+import { customerSpendingStats, DEFAULT_TIERS, PRODUCTS, deliveryFee, normalizeOrderInvoiceLines, type CustomerSpendingOrder, type OrderInvoice } from "@/lib/vivis";
 import type { Database } from "@/integrations/supabase/types";
 
 const lineSchema = z.object({ productId: z.string().max(64), qty: z.number().int().min(0).max(10000) });
@@ -38,6 +38,28 @@ async function identify(code: string) {
   const { data } = await supabaseAdmin.from("access_codes").select("role,name,active,restaurant_id,available").eq("code", c).maybeSingle();
   if (!data || !data.active) throw new Error("Code invalide");
   return { db: supabaseAdmin, role: data.role, name: data.name, code: c, restaurantId: data.restaurant_id, available: data.available };
+}
+
+async function loadOrderInvoices(db: SupabaseClient<Database>, orderIds: string[]) {
+  const invoicesByOrder = new Map<string, OrderInvoice[]>();
+  for (let offset = 0; offset < orderIds.length; offset += 500) {
+    const ids = orderIds.slice(offset, offset + 500);
+    const { data, error } = await db.from("restaurant_order_invoices")
+      .select("*")
+      .in("order_id", ids)
+      .order("issued_at", { ascending: true });
+    if (error) throw new Error("Impossible de charger les factures des commandes");
+    for (const invoice of data ?? []) {
+      const current = invoicesByOrder.get(invoice.order_id) ?? [];
+      current.push({
+        ...invoice,
+        invoice_type: invoice.invoice_type as OrderInvoice["invoice_type"],
+        line_items: normalizeOrderInvoiceLines(invoice.line_items),
+      });
+      invoicesByOrder.set(invoice.order_id, current);
+    }
+  }
+  return invoicesByOrder;
 }
 
 async function verifyHistoryDriver(db: SupabaseClient<Database>, driverCode: string) {
@@ -460,6 +482,14 @@ export const listOrders = createServerFn({ method: "POST" })
         gpsTracks.set(location.order_id, points);
       }
     }
+    const canReadInvoices = me.role === "admin"
+      || me.role === "client"
+      || me.role === "particulier"
+      || me.role === "restaurateur";
+    const invoiceRows = canReadInvoices
+      ? rows.filter((row) => row.type_commande === "restaurant").map((row) => row.id)
+      : [];
+    const invoiceMap = await loadOrderInvoices(me.db, invoiceRows);
     const redact = me.role === "distributeur";
     return rows.map((r) => {
       const canViewGps = me.role === "admin"
@@ -467,6 +497,15 @@ export const listOrders = createServerFn({ method: "POST" })
         || (isCustomer(me.role) && r.client_code === me.code);
       return ({
       ...r,
+      ...(canReadInvoices && r.type_commande === "restaurant"
+        ? {
+            invoices: (invoiceMap.get(r.id) ?? []).filter((invoice) =>
+              (me.role === "client" || me.role === "particulier")
+                ? invoice.invoice_type === "restaurant_customer"
+                : true,
+            ),
+          }
+        : {}),
       ...(me.role === "restaurateur_equipe"
         ? { goods: 0, fee: 0, commission_vivis: 0, part_restaurant: 0, payment_reference: null }
         : {}),
@@ -633,8 +672,12 @@ export const listActiveOrders = createServerFn({ method: "POST" })
         });
       }
     }
+    const invoiceMap = await loadOrderInvoices(me.db, activeOrders
+      .filter((order) => order.type_commande === "restaurant")
+      .map((order) => order.id));
     return activeOrders.map((order) => ({
       ...order,
+      invoices: invoiceMap.get(order.id) ?? [],
       ...(
         order.restaurant_id && restaurantDetails.has(order.restaurant_id)
           ? restaurantDetails.get(order.restaurant_id)!
@@ -807,12 +850,16 @@ export const getAdminCommandDashboard = createServerFn({ method: "POST" })
       }
     }
 
+    const invoiceMap = await loadOrderInvoices(me.db, completed
+      .filter((order) => order.type_commande === "restaurant")
+      .map((order) => order.id));
     return {
       todayOrderCount: todayOrderCount ?? 0,
       onlineDriverCount: onlineDriverCount ?? 0,
       todayRevenue,
       completedToday: completed.map((order) => ({
         ...order,
+        invoices: invoiceMap.get(order.id) ?? [],
         completed_at: completedAt.get(order.id) ?? null,
         ...(order.restaurant_id && restaurantDetails.has(order.restaurant_id)
           ? restaurantDetails.get(order.restaurant_id)!

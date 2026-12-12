@@ -1124,6 +1124,128 @@ export type Database = {
           },
         ];
       };
+      restaurant_order_invoices: {
+        Row: {
+          created_at: string;
+          currency: string;
+          delivery_fee: number;
+          delivery_neighborhood: string | null;
+          goods_amount: number;
+          id: string;
+          invoice_number: string;
+          invoice_type: string;
+          issued_at: string;
+          issuer_address: string | null;
+          issuer_code: string | null;
+          issuer_name: string;
+          issuer_phone: string | null;
+          line_items: Json;
+          order_id: string;
+          order_ref: string;
+          recipient_name: string;
+          recipient_phone: string | null;
+          restaurant_id: string;
+          total_amount: number;
+        };
+        Insert: {
+          created_at?: string;
+          currency?: string;
+          delivery_fee?: number;
+          delivery_neighborhood?: string | null;
+          goods_amount?: number;
+          id?: string;
+          invoice_number: string;
+          invoice_type: string;
+          issued_at?: string;
+          issuer_address?: string | null;
+          issuer_code?: string | null;
+          issuer_name: string;
+          issuer_phone?: string | null;
+          line_items?: Json;
+          order_id: string;
+          order_ref: string;
+          recipient_name: string;
+          recipient_phone?: string | null;
+          restaurant_id: string;
+          total_amount?: number;
+        };
+        Update: {
+          created_at?: string;
+          currency?: string;
+          delivery_fee?: number;
+          delivery_neighborhood?: string | null;
+          goods_amount?: number;
+          id?: string;
+          invoice_number?: string;
+          invoice_type?: string;
+          issued_at?: string;
+          issuer_address?: string | null;
+          issuer_code?: string | null;
+          issuer_name?: string;
+          issuer_phone?: string | null;
+          line_items?: Json;
+          order_id?: string;
+          order_ref?: string;
+          recipient_name?: string;
+          recipient_phone?: string | null;
+          restaurant_id?: string;
+          total_amount?: number;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "restaurant_order_invoices_order_id_fkey";
+            columns: ["order_id"];
+            isOneToOne: false;
+            referencedRelation: "orders";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "restaurant_order_invoices_restaurant_id_fkey";
+            columns: ["restaurant_id"];
+            isOneToOne: false;
+            referencedRelation: "restaurants";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      thermal_printer_settings: {
+        Row: {
+          auto_print: boolean;
+          id: string;
+          paper_width: string;
+          restaurant_id: string | null;
+          scope_type: string;
+          updated_at: string;
+          updated_by_role: string;
+        };
+        Insert: {
+          auto_print?: boolean;
+          id?: string;
+          paper_width?: string;
+          restaurant_id?: string | null;
+          scope_type: string;
+          updated_at?: string;
+          updated_by_role?: string;
+        };
+        Update: {
+          auto_print?: boolean;
+          id?: string;
+          paper_width?: string;
+          restaurant_id?: string | null;
+          scope_type?: string;
+          updated_at?: string;
+          updated_by_role?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "thermal_printer_settings_restaurant_id_fkey";
+            columns: ["restaurant_id"];
+            isOneToOne: false;
+            referencedRelation: "restaurants";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       plat_options: {
         Row: {
           actif: boolean;
@@ -1341,6 +1463,7 @@ export type Database = {
           description: string | null;
           horaires: NonNullable<Json>;
           id: string;
+          invoice_code: string;
           latitude: number | null;
           logo_url: string | null;
           longitude: number | null;
@@ -1370,6 +1493,7 @@ export type Database = {
           description?: string | null;
           horaires?: NonNullable<Json>;
           id?: string;
+          invoice_code?: string;
           latitude?: number | null;
           logo_url?: string | null;
           longitude?: number | null;
@@ -1398,6 +1522,7 @@ export type Database = {
           description?: string | null;
           horaires?: NonNullable<Json>;
           id?: string;
+          invoice_code?: string;
           latitude?: number | null;
           logo_url?: string | null;
           longitude?: number | null;

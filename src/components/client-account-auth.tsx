@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { ensureCustomerAccount } from "@/lib/access.functions";
 import { supabase } from "@/integrations/supabase/client";
+import { LegalConsentFields } from "@/components/legal-account-controls";
+import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
 
 type AccountView = "login" | "signup";
 type AccountMethod = "email" | "phone";
@@ -10,6 +12,9 @@ type AuthenticatedClient = {
   name: string;
   code: string;
   accountAuthenticated: true;
+  loginType: "client_email" | "client_phone";
+  loginIdentifier: string;
+  authProvider?: "google";
 };
 
 function normalizedPhone(phone: string) {
@@ -38,20 +43,28 @@ function authErrorMessage(reason: unknown, fallback: string) {
 export function ClientAccountAuth({
   initialView,
   initialError = "",
+  initialMethod = "email",
+  initialIdentifier = "",
+  initialProvider,
   onAuthenticated,
 }: {
   initialView: AccountView;
   initialError?: string;
+  initialMethod?: AccountMethod;
+  initialIdentifier?: string;
+  initialProvider?: "google";
   onAuthenticated: (user: AuthenticatedClient) => void;
 }) {
   const resolveAccount = useServerFn(ensureCustomerAccount);
   const [view] = useState<AccountView>(initialView);
-  const [method, setMethod] = useState<AccountMethod>("email");
+  const [method, setMethod] = useState<AccountMethod>(initialMethod);
   const [familyName, setFamilyName] = useState("");
   const [givenName, setGivenName] = useState("");
-  const [phone, setPhone] = useState("");
+  const [phone, setPhone] = useState(initialMethod === "phone" ? initialIdentifier : "");
   const [postalAddress, setPostalAddress] = useState("");
-  const [email, setEmail] = useState("");
+  const [legalConsent, setLegalConsent] = useState(false);
+  const [marketingOptIn, setMarketingOptIn] = useState(false);
+  const [email, setEmail] = useState(initialMethod === "email" ? initialIdentifier : "");
   const [password, setPassword] = useState("");
   const [otp, setOtp] = useState("");
   const [otpSent, setOtpSent] = useState(false);
@@ -59,6 +72,18 @@ export function ClientAccountAuth({
   const [error, setError] = useState(initialError);
   const [message, setMessage] = useState("");
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const phoneInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!initialIdentifier) return;
+    const frame = window.requestAnimationFrame(() => {
+      (initialMethod === "phone" ? phoneInputRef.current : passwordInputRef.current)
+        ?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [initialIdentifier, initialMethod]);
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return;
@@ -76,18 +101,23 @@ export function ClientAccountAuth({
 
   const completeSignIn = async (
     accessToken: string,
-    profile?: { familyName: string; givenName: string; phone: string; postalAddress?: string },
+    profile: { familyName: string; givenName: string; phone: string; postalAddress?: string; legalConsentAccepted?: boolean; marketingOptIn?: boolean } | undefined,
+    connection: { loginType: "client_email" | "client_phone"; loginIdentifier: string; authProvider?: "google" },
   ) => {
     const account = await resolveAccount({
       data: profile ? { accessToken, profile } : { accessToken },
     });
-    onAuthenticated({ ...account, accountAuthenticated: true });
+    onAuthenticated({ ...account, accountAuthenticated: true, ...connection });
   };
 
   const submitEmail = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || cooldownSeconds > 0) return;
     resetFeedback();
+    if (view === "signup" && !legalConsent) {
+      setError("Acceptez les informations juridiques pour créer votre compte.");
+      return;
+    }
     if (view === "signup" && !isValidInternationalPhone(phone)) {
       setError("Saisissez un téléphone au format international, par exemple +225 07 00 00 00 00.");
       return;
@@ -101,6 +131,7 @@ export function ClientAccountAuth({
           givenName: givenName.trim(),
           phone: normalizedPhone(phone),
           postalAddress: postalAddress.trim(),
+          ...(view === "signup" ? { legalConsentAccepted: true, marketingOptIn } : {}),
         };
         const {
           data: { session: currentSession },
@@ -111,7 +142,10 @@ export function ClientAccountAuth({
           currentSession &&
           currentSession.user.email?.trim().toLowerCase() === email.trim().toLowerCase()
         ) {
-          await completeSignIn(currentSession.access_token, profile);
+          await completeSignIn(currentSession.access_token, profile, {
+            loginType: "client_email",
+            loginIdentifier: email.trim(),
+          });
           return;
         }
 
@@ -125,12 +159,19 @@ export function ClientAccountAuth({
               full_name: `${familyName.trim()} ${givenName.trim()}`,
               phone: normalizedPhone(phone),
               postal_address: postalAddress.trim(),
+              legal_consent_accepted: true,
+              legal_terms_version: LEGAL_TERMS_VERSION,
+              legal_privacy_version: LEGAL_PRIVACY_VERSION,
+              marketing_opt_in: marketingOptIn,
             },
           },
         });
         if (authError) throw authError;
         if (data.session) {
-          await completeSignIn(data.session.access_token, profile);
+          await completeSignIn(data.session.access_token, profile, {
+            loginType: "client_email",
+            loginIdentifier: email.trim(),
+          });
         } else {
           setMessage(
             "Vérifiez votre adresse e-mail pour confirmer votre compte, puis connectez-vous.",
@@ -143,7 +184,10 @@ export function ClientAccountAuth({
         });
         if (authError) throw authError;
         if (!data.session) throw new Error("Aucune session n’a été créée. Réessayez.");
-        await completeSignIn(data.session.access_token);
+        await completeSignIn(data.session.access_token, undefined, {
+          loginType: "client_email",
+          loginIdentifier: email.trim(),
+        });
       }
     } catch (reason) {
       const delay = getRateLimitSeconds(reason);
@@ -158,6 +202,10 @@ export function ClientAccountAuth({
     event.preventDefault();
     if (busy || cooldownSeconds > 0) return;
     resetFeedback();
+    if (view === "signup" && !otpSent && !legalConsent) {
+      setError("Acceptez les informations juridiques avant de demander le code de vérification.");
+      return;
+    }
     if (!isValidInternationalPhone(phone)) {
       setError("Saisissez un téléphone au format international, par exemple +225 07 00 00 00 00.");
       return;
@@ -178,6 +226,10 @@ export function ClientAccountAuth({
                     full_name: `${familyName.trim()} ${givenName.trim()}`,
                     phone: normalizedPhone(phone),
                     postal_address: postalAddress.trim(),
+                    legal_consent_accepted: true,
+                    legal_terms_version: LEGAL_TERMS_VERSION,
+                    legal_privacy_version: LEGAL_PRIVACY_VERSION,
+                    marketing_opt_in: marketingOptIn,
                   },
                 }
               : {}),
@@ -204,8 +256,11 @@ export function ClientAccountAuth({
               givenName: givenName.trim(),
               phone: normalizedPhone(phone),
               postalAddress: postalAddress.trim(),
+              legalConsentAccepted: true,
+              marketingOptIn,
             }
           : undefined,
+        { loginType: "client_phone", loginIdentifier: normalizedPhone(phone) },
       );
     } catch (reason) {
       const delay = getRateLimitSeconds(reason);
@@ -222,6 +277,22 @@ export function ClientAccountAuth({
     setOtpSent(false);
     setOtp("");
     resetFeedback();
+  };
+
+  const continueWithGoogle = async () => {
+    if (busy) return;
+    setBusy(true);
+    resetFeedback();
+    try {
+      const { error: authError } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: window.location.origin },
+      });
+      if (authError) throw authError;
+    } catch (reason) {
+      setError(authErrorMessage(reason, "Connexion Google impossible. Réessayez."));
+      setBusy(false);
+    }
   };
 
   return (
@@ -310,9 +381,10 @@ export function ClientAccountAuth({
               autoComplete="email"
               type="email"
               required
+              ref={emailInputRef}
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              className="min-h-11 w-full rounded-xl border bg-background px-3"
+              className="min-h-11 w-full rounded-xl border bg-background px-3 text-base"
             />
           </label>
           <label className="block space-y-1 text-sm font-medium">
@@ -320,16 +392,20 @@ export function ClientAccountAuth({
             <input
               autoComplete={view === "signup" ? "new-password" : "current-password"}
               type="password"
+              ref={passwordInputRef}
               minLength={6}
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              className="min-h-11 w-full rounded-xl border bg-background px-3"
+              className="min-h-11 w-full rounded-xl border bg-background px-3 text-base"
             />
           </label>
+          {view === "signup" && (
+            <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} />
+          )}
           <button
             type="submit"
-            disabled={busy || cooldownSeconds > 0}
+            disabled={busy || cooldownSeconds > 0 || (view === "signup" && !legalConsent)}
             className="min-h-11 w-full rounded-xl bg-primary px-4 font-bold text-primary-foreground disabled:opacity-60"
           >
             {busy
@@ -383,6 +459,7 @@ export function ClientAccountAuth({
           <label className="block space-y-1 text-sm font-medium">
             Téléphone
             <input
+              ref={phoneInputRef}
               autoComplete="tel"
               type="tel"
               inputMode="tel"
@@ -391,7 +468,7 @@ export function ClientAccountAuth({
               readOnly={otpSent}
               value={phone}
               onChange={(event) => setPhone(event.target.value)}
-              className="min-h-11 w-full rounded-xl border bg-background px-3 read-only:bg-muted"
+              className="min-h-11 w-full rounded-xl border bg-background px-3 text-base read-only:bg-muted"
             />
           </label>
           {otpSent && (
@@ -409,9 +486,12 @@ export function ClientAccountAuth({
               />
             </label>
           )}
+          {view === "signup" && !otpSent && (
+            <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} />
+          )}
           <button
             type="submit"
-            disabled={busy || cooldownSeconds > 0}
+            disabled={busy || cooldownSeconds > 0 || (view === "signup" && !otpSent && !legalConsent)}
             className="min-h-11 w-full rounded-xl bg-primary px-4 font-bold text-primary-foreground disabled:opacity-60"
           >
             {busy
@@ -438,6 +518,17 @@ export function ClientAccountAuth({
             </button>
           )}
         </form>
+      )}
+
+      {view === "login" && method === "email" && initialProvider === "google" && (
+        <button
+          type="button"
+          onClick={() => void continueWithGoogle()}
+          disabled={busy}
+          className="mt-3 flex min-h-11 w-full cursor-pointer items-center justify-center rounded-xl border border-border bg-background px-4 font-semibold text-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:cursor-wait disabled:opacity-60"
+        >
+          {busy ? "Ouverture de Google…" : "Continuer avec Google"}
+        </button>
       )}
 
       {error && (

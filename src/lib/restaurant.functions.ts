@@ -6,7 +6,7 @@ import { calculateDeliveryRate, isNightDelivery, normalizeNeighborhood, straight
 import { businessCodeInitials } from "@/lib/access-code-format";
 import { RESTAURANT_CATEGORIES, type RestaurantCategory } from "@/lib/restaurant-categories";
 import { BUSINESS_CATEGORIES, BUSINESS_SPECIALTIES, isBusinessSpecialtyForCategory, toRestaurantCategory, type BusinessCategoryId, type BusinessSpecialtyId } from "@/lib/business-categories";
-import type { PaymentMethod, PaymentTiming } from "@/lib/vivis";
+import { normalizeOrderInvoiceLines, type OrderInvoice, type PaymentMethod, type PaymentTiming } from "@/lib/vivis";
 
 const codeSchema = z.string().trim().min(1).max(64);
 const restaurantCategorySchema = z.enum(
@@ -466,49 +466,61 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
     if (me && me.role !== "client") throw new Error("Réservé aux clients");
 
     const db = me?.db ?? (await import("@/integrations/supabase/client.server")).supabaseAdmin;
-    const withPartnerFlag = await db
+    const { data: baseRows, error: restaurantsError } = await db
       .from("restaurants")
-      .select("id,nom,description,logo_url,quartier,adresse,repere,statut,ouvert,partenaire,categorie_restaurant,business_category,business_specialty,mobile_money_fournisseur,mobile_money_numero")
+      .select("id,nom,quartier,adresse,repere,statut,ouvert")
       .in("statut", ["actif", "ferme"])
       .order("nom");
-    let restaurantRows = withPartnerFlag.data;
-    if (withPartnerFlag.error) {
-      const missingCategoryColumn = /categorie_restaurant/i.test(withPartnerFlag.error.message);
-      const missingPartnerColumn = /partenaire/i.test(withPartnerFlag.error.message);
-      const missingBusinessProfile = /business_category|business_specialty/i.test(withPartnerFlag.error.message);
-      if (missingBusinessProfile && !missingPartnerColumn && !missingCategoryColumn) {
-        const legacyRows = await db
-          .from("restaurants")
-          .select("id,nom,description,logo_url,quartier,adresse,repere,statut,ouvert,partenaire,categorie_restaurant,mobile_money_fournisseur,mobile_money_numero")
-          .in("statut", ["actif", "ferme"])
-          .order("nom");
-        if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
-        restaurantRows = (legacyRows.data ?? []).map((restaurant) => ({ ...restaurant, business_category: null, business_specialty: null }));
-      } else if (!missingPartnerColumn && !missingCategoryColumn) {
-        throw new Error("Impossible de charger les restaurants");
-      }
-      if (missingBusinessProfile && !missingPartnerColumn && !missingCategoryColumn) {
-        // Legacy business profiles remain visible by their existing restaurant category.
-      } else {
-      const coreFields = "id,nom,description,logo_url,quartier,adresse,repere,statut,ouvert,mobile_money_fournisseur,mobile_money_numero";
-      if (missingCategoryColumn && !missingPartnerColumn) {
-        const legacyRows = await db.from("restaurants").select(`${coreFields},partenaire`).in("statut", ["actif", "ferme"]).order("nom");
-        if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
-        restaurantRows = (legacyRows.data ?? []).map((restaurant) => ({ ...restaurant, categorie_restaurant: null, business_category: null, business_specialty: null }));
-      } else if (missingPartnerColumn && !missingCategoryColumn) {
-        const legacyRows = await db.from("restaurants").select(`${coreFields},categorie_restaurant`).in("statut", ["actif", "ferme"]).order("nom");
-        if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
-        restaurantRows = (legacyRows.data ?? []).map((restaurant) => ({ ...restaurant, partenaire: false, business_category: null, business_specialty: null }));
-      } else {
-        const legacyRows = await db.from("restaurants").select(coreFields).in("statut", ["actif", "ferme"]).order("nom");
-        if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
-        restaurantRows = (legacyRows.data ?? []).map((restaurant) => ({ ...restaurant, partenaire: false, categorie_restaurant: null, business_category: null, business_specialty: null }));
-      }
-      }
+    if (restaurantsError) {
+      console.error("Restaurant directory core query failed", restaurantsError);
+      throw new Error("Impossible de charger les restaurants");
     }
 
-    restaurantRows ??= [];
-    const restaurantIds = restaurantRows.map((restaurant) => restaurant.id);
+    const coreRestaurants = baseRows ?? [];
+    const restaurantIds = coreRestaurants.map((restaurant) => restaurant.id);
+    const presentationById = new Map<string, { description: string | null; logo_url: string | null }>();
+    const paymentById = new Map<string, { mobile_money_fournisseur: string | null; mobile_money_numero: string | null }>();
+    const partnerById = new Map<string, boolean>();
+    const legacyCategoryById = new Map<string, string | null>();
+    const businessProfileById = new Map<string, { business_category: string | null; business_specialty: string | null }>();
+    if (restaurantIds.length) {
+      const [presentationResult, paymentResult, partnersResult, legacyCategoriesResult, businessProfilesResult] = await Promise.all([
+        db.from("restaurants").select("id,description,logo_url").in("id", restaurantIds),
+        db.from("restaurants").select("id,mobile_money_fournisseur,mobile_money_numero").in("id", restaurantIds),
+        db.from("restaurants").select("id,partenaire").in("id", restaurantIds),
+        db.from("restaurants").select("id,categorie_restaurant").in("id", restaurantIds),
+        db.from("restaurants").select("id,business_category,business_specialty").in("id", restaurantIds),
+      ]);
+      if (presentationResult.error) console.warn("Restaurant presentation details unavailable", presentationResult.error.message);
+      else for (const row of presentationResult.data ?? []) presentationById.set(row.id, { description: row.description, logo_url: row.logo_url });
+      if (paymentResult.error) console.warn("Restaurant payment details unavailable", paymentResult.error.message);
+      else for (const row of paymentResult.data ?? []) paymentById.set(row.id, {
+        mobile_money_fournisseur: row.mobile_money_fournisseur,
+        mobile_money_numero: row.mobile_money_numero,
+      });
+      if (partnersResult.error) console.warn("Restaurant partner badges unavailable", partnersResult.error.message);
+      else for (const row of partnersResult.data ?? []) partnerById.set(row.id, row.partenaire);
+      if (legacyCategoriesResult.error) console.warn("Restaurant legacy categories unavailable", legacyCategoriesResult.error.message);
+      else for (const row of legacyCategoriesResult.data ?? []) legacyCategoryById.set(row.id, row.categorie_restaurant);
+      if (businessProfilesResult.error) console.warn("Restaurant business categories unavailable", businessProfilesResult.error.message);
+      else for (const row of businessProfilesResult.data ?? []) {
+        businessProfileById.set(row.id, {
+          business_category: row.business_category,
+          business_specialty: row.business_specialty,
+        });
+      }
+    }
+    const restaurantRows = coreRestaurants.map((restaurant) => ({
+      ...restaurant,
+      description: presentationById.get(restaurant.id)?.description ?? null,
+      logo_url: presentationById.get(restaurant.id)?.logo_url ?? null,
+      mobile_money_fournisseur: paymentById.get(restaurant.id)?.mobile_money_fournisseur ?? null,
+      mobile_money_numero: paymentById.get(restaurant.id)?.mobile_money_numero ?? null,
+      partenaire: partnerById.get(restaurant.id) ?? false,
+      categorie_restaurant: legacyCategoryById.get(restaurant.id) ?? null,
+      business_category: businessProfileById.get(restaurant.id)?.business_category ?? null,
+      business_specialty: businessProfileById.get(restaurant.id)?.business_specialty ?? null,
+    }));
     if (restaurantIds.length === 0) return { restaurants: [], dishes: [] };
 
     const [categoriesResult, dishesResult, statsResult, restaurantRatingsResult] = await Promise.all([
@@ -860,8 +872,28 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
           .limit(200));
     const { data: rows, error } = result;
     if (error) throw new Error("Impossible de charger les commandes");
+    const invoicesByOrder = new Map<string, OrderInvoice[]>();
+    if (me.role === "restaurateur" && rows?.length) {
+      const { data: invoices, error: invoiceError } = await me.db.from("restaurant_order_invoices")
+        .select("*")
+        .eq("restaurant_id", me.restaurantId)
+        .eq("invoice_type", "vivis_delivery")
+        .in("order_id", rows.map((row) => row.id))
+        .order("issued_at", { ascending: false });
+      if (invoiceError) throw new Error("Impossible de charger les factures de livraison");
+      for (const invoice of invoices ?? []) {
+        const current = invoicesByOrder.get(invoice.order_id) ?? [];
+        current.push({
+          ...invoice,
+          invoice_type: invoice.invoice_type as OrderInvoice["invoice_type"],
+          line_items: normalizeOrderInvoiceLines(invoice.line_items),
+        });
+        invoicesByOrder.set(invoice.order_id, current);
+      }
+    }
     return (rows ?? []).map((row) => ({
       ...row,
+      ...(me.role === "restaurateur" ? { invoices: invoicesByOrder.get(row.id) ?? [] } : {}),
       paiement_mode: row.paiement_mode as PaymentTiming,
       payment_method: row.payment_method as PaymentMethod | null,
     }));
@@ -873,13 +905,25 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
     const me = await restaurantFor(data.code);
     let orderQuery = me.db
       .from("orders")
-      .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee")
+      .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id")
       .eq("id", data.orderId)
       .eq("restaurant_id", me.restaurantId)
       .eq("type_commande", "restaurant");
     if (me.role === "restaurateur_equipe") orderQuery = orderQuery.neq("client_code", me.code);
-    const { data: order, error: orderError } = await orderQuery.maybeSingle();
-    if (orderError || !order) throw new Error("Commande introuvable ou indisponible.");
+    const { data: restaurantOrder, error: restaurantOrderError } = await orderQuery.maybeSingle();
+    if (restaurantOrderError) throw new Error("Impossible de charger cette commande.");
+    let order = restaurantOrder;
+    if (!order) {
+      const { data: placedOrder, error: placedOrderError } = await me.db.from("orders")
+        .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id")
+        .eq("id", data.orderId)
+        .eq("client_code", me.code)
+        .eq("type_commande", "restaurant")
+        .maybeSingle();
+      if (placedOrderError) throw new Error("Impossible de charger cette commande.");
+      order = placedOrder;
+    }
+    if (!order) throw new Error("Commande introuvable ou indisponible.");
 
     const { data: lines, error: linesError } = await me.db
       .from("commande_lignes")
@@ -888,8 +932,18 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
       .order("created_at");
     if (linesError) throw new Error("Impossible de charger les plats de cette commande.");
 
+    const { data: restaurant } = await me.db.from("restaurants")
+      .select("nom,telephone,adresse,quartier")
+      .eq("id", order.restaurant_id ?? me.restaurantId)
+      .maybeSingle();
+
     return {
       reference: order.ref,
+      restaurant: restaurant ? {
+        name: restaurant.nom,
+        phone: restaurant.telephone,
+        address: restaurant.adresse || restaurant.quartier,
+      } : null,
       clientName: order.client_name,
       status: order.status,
       preparationStatus: order.statut_preparation,
@@ -1613,6 +1667,7 @@ export const confirmRestaurantDeliveryStep = createServerFn({ method: "POST" })
       _action: data.action,
     });
     if (error) throw new Error(error.message);
+    await notifyAccountPushes();
     return { ok: true };
   });
 

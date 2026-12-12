@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import type { Order } from "@/lib/vivis";
 import { PAYMENT_METHOD_LABELS, fcfa } from "@/lib/vivis";
+import { OrderInvoiceActions } from "@/components/order-invoice-actions";
+import { ThermalTicketButton } from "@/components/thermal-printer";
 
 type HistoryTab = "today" | "archives" | "dishes" | "clients" | "report";
 type ReportPeriod = "week" | "month" | "last-month";
@@ -144,7 +146,7 @@ function orderLabel(order: Order) {
   return (order.paymentMethod && PAYMENT_METHOD_LABELS[order.paymentMethod]) || "Mode non renseigné";
 }
 
-export function RestaurantHistory({ orders, loading, error }: { orders: Order[]; loading: boolean; error: string }) {
+export function RestaurantHistory({ orders, loading, error, code }: { orders: Order[]; loading: boolean; error: string; code: string }) {
   const [tab, setTab] = useState<HistoryTab>("today");
   const [archiveFrom, setArchiveFrom] = useState("");
   const [archiveTo, setArchiveTo] = useState("");
@@ -333,7 +335,7 @@ export function RestaurantHistory({ orders, loading, error }: { orders: Order[];
               </p>
             ) : (
               <div className="mt-4 grid min-w-0 gap-3 xl:grid-cols-2">
-                {currentHistoryRows.map((order) => <DeliveryRecord key={order.dbId ?? order.id} order={order} />)}
+                {currentHistoryRows.map((order) => <DeliveryRecord key={order.dbId ?? order.id} order={order} code={code} />)}
               </div>
             )}
           </>
@@ -416,7 +418,7 @@ function HistorySummary({ orders }: { orders: Order[] }) {
   );
 }
 
-function DeliveryRecord({ order }: { order: Order }) {
+function DeliveryRecord({ order, code }: { order: Order; code: string }) {
   const delivered = isDelivered(order);
   const neighborhood = order.deliveryQuartier?.trim() || "Quartier non renseigné";
   const items = order.restaurantItems ?? [];
@@ -431,6 +433,10 @@ function DeliveryRecord({ order }: { order: Order }) {
           {delivered ? <CheckCircle2 className="size-3.5" aria-hidden="true" /> : <XCircle className="size-3.5" aria-hidden="true" />}
           {delivered ? "Livrée" : "Annulée"}
         </span>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <OrderInvoiceActions invoices={order.invoices} audience="restaurant" />
+        {order.dbId && <ThermalTicketButton code={code} orderId={order.dbId} />}
       </div>
 
       <div className="mt-3 grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 text-sm">

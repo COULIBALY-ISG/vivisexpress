@@ -10,6 +10,8 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as LegalRouteImport } from './routes/legal'
+import { Route as SuppressionCompteRouteImport } from './routes/suppression-compte'
 import { Route as ApiMenuImportRouteImport } from './routes/api/menu/import'
 import { Route as ApiPublicJobsAccountNotificationsRouteImport } from './routes/api/public/jobs/account-notifications'
 import { Route as ApiPublicJobsDriverNotificationsRouteImport } from './routes/api/public/jobs/driver-notifications'
@@ -18,6 +20,16 @@ import { Route as ApiPublicJobsUnacceptedOrdersRouteImport } from './routes/api/
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LegalRoute = LegalRouteImport.update({
+  id: '/legal',
+  path: '/legal',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SuppressionCompteRoute = SuppressionCompteRouteImport.update({
+  id: '/suppression-compte',
+  path: '/suppression-compte',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiMenuImportRoute = ApiMenuImportRouteImport.update({
@@ -46,6 +58,8 @@ const ApiPublicJobsUnacceptedOrdersRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/legal': typeof LegalRoute
+  '/suppression-compte': typeof SuppressionCompteRoute
   '/api/menu/import': typeof ApiMenuImportRoute
   '/api/public/jobs/account-notifications': typeof ApiPublicJobsAccountNotificationsRoute
   '/api/public/jobs/driver-notifications': typeof ApiPublicJobsDriverNotificationsRoute
@@ -53,6 +67,8 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/legal': typeof LegalRoute
+  '/suppression-compte': typeof SuppressionCompteRoute
   '/api/menu/import': typeof ApiMenuImportRoute
   '/api/public/jobs/account-notifications': typeof ApiPublicJobsAccountNotificationsRoute
   '/api/public/jobs/driver-notifications': typeof ApiPublicJobsDriverNotificationsRoute
@@ -61,6 +77,8 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/legal': typeof LegalRoute
+  '/suppression-compte': typeof SuppressionCompteRoute
   '/api/menu/import': typeof ApiMenuImportRoute
   '/api/public/jobs/account-notifications': typeof ApiPublicJobsAccountNotificationsRoute
   '/api/public/jobs/driver-notifications': typeof ApiPublicJobsDriverNotificationsRoute
@@ -70,6 +88,8 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/legal'
+    | '/suppression-compte'
     | '/api/menu/import'
     | '/api/public/jobs/account-notifications'
     | '/api/public/jobs/driver-notifications'
@@ -77,6 +97,8 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/legal'
+    | '/suppression-compte'
     | '/api/menu/import'
     | '/api/public/jobs/account-notifications'
     | '/api/public/jobs/driver-notifications'
@@ -84,6 +106,8 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/legal'
+    | '/suppression-compte'
     | '/api/menu/import'
     | '/api/public/jobs/account-notifications'
     | '/api/public/jobs/driver-notifications'
@@ -92,6 +116,8 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  LegalRoute: typeof LegalRoute
+  SuppressionCompteRoute: typeof SuppressionCompteRoute
   ApiMenuImportRoute: typeof ApiMenuImportRoute
   ApiPublicJobsAccountNotificationsRoute: typeof ApiPublicJobsAccountNotificationsRoute
   ApiPublicJobsDriverNotificationsRoute: typeof ApiPublicJobsDriverNotificationsRoute
@@ -105,6 +131,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/legal': {
+      id: '/legal'
+      path: '/legal'
+      fullPath: '/legal'
+      preLoaderRoute: typeof LegalRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/suppression-compte': {
+      id: '/suppression-compte'
+      path: '/suppression-compte'
+      fullPath: '/suppression-compte'
+      preLoaderRoute: typeof SuppressionCompteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/menu/import': {
@@ -140,6 +180,8 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  LegalRoute: LegalRoute,
+  SuppressionCompteRoute: SuppressionCompteRoute,
   ApiMenuImportRoute: ApiMenuImportRoute,
   ApiPublicJobsAccountNotificationsRoute:
     ApiPublicJobsAccountNotificationsRoute,

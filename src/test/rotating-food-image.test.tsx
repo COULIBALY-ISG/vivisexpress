@@ -8,21 +8,20 @@ describe("RotatingFoodImage", () => {
 
   it("shows each food image in sequence every five seconds", () => {
     const { container } = render(<RotatingFoodImage />);
-    const images = container.querySelectorAll("img");
+    const getImage = () => container.querySelector("img");
 
-    expect(images).toHaveLength(4);
-    expect(images[0]).toHaveAttribute("src", "/burger.jpeg");
-    expect(images[0]).toHaveAttribute("data-active", "true");
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(getImage()).toHaveAttribute("src", "/burger.jpeg");
+    expect(getImage()).toHaveAttribute("data-active", "true");
 
     act(() => vi.advanceTimersByTime(5000));
-    expect(images[1]).toHaveAttribute("src", "/tacos-crispy.jpeg");
-    expect(images[1]).toHaveAttribute("data-active", "true");
+    expect(container.querySelectorAll("img")).toHaveLength(1);
+    expect(getImage()).toHaveAttribute("src", "/tacos-crispy.jpeg");
 
     act(() => vi.advanceTimersByTime(10000));
-    expect(images[3]).toHaveAttribute("src", "/steak-cuit.jpeg");
-    expect(images[3]).toHaveAttribute("data-active", "true");
+    expect(getImage()).toHaveAttribute("src", "/steak-cuit.jpeg");
 
     act(() => vi.advanceTimersByTime(5000));
-    expect(images[0]).toHaveAttribute("data-active", "true");
+    expect(getImage()).toHaveAttribute("src", "/burger.jpeg");
   });
 });
