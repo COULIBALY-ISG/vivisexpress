@@ -335,7 +335,12 @@ export const getClientSpending = createServerFn({ method: "POST" })
   });
 
 export const listOrders = createServerFn({ method: "POST" })
-  .inputValidator((d) => z.object({ code: codeSchema, driverCode: z.string().min(1).max(64).optional(), includeArchived: z.boolean().default(false) }).parse(d))
+  .inputValidator((d) => z.object({
+    code: codeSchema,
+    driverCode: z.string().min(1).max(64).optional(),
+    includeArchived: z.boolean().default(false),
+    historyPeriod: z.enum(["today", "yesterday", "week", "all"]).optional(),
+  }).parse(d))
   .handler(async ({ data }) => {
     const me = await identify(data.code);
     if (data.driverCode && me.role !== "admin") throw new Error("Réservé à l'administrateur");
@@ -348,7 +353,41 @@ export const listOrders = createServerFn({ method: "POST" })
     }
     else if (isCustomer(me.role)) q = q.eq("client_code", me.code);
     else if (me.role === "livreur") {
-      q = me.available ? q.or(`status.eq.nouvelle,driver_code.eq.${me.code}`) : q.eq("driver_code", me.code);
+      if (data.includeArchived) {
+        q = q.eq("driver_code", me.code).in("status", ["livree", "payee"]);
+        const period = data.historyPeriod ?? "all";
+        if (period !== "all") {
+          const today = new Intl.DateTimeFormat("en-CA", {
+            timeZone: "Africa/Abidjan",
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+          }).format(new Date());
+          const startDate = new Date(`${today}T00:00:00.000Z`);
+          if (period === "yesterday") startDate.setUTCDate(startDate.getUTCDate() - 1);
+          if (period === "week") {
+            const mondayOffset = (startDate.getUTCDay() + 6) % 7;
+            startDate.setUTCDate(startDate.getUTCDate() - mondayOffset);
+          }
+          const endDate = new Date(startDate);
+          if (period === "today") endDate.setUTCDate(endDate.getUTCDate() + 1);
+          else if (period === "yesterday") endDate.setUTCDate(endDate.getUTCDate() + 1);
+          else endDate.setUTCDate(endDate.getUTCDate() + 7);
+          const start = startDate.toISOString();
+          const end = endDate.toISOString();
+          q = q.or([
+            `and(restaurant_delivered_at.gte.${start},restaurant_delivered_at.lt.${end})`,
+            `and(delivered_at.gte.${start},delivered_at.lt.${end})`,
+            `and(delivered_at.is.null,paid_at.gte.${start},paid_at.lt.${end})`,
+          ].join(","));
+        }
+      } else {
+        const assignedStatuses = ["acceptee", "en_preparation", "prete", "chauffeur_assigne", "retiree", "en_livraison"];
+        q = me.available
+          ? q.or(`and(status.eq.nouvelle,driver_dispatch_enabled.eq.true),and(driver_code.eq.${me.code},status.in.(${assignedStatuses.join(",")}))`)
+          : q.eq("driver_code", me.code).in("status", assignedStatuses);
+        q = q.is("archived_at", null);
+      }
     }
     else if (me.role === "distributeur") q = q.eq("kind", "bon");
     else if (me.role === "restaurateur" || me.role === "restaurateur_equipe") {
@@ -415,6 +454,19 @@ export const listOrders = createServerFn({ method: "POST" })
         .select("order_id,plat_id,nom_plat,quantite,prix_unitaire_fige,prix_options").in("order_id", ids).order("created_at");
       if (linesError) throw new Error("Impossible de charger le détail des commandes restaurant");
       restaurantLines.push(...(lines ?? []));
+    }
+    const externalOrderIds = rows.filter((row) => row.source_type === "external_api").map((row) => row.id);
+    const externalLinesByOrder = new Map<string, { name: string; quantity: number; unitPrice: number }[]>();
+    for (let offset = 0; offset < externalOrderIds.length; offset += 500) {
+      const ids = externalOrderIds.slice(offset, offset + 500);
+      const { data: externalLines, error: externalLinesError } = await (me.db as any).from("external_order_lines")
+        .select("order_id,name,quantity,unit_price").in("order_id", ids).order("created_at");
+      if (externalLinesError) throw new Error("Impossible de charger le détail des commandes externes");
+      for (const line of externalLines ?? []) {
+        const current = externalLinesByOrder.get(line.order_id) ?? [];
+        current.push({ name: line.name, quantity: line.quantity, unitPrice: line.unit_price });
+        externalLinesByOrder.set(line.order_id, current);
+      }
     }
     const restaurantDishPhotos = new Map<string, string | null>();
     if (me.role === "restaurateur" || me.role === "restaurateur_equipe") {
@@ -513,7 +565,11 @@ export const listOrders = createServerFn({ method: "POST" })
       description: r.type_commande === "restaurant"
         ? restaurantLines.filter((line) => line.order_id === r.id)
           .map((line) => `${line.quantite} × ${line.nom_plat}`).join(", ")
+          || externalLinesByOrder.get(r.id)?.map((line) => `${line.quantity} × ${line.name}`).join(", ")
+          || r.description
         : r.description,
+      sourceType: r.source_type as "app" | "external_api",
+      externalOrderRef: r.external_order_ref,
       ...(r.type_commande === "restaurant"
         ? {
             restaurantItems: restaurantLines.filter((line) => line.order_id === r.id)
@@ -617,6 +673,8 @@ export const listActiveOrders = createServerFn({ method: "POST" })
       restaurant_id: string | null;
       type_commande: string;
       statut_preparation: string | null;
+      source_type: string;
+      external_order_ref: string | null;
       gps_tracking_enabled: boolean;
       driver_lat: number | null;
       driver_lng: number | null;
@@ -625,7 +683,7 @@ export const listActiveOrders = createServerFn({ method: "POST" })
     for (let offset = 0; ; offset += 500) {
       const { data: rows, error } = await me.db
         .from("orders")
-        .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,lat,lng,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,gps_tracking_enabled,driver_lat,driver_lng,driver_location_updated_at")
+        .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,lat,lng,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,source_type,external_order_ref,gps_tracking_enabled,driver_lat,driver_lng,driver_location_updated_at")
         .in("status", [...ACTIVE_ORDER_STATUSES])
         .order("created_at")
         .order("id")
@@ -703,6 +761,8 @@ type AdminDashboardOrderRow = Pick<
   | "fee"
   | "restaurant_id"
   | "type_commande"
+  | "source_type"
+  | "external_order_ref"
   | "statut_preparation"
   | "paid_at"
   | "delivered_at"
@@ -768,7 +828,7 @@ export const getAdminCommandDashboard = createServerFn({ method: "POST" })
       }
       return rows;
     };
-    const fields = "id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,paid_at,delivered_at,restaurant_delivered_at,motif_annulation";
+    const fields = "id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,source_type,external_order_ref,paid_at,delivered_at,restaurant_delivered_at,motif_annulation";
     const [restaurantDeliveries, timestampedDeliveries, legacyDeliveries] = await Promise.all([
       readOrderPages((from, to) => me.db.from("orders").select(fields)
         .eq("type_commande", "restaurant").eq("statut_preparation", "livree")

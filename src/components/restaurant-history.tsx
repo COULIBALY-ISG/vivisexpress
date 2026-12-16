@@ -103,7 +103,7 @@ function isPaid(order: Order) {
 function finishDate(order: Order) {
   return isDelivered(order)
     ? order.restaurantDeliveredAt ?? order.deliveredAt ?? order.closedAt ?? order.createdAt ?? ""
-    : order.closedAt ?? order.createdAt ?? "";
+    : order.closedAt ?? order.archivedAt ?? order.createdAt ?? "";
 }
 
 function dateTime(value?: string | null) {
@@ -150,13 +150,17 @@ export function RestaurantHistory({ orders, loading, error, code }: { orders: Or
   const [tab, setTab] = useState<HistoryTab>("today");
   const [archiveFrom, setArchiveFrom] = useState("");
   const [archiveTo, setArchiveTo] = useState("");
+  const [archivePreset, setArchivePreset] = useState<"all" | "yesterday" | "week" | "custom">("all");
   const [archiveSearch, setArchiveSearch] = useState("");
   const [period, setPeriod] = useState<ReportPeriod>("week");
   const today = todayInKorhogo();
+  const yesterday = addDays(today, -1);
+  const mondayOffset = (new Date(`${today}T00:00:00.000Z`).getUTCDay() + 6) % 7;
+  const weekStart = addDays(today, -mondayOffset);
   const deliveredOrders = useMemo(() => orders.filter(isDelivered), [orders]);
   const cancelledOrders = useMemo(() => orders.filter(isCancelled), [orders]);
   const finishedOrders = useMemo(
-    () => orders.filter((order) => isDelivered(order) || isCancelled(order)).sort((a, b) => finishDate(b).localeCompare(finishDate(a))),
+    () => orders.filter((order) => isDelivered(order) || order.rawStatus === "payee" || isCancelled(order) || !!order.archivedAt).sort((a, b) => finishDate(b).localeCompare(finishDate(a))),
     [orders],
   );
 
@@ -165,16 +169,32 @@ export function RestaurantHistory({ orders, loading, error, code }: { orders: Or
     return finishedOrders.filter((order) => {
       const key = korhogoDateKey(finishDate(order));
       if (tab === "today" && key !== today) return false;
-      if (tab === "archives" && (!key || key >= today)) return false;
-      if (tab === "archives" && archiveFrom && key < archiveFrom) return false;
-      if (tab === "archives" && archiveTo && key > archiveTo) return false;
+      if (tab === "archives" && (!key || (archivePreset === "all" && key >= today))) return false;
+      if (tab === "archives" && archivePreset === "yesterday" && key !== yesterday) return false;
+      if (tab === "archives" && archivePreset === "week" && (key < weekStart || key > today)) return false;
+      if (tab === "archives" && archivePreset === "custom" && archiveFrom && key < archiveFrom) return false;
+      if (tab === "archives" && archivePreset === "custom" && archiveTo && key > archiveTo) return false;
       if (tab === "archives" && query) {
         const text = `${order.id} ${order.client} ${order.deliveryQuartier ?? ""} ${order.address ?? ""}`.toLocaleLowerCase("fr");
         if (!text.includes(query)) return false;
       }
       return true;
     });
-  }, [archiveFrom, archiveSearch, archiveTo, finishedOrders, tab, today]);
+  }, [archiveFrom, archivePreset, archiveSearch, archiveTo, finishedOrders, tab, today, weekStart, yesterday]);
+
+  const setQuickArchiveRange = (preset: "all" | "yesterday" | "week") => {
+    setArchivePreset(preset);
+    if (preset === "all") {
+      setArchiveFrom("");
+      setArchiveTo("");
+    } else if (preset === "yesterday") {
+      setArchiveFrom(yesterday);
+      setArchiveTo(yesterday);
+    } else {
+      setArchiveFrom(weekStart);
+      setArchiveTo(today);
+    }
+  };
 
   const dishStats = useMemo(() => {
     const dishes = new Map<string, { id: string; name: string; photo: string | null; quantity: number; revenue: number }>();
@@ -314,11 +334,20 @@ export function RestaurantHistory({ orders, loading, error, code }: { orders: Or
           <>
             {tab === "archives" && (
               <div className="mb-4 grid min-w-0 gap-3 rounded-2xl border bg-card p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(220px,1.4fr)] sm:p-4">
+                <div className="flex min-w-0 gap-2 overflow-x-auto pb-1 sm:col-span-full" role="group" aria-label="Période des archives">
+                  {([
+                    ["yesterday", "Hier"],
+                    ["week", "Cette semaine"],
+                    ["all", "Toutes les archives"],
+                  ] as const).map(([preset, label]) => (
+                    <button key={preset} type="button" aria-pressed={archivePreset === preset} onClick={() => setQuickArchiveRange(preset)} className={`min-h-10 shrink-0 rounded-full border px-3 text-xs font-semibold ${archivePreset === preset ? "border-primary bg-primary text-primary-foreground" : "bg-background text-foreground hover:bg-secondary"}`}>{label}</button>
+                  ))}
+                </div>
                 <label className="min-w-0 text-xs font-semibold text-muted-foreground">Du
-                  <input type="date" value={archiveFrom} max={archiveTo || today} onChange={(event) => setArchiveFrom(event.target.value)} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border bg-background px-3 text-sm text-foreground" />
+                  <input type="date" value={archiveFrom} max={archiveTo || today} onChange={(event) => { setArchiveFrom(event.target.value); setArchivePreset("custom"); }} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border bg-background px-3 text-sm text-foreground" />
                 </label>
                 <label className="min-w-0 text-xs font-semibold text-muted-foreground">Au
-                  <input type="date" value={archiveTo} min={archiveFrom || undefined} max={today} onChange={(event) => setArchiveTo(event.target.value)} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border bg-background px-3 text-sm text-foreground" />
+                  <input type="date" value={archiveTo} min={archiveFrom || undefined} max={today} onChange={(event) => { setArchiveTo(event.target.value); setArchivePreset("custom"); }} className="mt-1 min-h-11 w-full min-w-0 rounded-xl border bg-background px-3 text-sm text-foreground" />
                 </label>
                 <label className="min-w-0 text-xs font-semibold text-muted-foreground">Recherche
                   <span className="relative mt-1 block">
@@ -420,6 +449,8 @@ function HistorySummary({ orders }: { orders: Order[] }) {
 
 function DeliveryRecord({ order, code }: { order: Order; code: string }) {
   const delivered = isDelivered(order);
+  const cancelled = isCancelled(order);
+  const archivedOnly = !delivered && !cancelled;
   const neighborhood = order.deliveryQuartier?.trim() || "Quartier non renseigné";
   const items = order.restaurantItems ?? [];
   return (
@@ -429,9 +460,9 @@ function DeliveryRecord({ order, code }: { order: Order; code: string }) {
           <h2 className="break-all text-sm font-bold sm:text-base">{order.id}</h2>
           <p className="mt-1 text-xs text-muted-foreground">{dateTime(finishDate(order))}</p>
         </div>
-        <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${delivered ? "bg-success/10 text-success" : "bg-destructive/10 text-destructive"}`}>
-          {delivered ? <CheckCircle2 className="size-3.5" aria-hidden="true" /> : <XCircle className="size-3.5" aria-hidden="true" />}
-          {delivered ? "Livrée" : "Annulée"}
+        <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${delivered ? "bg-success/10 text-success" : cancelled ? "bg-destructive/10 text-destructive" : "bg-secondary text-secondary-foreground"}`}>
+          {delivered ? <CheckCircle2 className="size-3.5" aria-hidden="true" /> : cancelled ? <XCircle className="size-3.5" aria-hidden="true" /> : <History className="size-3.5" aria-hidden="true" />}
+          {delivered ? "Livrée" : cancelled ? "Annulée" : "Archivée"}
         </span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -446,7 +477,8 @@ function DeliveryRecord({ order, code }: { order: Order; code: string }) {
         <div className="min-w-0"><p className="text-xs text-muted-foreground">Paiement</p><p className="break-words font-semibold">{orderLabel(order)}</p></div>
       </div>
 
-      {!delivered && order.cancelReason && <p className="mt-3 rounded-xl bg-destructive/5 px-3 py-2 text-sm text-destructive"><b>Motif :</b> {order.cancelReason}</p>}
+      {cancelled && order.cancelReason && <p className="mt-3 rounded-xl bg-destructive/5 px-3 py-2 text-sm text-destructive"><b>Motif :</b> {order.cancelReason}</p>}
+      {archivedOnly && <p className="mt-3 rounded-xl bg-secondary/60 px-3 py-2 text-sm text-muted-foreground">Cette commande a été archivée à la clôture de la journée; son historique reste consultable.</p>}
 
       <details className="group mt-3 border-t pt-3">
         <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-3 text-sm font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">

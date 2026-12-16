@@ -171,6 +171,8 @@ export type Order = {
   lat?: number | null;
   lng?: number | null;
   kind?: OrderKind;
+  sourceType?: "app" | "external_api";
+  externalOrderRef?: string | null;
   restaurantStatus?: string | null;
   deliveryConfirmationCode?: string | null;
   restaurantCommission?: number;

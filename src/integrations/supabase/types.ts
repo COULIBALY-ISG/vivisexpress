@@ -259,7 +259,7 @@ export type Database = {
           client_code?: string | null;
           created_at?: string;
           driver_code?: string | null;
-          event_type?: string;
+          event_type?: "accepted" | "driver_assigned" | "picked_up" | "delivered" | "cancelled";
           id?: number;
           kind?: string;
           order_id?: string;
@@ -917,6 +917,63 @@ export type Database = {
           },
         ];
       };
+      external_webhook_outbox: {
+        Row: {
+          attempts: number;
+          created_at: string;
+          dead_letter_at: string | null;
+          delivered_at: string | null;
+          driver_name: string | null;
+          driver_phone: string | null;
+          event_type: "accepted" | "driver_assigned" | "picked_up" | "delivered" | "cancelled";
+          external_order_ref: string;
+          id: string;
+          last_error: string | null;
+          lease_until: string | null;
+          next_attempt_at: string;
+          order_id: string;
+          restaurant_id: string;
+          status: string;
+        };
+        Insert: {
+          attempts?: number;
+          created_at?: string;
+          dead_letter_at?: string | null;
+          delivered_at?: string | null;
+          driver_name?: string | null;
+          driver_phone?: string | null;
+          event_type: "accepted" | "driver_assigned" | "picked_up" | "delivered" | "cancelled";
+          external_order_ref: string;
+          id?: string;
+          last_error?: string | null;
+          lease_until?: string | null;
+          next_attempt_at?: string;
+          order_id: string;
+          restaurant_id: string;
+          status: string;
+        };
+        Update: {
+          attempts?: number;
+          created_at?: string;
+          dead_letter_at?: string | null;
+          delivered_at?: string | null;
+          driver_name?: string | null;
+          driver_phone?: string | null;
+          event_type?: "accepted" | "driver_assigned" | "picked_up" | "delivered" | "cancelled";
+          external_order_ref?: string;
+          id?: string;
+          last_error?: string | null;
+          lease_until?: string | null;
+          next_attempt_at?: string;
+          order_id?: string;
+          restaurant_id?: string;
+          status?: string;
+        };
+        Relationships: [
+          { foreignKeyName: "external_webhook_outbox_order_id_fkey"; columns: ["order_id"]; isOneToOne: false; referencedRelation: "orders"; referencedColumns: ["id"] },
+          { foreignKeyName: "external_webhook_outbox_restaurant_id_fkey"; columns: ["restaurant_id"]; isOneToOne: false; referencedRelation: "restaurants"; referencedColumns: ["id"] },
+        ];
+      };
       orders: {
         Row: {
           accepted_at: string | null;
@@ -943,6 +1000,7 @@ export type Database = {
           delivery_quartier: string | null;
           delivery_zone: string | null;
           delivery_vivis_amount: number | null;
+          driver_dispatch_enabled: boolean;
           driver_lat: number | null;
           description: string | null;
           driver_code: string | null;
@@ -950,6 +1008,7 @@ export type Database = {
           driver_lng: number | null;
           driver_name: string | null;
           estimation_preparation_minutes: number | null;
+          external_order_ref: string | null;
           fee: number;
           gps_tracking_enabled: boolean;
           goods: number;
@@ -980,6 +1039,7 @@ export type Database = {
           restaurant_delivered_at: string | null;
           review: string | null;
           status: string;
+          source_type: string;
           statut_preparation: string | null;
           type_commande: string;
         };
@@ -1009,6 +1069,7 @@ export type Database = {
           delivery_quartier?: string | null;
           delivery_zone?: string | null;
           delivery_vivis_amount?: number | null;
+          driver_dispatch_enabled?: boolean;
           driver_lat?: number | null;
           description?: string | null;
           driver_code?: string | null;
@@ -1016,6 +1077,7 @@ export type Database = {
           driver_lng?: number | null;
           driver_name?: string | null;
           estimation_preparation_minutes?: number | null;
+          external_order_ref?: string | null;
           fee?: number;
           gps_tracking_enabled?: boolean;
           goods?: number;
@@ -1046,6 +1108,7 @@ export type Database = {
           restaurant_delivered_at?: string | null;
           review?: string | null;
           status?: string;
+          source_type?: string;
           statut_preparation?: string | null;
           type_commande?: string;
         };
@@ -1074,6 +1137,7 @@ export type Database = {
           delivery_quartier?: string | null;
           delivery_zone?: string | null;
           delivery_vivis_amount?: number | null;
+          driver_dispatch_enabled?: boolean;
           driver_lat?: number | null;
           description?: string | null;
           driver_code?: string | null;
@@ -1081,6 +1145,7 @@ export type Database = {
           driver_lng?: number | null;
           driver_name?: string | null;
           estimation_preparation_minutes?: number | null;
+          external_order_ref?: string | null;
           fee?: number;
           gps_tracking_enabled?: boolean;
           goods?: number;
@@ -1111,6 +1176,7 @@ export type Database = {
           restaurant_delivered_at?: string | null;
           review?: string | null;
           status?: string;
+          source_type?: string;
           statut_preparation?: string | null;
           type_commande?: string;
         };
@@ -1458,6 +1524,11 @@ export type Database = {
       restaurants: {
         Row: {
           adresse: string | null;
+          api_dispatch_mode: string;
+          api_integration_enabled: boolean;
+          api_key_hash: string | null;
+          api_key_prefix: string | null;
+          api_webhook_url: string | null;
           categorie_restaurant: string | null;
           created_at: string;
           description: string | null;
@@ -1488,6 +1559,11 @@ export type Database = {
         ComputedFields: never;
         Insert: {
           adresse?: string | null;
+          api_dispatch_mode?: string;
+          api_integration_enabled?: boolean;
+          api_key_hash?: string | null;
+          api_key_prefix?: string | null;
+          api_webhook_url?: string | null;
           categorie_restaurant?: string | null;
           created_at?: string;
           description?: string | null;
@@ -1517,6 +1593,11 @@ export type Database = {
         };
         Update: {
           adresse?: string | null;
+          api_dispatch_mode?: string;
+          api_integration_enabled?: boolean;
+          api_key_hash?: string | null;
+          api_key_prefix?: string | null;
+          api_webhook_url?: string | null;
           categorie_restaurant?: string | null;
           created_at?: string;
           description?: string | null;
@@ -1629,6 +1710,36 @@ export type Database = {
       [_ in never]: never;
     };
     Functions: {
+      claim_external_webhook_events: {
+        Args: { _lease_seconds?: number; _limit?: number };
+        Returns: Database["public"]["Tables"]["external_webhook_outbox"]["Row"][];
+        SetofOptions: {
+          from: "*";
+          to: "external_webhook_outbox";
+          isOneToOne: false;
+          isSetofReturn: true;
+        };
+      };
+      consume_external_api_rate_limit: {
+        Args: { _api_key_hash: string; _limit?: number };
+        Returns: boolean;
+      };
+      create_external_restaurant_order: {
+        Args: {
+          _api_key_hash: string;
+          _customer_name: string;
+          _customer_phone: string;
+          _delivery_address_details: string;
+          _delivery_neighborhood: string;
+          _external_order_ref: string;
+          _items: Json;
+          _items_total_fcfa: number;
+          _payment_method: string;
+          _payment_status: string;
+          _restaurant_id: string;
+        };
+        Returns: Json;
+      };
       create_customer_access_code: {
         Args: {
           _auth_user_id: string;

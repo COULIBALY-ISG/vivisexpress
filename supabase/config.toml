@@ -1,4 +1,7 @@
 project_id = "ifibscvndsliybwswheb"
 
+[functions.external-order-webhook]
+verify_jwt = false
+
 [auth.email]
 enable_confirmations = false

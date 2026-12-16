@@ -851,25 +851,34 @@ export const setRestaurantOpen = createServerFn({ method: "POST" })
   });
 
 export const listRestaurantOrders = createServerFn({ method: "POST" })
-  .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
+  .inputValidator((value) => z.object({ code: codeSchema, scope: z.enum(["active", "all"]).default("active") }).parse(value))
   .handler(async ({ data }) => {
     const me = await restaurantFor(data.code);
     const ordersQuery = me.db.from("orders");
-    const result = await (me.role === "restaurateur_equipe"
+    let query = (me.role === "restaurateur_equipe"
       ? ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
+          .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact,source_type,external_order_ref")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
           .neq("client_code", me.code)
-          .order("created_at", { ascending: false })
-          .limit(200)
       : ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,goods,fee,paiement_mode,payment_method,paiement_statut,payment_reference,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact")
+          .select("id,ref,client_name,status,statut_preparation,goods,fee,paiement_mode,payment_method,paiement_statut,payment_reference,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact,source_type,external_order_ref")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
-          .neq("client_code", me.code)
-          .order("created_at", { ascending: false })
-          .limit(200));
+          .neq("client_code", me.code));
+    if (data.scope === "active") {
+      const day = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Africa/Abidjan",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+      query = query
+        .is("archived_at", null)
+        .gte("created_at", `${day}T00:00:00.000Z`)
+        .in("status", ["restaurant_recue", "nouvelle", "acceptee", "en_preparation", "chauffeur_assigne", "retiree", "en_livraison"]);
+    }
+    const result = await query.order("created_at", { ascending: false }).order("id").limit(200);
     const { data: rows, error } = result;
     if (error) throw new Error("Impossible de charger les commandes");
     const invoicesByOrder = new Map<string, OrderInvoice[]>();
@@ -893,6 +902,8 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
     }
     return (rows ?? []).map((row) => ({
       ...row,
+      sourceType: row.source_type as "app" | "external_api",
+      externalOrderRef: row.external_order_ref,
       ...(me.role === "restaurateur" ? { invoices: invoicesByOrder.get(row.id) ?? [] } : {}),
       paiement_mode: row.paiement_mode as PaymentTiming,
       payment_method: row.payment_method as PaymentMethod | null,
@@ -905,7 +916,7 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
     const me = await restaurantFor(data.code);
     let orderQuery = me.db
       .from("orders")
-      .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id")
+      .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id,source_type,external_order_ref")
       .eq("id", data.orderId)
       .eq("restaurant_id", me.restaurantId)
       .eq("type_commande", "restaurant");
@@ -915,7 +926,7 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
     let order = restaurantOrder;
     if (!order) {
       const { data: placedOrder, error: placedOrderError } = await me.db.from("orders")
-        .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id")
+        .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id,source_type,external_order_ref")
         .eq("id", data.orderId)
         .eq("client_code", me.code)
         .eq("type_commande", "restaurant")
@@ -925,11 +936,16 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
     }
     if (!order) throw new Error("Commande introuvable ou indisponible.");
 
-    const { data: lines, error: linesError } = await me.db
-      .from("commande_lignes")
-      .select("nom_plat,quantite,prix_unitaire_fige,prix_options,options,note_client")
-      .eq("order_id", order.id)
-      .order("created_at");
+    const externalOrder = order.source_type === "external_api";
+    const { data: lines, error: linesError } = externalOrder
+      ? await (me.db as any).from("external_order_lines")
+          .select("name,quantity,unit_price,line_total")
+          .eq("order_id", order.id)
+          .order("created_at")
+      : await me.db.from("commande_lignes")
+          .select("nom_plat,quantite,prix_unitaire_fige,prix_options,options,note_client")
+          .eq("order_id", order.id)
+          .order("created_at");
     if (linesError) throw new Error("Impossible de charger les plats de cette commande.");
 
     const { data: restaurant } = await me.db.from("restaurants")
@@ -939,6 +955,8 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
 
     return {
       reference: order.ref,
+      sourceType: order.source_type as "app" | "external_api",
+      externalOrderRef: order.external_order_ref,
       restaurant: restaurant ? {
         name: restaurant.nom,
         phone: restaurant.telephone,
@@ -962,14 +980,20 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
       paymentStatus: order.paiement_statut,
       goods: me.role === "restaurateur" ? order.goods : null,
       fee: me.role === "restaurateur" ? order.fee : null,
-      items: (lines ?? []).map((line) => ({
+      items: (lines ?? []).map((line: any) => externalOrder ? ({
+        name: line.name,
+        quantity: line.quantity,
+        ...(me.role === "restaurateur" ? { unitPrice: line.unit_price, optionsPrice: 0 } : {}),
+        options: [],
+        note: null,
+      }) : ({
         name: line.nom_plat,
         quantity: line.quantite,
         ...(me.role === "restaurateur"
           ? { unitPrice: line.prix_unitaire_fige, optionsPrice: line.prix_options }
           : {}),
         options: Array.isArray(line.options)
-          ? line.options.flatMap((option) => {
+          ? line.options.flatMap((option: unknown) => {
               if (!option || typeof option !== "object" || Array.isArray(option)) return [];
               const name = (option as Record<string, unknown>)["nom"];
               return typeof name === "string" ? [name] : [];
@@ -1124,6 +1148,12 @@ export const listRestaurantPlacedOrders = createServerFn({ method: "POST" })
   .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
   .handler(async ({ data }) => {
     const me = await restaurantFor(data.code);
+    const day = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Abidjan",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
     const rows: {
       id: string;
       ref: string;
@@ -1141,6 +1171,9 @@ export const listRestaurantPlacedOrders = createServerFn({ method: "POST" })
         .select("id,ref,status,statut_preparation,created_at,goods,fee,address,restaurant_id")
         .eq("client_code", me.code)
         .eq("type_commande", "restaurant")
+        .is("archived_at", null)
+        .gte("created_at", `${day}T00:00:00.000Z`)
+        .in("status", ["restaurant_recue", "nouvelle", "acceptee", "en_preparation", "chauffeur_assigne", "retiree", "en_livraison"])
         .order("created_at", { ascending: false })
         .order("id")
         .range(offset, offset + 499);

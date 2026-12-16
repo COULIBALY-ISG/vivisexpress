@@ -79,6 +79,7 @@ import { AddressBook } from "@/components/address-book";
 import { DeliveryPricingAdmin } from "@/components/delivery-pricing-admin";
 import { DriverPayments } from "@/components/driver-payments";
 import { RestaurantHistory } from "@/components/restaurant-history";
+import { RestaurantApiIntegration } from "@/components/restaurant-api-integration";
 import { OrderInvoiceActions } from "@/components/order-invoice-actions";
 import { ThermalPrinterSettings, ThermalTicketButton } from "@/components/thermal-printer";
 import { OrderGpsMap } from "@/components/order-gps-map";
@@ -552,9 +553,8 @@ function PublicHome({
 
       <footer className="relative z-10 border-t bg-card px-4 py-6 text-center text-sm text-muted-foreground">
         <span className="font-bold text-primary">VIVIS</span> · Vos services de proximité à Korhogo
-        <nav aria-label="Informations et suppression de compte" className="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs">
+        <nav aria-label="Informations légales" className="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs">
           <a href="/legal" className="underline-offset-4 hover:text-primary hover:underline">Mentions légales · Confidentialité · CGU/CGV</a>
-          <a href="/suppression-compte" className="underline-offset-4 hover:text-primary hover:underline">Supprimer mon compte</a>
         </nav>
       </footer>
     </div>
@@ -789,6 +789,8 @@ type RestaurantOrderRow = {
   payment_method: PaymentMethod | null;
   paiement_statut: string;
   payment_reference?: string | null;
+  sourceType: "app" | "external_api";
+  externalOrderRef: string | null;
   goods?: number;
   fee?: number;
   created_at: string;
@@ -2737,6 +2739,8 @@ function RestaurantDesk({
   const toggleOption = useServerFn(setRestaurantOptionAvailable);
   const [orders, setOrders] = useState<RestaurantOrderRow[]>([]);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+  const [incomingOrdersOpen, setIncomingOrdersOpen] = useState(false);
+  const [urgentScrollOrderId, setUrgentScrollOrderId] = useState<string | null>(null);
   const [orderDetails, setOrderDetails] = useState<Record<string, RestaurantOrderDetails>>({});
   const [orderDetailsLoadingId, setOrderDetailsLoadingId] = useState<string | null>(null);
   const [orderDetailsErrors, setOrderDetailsErrors] = useState<Record<string, string>>({});
@@ -2921,7 +2925,7 @@ function RestaurantDesk({
     try {
       const ownerSales = role === "restaurateur" && tab === "restaurant-sales";
       const [currentOrders, sales, settlements] = await Promise.all([
-        loadOrders({ data: { code } }),
+        loadOrders({ data: { code, scope: ownerSales ? "all" : "active" } }),
         ownerSales ? loadSales({ data: { code } }) : Promise.resolve(null),
         ownerSales ? loadSettlements({ data: { code } }) : Promise.resolve(null),
       ]);
@@ -3058,6 +3062,8 @@ function RestaurantDesk({
   const urgentActivities = [
     ...activeIncomingOrders.map((order) => ({
       id: `incoming-${order.id}`,
+      orderId: order.id,
+      source: "incoming" as const,
       kind: "Commande entrante",
       reference: order.ref,
       title: order.client_name || "Client",
@@ -3067,6 +3073,8 @@ function RestaurantDesk({
     })),
     ...activePlacedOrders.map((order) => ({
       id: `placed-${order.id}`,
+      orderId: order.id,
+      source: "placed" as const,
       kind: "Commande lancée",
       reference: order.ref,
       title: order.restaurant_name,
@@ -3102,6 +3110,24 @@ function RestaurantDesk({
       if (generation === orderDetailsRequestGeneration.current) setOrderDetailsLoadingId((current) => current === orderId ? null : current);
     }
   };
+
+  const openUrgentIncomingOrder = (orderId: string) => {
+    setIncomingOrdersOpen(true);
+    setUrgentScrollOrderId(orderId);
+    void toggleOrderDetails(orderId, true);
+  };
+
+  useEffect(() => {
+    if (!urgentScrollOrderId || !incomingOrdersOpen || expandedOrderId !== urgentScrollOrderId) return;
+    const target = document.getElementById(`restaurant-order-${urgentScrollOrderId}`);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      block: "center",
+    });
+    setUrgentScrollOrderId(null);
+  }, [expandedOrderId, incomingOrdersOpen, urgentScrollOrderId]);
 
   const queuedKey = "vivis_restaurant_offline_actions";
   const queueAction = (payload: { code: string; orderId: string; action: "accepter" | "preparer" | "prete"; minutes?: number }) => {
@@ -4043,7 +4069,7 @@ function RestaurantDesk({
         </Button>
       </div>
       <ManagementMenuGrid>
-      <Card title={<><span>Commandes entrantes</span><span aria-label={`${incomingOrderCount} nouvelle${incomingOrderCount === 1 ? "" : "s"}`} className={`inline-flex min-w-7 items-center justify-center rounded-full px-2 py-1 text-xs font-extrabold ${incomingOrderCount ? "bg-success text-success-foreground shadow-sm motion-safe:animate-pulse" : "bg-success/10 text-success"}`}>{incomingOrderCount}</span></>} managementTone="orders" leading={<ClipboardList aria-hidden="true" className="size-4" />}>
+      <Card title={<><span>Commandes entrantes</span><span aria-label={`${incomingOrderCount} nouvelle${incomingOrderCount === 1 ? "" : "s"}`} className={`inline-flex min-w-7 items-center justify-center rounded-full px-2 py-1 text-xs font-extrabold ${incomingOrderCount ? "bg-success text-success-foreground shadow-sm motion-safe:animate-pulse" : "bg-success/10 text-success"}`}>{incomingOrderCount}</span></>} managementTone="orders" leading={<ClipboardList aria-hidden="true" className="size-4" />} open={incomingOrdersOpen} onOpenChange={setIncomingOrdersOpen}>
         {loadError && <p role="alert" className="mb-2 text-sm text-destructive">{loadError}</p>}
         {orders.some((order) => !["annulee", "livree", "payee", "cloturee"].includes(order.status)) && (
           <div className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">
@@ -4062,7 +4088,7 @@ function RestaurantDesk({
           const details = orderDetails[o.id];
           const isExpanded = expandedOrderId === o.id;
           return (
-            <article key={o.id} className="border-b py-2 last:border-0">
+            <article id={`restaurant-order-${o.id}`} key={o.id} tabIndex={-1} aria-label={`Détails de la commande ${o.ref}`} className="border-b py-2 last:border-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
               <button
                 type="button"
                 aria-expanded={isExpanded}
@@ -4080,6 +4106,7 @@ function RestaurantDesk({
                     {paymentDescription(o.paiement_mode, o.payment_method) ?? "Mode de paiement non renseigné"}
                     {o.paiement_mode === "prepayes" ? ` · ${o.paiement_statut === "payes" ? "Paiement confirmé" : "À vérifier"}` : ""}
                   </span>
+                  {o.sourceType === "external_api" && <span className="mt-1 inline-flex max-w-full truncate rounded-full bg-violet-500/10 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">API externe · {o.externalOrderRef}</span>}
                 </span>
                 <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-primary">
                   {isExpanded ? "Masquer" : "Détails"}
@@ -4150,13 +4177,13 @@ function RestaurantDesk({
           );
         })}
       </Card>
-      <Card title={<><span>Mes commandes lancées</span><span aria-label={`${placedOrders.length} commande${placedOrders.length === 1 ? "" : "s"}`} className={`inline-flex min-w-7 items-center justify-center rounded-full px-2 py-1 text-xs font-extrabold ${activePlacedOrders.length ? "bg-primary text-primary-foreground shadow-sm motion-safe:animate-pulse" : "bg-primary/10 text-primary"}`}>{placedOrders.length}</span></>} managementTone="orders" leading={<History aria-hidden="true" className="size-4" />}>
-        {placedOrders.some((order) => !["annulee", "livree", "payee", "cloturee"].includes(order.status)) && (
-          <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Pour annuler une commande lancée depuis ce compte, appelez l’administrateur.</p>
+      <Card title={<><span>Mes commandes lancées</span><span aria-label={`${activePlacedOrders.length} commande${activePlacedOrders.length === 1 ? "" : "s"} active${activePlacedOrders.length === 1 ? "" : "s"}`} className={`inline-flex min-w-7 items-center justify-center rounded-full px-2 py-1 text-xs font-extrabold ${activePlacedOrders.length ? "bg-primary text-primary-foreground shadow-sm motion-safe:animate-pulse" : "bg-primary/10 text-primary"}`}>{activePlacedOrders.length}</span></>} managementTone="orders" leading={<History aria-hidden="true" className="size-4" />}>
+        {activePlacedOrders.length > 0 && (
+          <p className="mb-3 rounded-xl bg-muted p-3 text-xs text-muted-foreground">Les commandes en cours du jour apparaissent ici. Les commandes terminées sont conservées dans l’onglet Historique.</p>
         )}
-        {placedOrders.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Les commandes passées depuis ce compte apparaîtront ici.</p>
-        ) : placedOrders.map((order) => (
+        {activePlacedOrders.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Aucune commande active aujourd’hui. Les commandes terminées restent consultables dans Historique.</p>
+        ) : activePlacedOrders.map((order) => (
           <div key={order.id} className="border-b py-3 last:border-0">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
@@ -4186,8 +4213,8 @@ function RestaurantDesk({
             <span className="shrink-0 rounded-full bg-primary/10 px-2.5 py-1 text-xs font-bold text-primary">{urgentActivities.length} active{urgentActivities.length === 1 ? "" : "s"}</span>
           </div>
           <ul className="grid min-w-0 gap-2 md:grid-cols-2 xl:grid-cols-3">
-            {urgentActivities.map((activity) => (
-              <li key={activity.id} className="min-w-0 rounded-2xl border bg-background/70 p-3">
+            {urgentActivities.map((activity) => {
+              const content = (
                 <div className="flex min-w-0 items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="truncate text-[10px] font-bold uppercase tracking-wide text-muted-foreground">{activity.kind}</p>
@@ -4196,8 +4223,24 @@ function RestaurantDesk({
                   </div>
                   <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-bold ${activity.urgency <= 1 ? "bg-amber-500/10 text-amber-700 dark:text-amber-300" : activity.urgency === 2 ? "bg-primary/10 text-primary" : "bg-secondary text-secondary-foreground"}`}>{activity.status}</span>
                 </div>
-              </li>
-            ))}
+              );
+              return (
+                <li key={activity.id} className="min-w-0">
+                  {activity.source === "incoming" ? (
+                    <button
+                      type="button"
+                      aria-label={`Afficher le détail de la commande ${activity.reference}`}
+                      onClick={() => openUrgentIncomingOrder(activity.orderId)}
+                      className="w-full min-w-0 cursor-pointer rounded-2xl border bg-background/70 p-3 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      {content}
+                    </button>
+                  ) : (
+                    <div className="min-w-0 rounded-2xl border bg-background/70 p-3">{content}</div>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </section>
       )}
@@ -5361,6 +5404,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
               />
             </fieldset>
             {!restaurant.businessCategoryFeatureAvailable && <p className="text-xs text-muted-foreground">Appliquez la migration des profils pour gérer catégorie et spécialité.</p>}
+            <RestaurantApiIntegration admin={admin} restaurantId={restaurant.id} restaurantName={restaurant.nom} />
             <label className="flex min-h-12 items-center gap-3 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-sm font-semibold text-amber-950 dark:bg-amber-950/20 dark:text-amber-100">
               <input
                 type="checkbox"
@@ -5600,6 +5644,8 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     lat: row.lat,
     lng: row.lng,
     deliveryQuartier: row.delivery_quartier,
+    ...(row.sourceType ? { sourceType: row.sourceType } : {}),
+    ...(row.externalOrderRef ? { externalOrderRef: row.externalOrderRef } : {}),
     ...(row.kind ? { kind: row.kind as NonNullable<Order["kind"]> } : {}),
     restaurantId: row.restaurantId ?? row.restaurant_id,
     restaurantName: row.restaurantName ?? null,
@@ -5674,6 +5720,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       ]
     : tabs;
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
+  const [requestedAssignmentOrderId, setRequestedAssignmentOrderId] = useState<string | null>(null);
   const [restaurantHoursShortcut, setRestaurantHoursShortcut] = useState(false);
   const restaurantProfileTabSelected = user.role === "restaurateur"
     && ["restaurant-profile", "restaurant-clients", "restaurant-sales"].includes(tab);
@@ -6101,7 +6148,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         if (Date.now() - new Date(o.createdAt).getTime() < 3 * 60 * 1000) continue;
         alerted.current.add(o.id);
         const msg = `La commande ${o.id}${user.role === "admin" ? ` de ${o.client}` : ""} n'a été acceptée par aucun livreur depuis 3 minutes.`;
-        toast.warning("Commande sans livreur", { description: msg, duration: 15000 });
+        toast.warning("Commande sans livreur", { description: msg, duration: 15000, closeButton: true });
       }
     };
     check(); const t = setInterval(check, 15000); return () => clearInterval(t);
@@ -6110,7 +6157,12 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const receivesPush = true;
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 15000); return () => clearInterval(t); }, []);
-  const lateOrders = watchesLate ? store.orders.filter((o) => o.status === "en_attente" && o.createdAt && Date.now() - new Date(o.createdAt).getTime() >= 3 * 60 * 1000) : [];
+  const lateOrders = watchesLate ? store.orders.filter((o) =>
+    o.status === "en_attente"
+    && o.createdAt
+    && Date.now() - new Date(o.createdAt).getTime() >= 3 * 60 * 1000
+    && (user.role !== "admin" || (o.rawStatus === "nouvelle" && !o.driverCode && !!o.dbId)),
+  ) : [];
   const distributorUnreadStockCount = user.role === "distributeur" ? Math.max(0, store.alerts.length - storeAlertsSeenCount) : 0;
   const notificationCount = orderNotificationUnreadCount
     + (user.role === "fournisseur" ? stockNotificationUnreadCount : 0)
@@ -6383,7 +6435,14 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       {lateOrders.map((o) => (
         <div key={o.id} role="alert" className="mx-4 mt-4 flex items-center justify-between gap-2 rounded-2xl border border-destructive/40 bg-destructive/10 p-3 text-sm font-semibold text-destructive">
           <span>⚠ Commande {o.id}{user.role === "admin" ? ` de ${o.client}` : ""} sans livreur depuis plus de 3 minutes.</span>
-          {user.role === "admin" && <Button size="sm" variant="outline" onClick={() => setTab("commandes")}>Attribuer</Button>}
+          {user.role === "admin" && <Button size="sm" variant="outline" onClick={() => {
+            if (!o.dbId) {
+              toast.error("Impossible d’ouvrir l’attribution de cette commande.");
+              return;
+            }
+            setRequestedAssignmentOrderId(o.dbId);
+            setTab("commandes");
+          }}>Attribuer</Button>}
         </div>
       ))}
       {user.role === "distributeur" && store.alerts.length > 0 && (
@@ -6398,7 +6457,13 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         </div>
         <AccordionGroup key={`${tab}-${activeInnerSection}`}>
         {tab === "codes" && <AdminCodes admin={user.code} />}
-        {tab === "commandes" && user.role === "admin" && <AdminOrders session={session} />}
+        {tab === "commandes" && user.role === "admin" && (
+          <AdminOrders
+            session={session}
+            requestedAssignmentOrderId={requestedAssignmentOrderId}
+            onAssignmentRequestHandled={() => setRequestedAssignmentOrderId(null)}
+          />
+        )}
         {tab === "drivers" && user.role === "admin" && <AdminDrivers admin={user.code} />}
         {tab === "profile" && user.role === "livreur" && <div className="space-y-4"><DriverProfilePage code={user.code} /><LegalAccountControls code={user.code} onDeleted={onAccountDeleted} /></div>}
         {tab === "profil" && user.role === "particulier" && (
@@ -6962,13 +7027,13 @@ function DriverAlarm({ store, session }: { store: Store; session: Session }) {
   );
 }
 
-const Card = ({ title, children, expanded = false, defaultOpen = false, managementTone, leading }: { title?: React.ReactNode; children: React.ReactNode; expanded?: boolean; defaultOpen?: boolean; managementTone?: ManagementMenuTone; leading?: React.ReactNode }) => title ? expanded ? (
+const Card = ({ title, children, expanded = false, defaultOpen = false, managementTone, leading, open, onOpenChange }: { title?: React.ReactNode; children: React.ReactNode; expanded?: boolean; defaultOpen?: boolean; managementTone?: ManagementMenuTone; leading?: React.ReactNode; open?: boolean; onOpenChange?: (open: boolean) => void }) => title ? expanded ? (
   <section className="rounded-3xl bg-card p-4 shadow-soft">
     <h2 className="font-bold">{title}</h2>
     <div className="pt-3"><AccordionGroup>{children}</AccordionGroup></div>
   </section>
 ) : (
-  <AccordionSection title={title} leading={leading} defaultOpen={defaultOpen} {...(managementTone ? { managementTone } : {})} className="rounded-3xl bg-card p-4 shadow-soft" contentClassName="pt-3">
+  <AccordionSection title={title} leading={leading} defaultOpen={defaultOpen} {...(open === undefined ? {} : { open })} {...(onOpenChange ? { onOpenChange } : {})} {...(managementTone ? { managementTone } : {})} className="rounded-3xl bg-card p-4 shadow-soft" contentClassName="pt-3">
     {children}
   </AccordionSection>
 ) : (
@@ -7617,6 +7682,7 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
           <div key={o.id} className="mb-2 rounded-2xl bg-muted p-3">
             <div className="flex justify-between font-semibold"><span>{o.client}</span><span>{fcfa(g)}</span></div>
             <p className="mt-1 text-xs text-muted-foreground">{o.description ?? o.lines.map((l) => `${l.qty}× ${store.products.find((p) => p.id === l.productId)?.name}`).join(", ")}{o.description ? ` · Livraison ${fcfa(a.fee)}` : ""}</p>
+            {o.sourceType === "external_api" && <p className="mt-1 inline-flex max-w-full truncate rounded-full bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-700 dark:text-violet-300">API externe · {o.externalOrderRef}</p>}
             <Where o={o} />
             <div className="mt-2 flex items-center justify-between">
               <span className="text-sm">Gain : <b className="text-success">{fcfa(s.driver)}</b></span>
@@ -7633,6 +7699,7 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
             <button key={o.id} onClick={() => setOpenId(o.id)} className="mb-2 w-full rounded-2xl bg-muted p-3 text-left">
               <div className="flex justify-between font-semibold"><span>{o.client}</span><span>{fcfa(amounts(o, store.tiers, store.products).goods)}</span></div>
               {o.description && <p className="text-xs text-muted-foreground">{o.description}</p>}
+              {o.sourceType === "external_api" && <p className="mt-1 inline-flex max-w-full truncate rounded-full bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-700 dark:text-violet-300">API externe · {o.externalOrderRef}</p>}
               <div className="mt-1.5 flex items-center gap-2 text-xs"><Status s={o.status} />{o.mode === "bloquee" ? <Lock className="size-3.5" /> : <Pencil className="size-3.5" />}{o.mode === "bloquee" ? "Facture bloquée" : "Facture modifiable"}</div>
             </button>
           ))}
@@ -8143,6 +8210,8 @@ type AdminDashboardOrder = {
   restaurant_id: string | null;
   type_commande: string;
   statut_preparation: string | null;
+  source_type: string;
+  external_order_ref: string | null;
   restaurant_name: string | null;
   business_category: string | null;
   business_specialty: string | null;
@@ -8161,7 +8230,15 @@ type AdminDashboardOrder = {
   invoices?: OrderInvoice[];
 };
 
-function AdminOrders({ session }: { session: Session }) {
+function AdminOrders({
+  session,
+  requestedAssignmentOrderId,
+  onAssignmentRequestHandled,
+}: {
+  session: Session;
+  requestedAssignmentOrderId: string | null;
+  onAssignmentRequestHandled: () => void;
+}) {
   const loadCodes = useServerFn(listCodes);
   const loadActiveOrders = useServerFn(listActiveOrders);
   const loadDashboard = useServerFn(getAdminCommandDashboard);
@@ -8276,6 +8353,19 @@ function AdminOrders({ session }: { session: Session }) {
       clearInterval(timer);
     };
   }, [loadActiveOrders, session.code]);
+
+  useEffect(() => {
+    if (!requestedAssignmentOrderId || loading || ordersError) return;
+    setSelectedTab("assign");
+    const order = orders.find((item) => item.id === requestedAssignmentOrderId);
+    if (!order || order.status !== "nouvelle" || order.driver_code) {
+      toast.info("Cette commande n’est plus disponible pour attribution.");
+      onAssignmentRequestHandled();
+      return;
+    }
+    setAssignmentOrderId(order.id);
+    onAssignmentRequestHandled();
+  }, [requestedAssignmentOrderId, loading, ordersError, orders, onAssignmentRequestHandled]);
 
   const submit = async (order: (typeof orders)[number]) => {
     if (!selected[order.id]) return;
@@ -8452,6 +8542,7 @@ function AdminOrders({ session }: { session: Session }) {
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="break-all text-sm font-extrabold sm:text-base">{order.ref}</p>
+                    {order.source_type === "external_api" && <p className="mt-1 inline-flex max-w-full truncate rounded-full bg-violet-500/10 px-2.5 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300">API externe · {order.external_order_ref}</p>}
                     <p className="mt-0.5 truncate text-sm font-semibold">{merchantName}{merchantCategory ? <span className="font-normal text-muted-foreground"> · {merchantCategory}</span> : null}</p>
                     <p className="mt-1 text-xs text-muted-foreground">Client : {order.client_name}</p>
                   </div>
@@ -8554,6 +8645,7 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
   const [actor, setActor] = useState("");
   const [only, setOnly] = useState("");
   const [historyFilter, setHistoryFilter] = useState<"active" | "archived" | "deleted">("active");
+  const [driverHistoryPeriod, setDriverHistoryPeriod] = useState<"today" | "yesterday" | "week" | "all">("today");
   const [historyTarget, setHistoryTarget] = useState("__ALL__");
   const [historyActions, setHistoryActions] = useState<Record<string, string>>({});
   const [adminOrders, setAdminOrders] = useState<Order[]>([]);
@@ -8605,7 +8697,11 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
       fetching = true;
       if (!loaded) setHistoryLoading(true);
       try {
-        const rows = await loadHistoryOrders({ data: { code: session.code, includeArchived: true } });
+        const rows = await loadHistoryOrders({ data: {
+          code: session.code,
+          includeArchived: true,
+          ...(user.role === "livreur" ? { historyPeriod: driverHistoryPeriod } : {}),
+        } });
         if (!active) return;
         setOwnHistoryOrders(rows.map(mapListedOrder));
         setHistoryError("");
@@ -8620,7 +8716,7 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
     void refreshOrders();
     const timer = window.setInterval(() => void refreshOrders(), 15000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [admin, loadHistoryOrders, session.code]);
+  }, [admin, driverHistoryPeriod, loadHistoryOrders, session.code, user.role]);
   useEffect(() => {
     if (!admin) return;
     let active = true;
@@ -8686,6 +8782,24 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
     : ownHistoryOrders.filter((o) => user.role !== "livreur" || o.driverCode === user.code);
   const actors = [...new Set(base.flatMap((o) => [o.client, o.driver ?? "", ...(o.refusals ?? []).map((r) => r.driver)]).filter(Boolean))].sort();
   const visibleHistory = base.filter((o) => {
+    if (user.role === "livreur") {
+      if (o.rawStatus !== "livree" && o.rawStatus !== "payee") return false;
+      const completedAt = o.kind === "restaurant"
+        ? o.restaurantDeliveredAt ?? o.deliveredAt ?? o.paidAt ?? o.closedAt
+        : o.deliveredAt ?? o.paidAt ?? o.closedAt;
+      const completedDay = completedAt ? abidjanDateKey(completedAt) : "";
+      const today = abidjanDateKey(new Date());
+      const previousDayDate = new Date(`${today}T00:00:00.000Z`);
+      previousDayDate.setUTCDate(previousDayDate.getUTCDate() - 1);
+      const yesterday = abidjanDateKey(previousDayDate);
+      const monday = new Date(`${today}T00:00:00.000Z`);
+      monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7));
+      const weekStart = abidjanDateKey(monday);
+      if (driverHistoryPeriod === "today") return completedDay === today;
+      if (driverHistoryPeriod === "yesterday") return completedDay === yesterday;
+      if (driverHistoryPeriod === "week") return completedDay >= weekStart && completedDay <= today;
+      return Boolean(completedDay);
+    }
     const savedAction = o.dbId ? historyActions[o.dbId] : undefined;
     if (historyFilter === "deleted") return savedAction === "deleted";
     const action = admin && historyTarget === "__ALL__" ? undefined : savedAction;
@@ -8723,18 +8837,35 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
   if (user.role === "restaurateur") {
     return <RestaurantHistory orders={ownHistoryOrders} loading={historyLoading} error={historyError} code={user.code} />;
   }
+  const driverPeriodEarnings = user.role === "livreur"
+    ? rows.reduce((total, order) => total + (order.driverEarning ?? 0), 0)
+    : 0;
   return (
     <>
 
-      <Card title={`Historique (${rows.length})`} managementTone="orders" leading={<History aria-hidden="true" className="size-4" />}>
+      <Card title={user.role === "livreur" ? `Archives des courses (${rows.length})` : `Historique (${rows.length})`} managementTone="orders" leading={<History aria-hidden="true" className="size-4" />}>
         <div className={user.role === "client" ? "pb-[calc(5.625rem+env(safe-area-inset-bottom))]" : ""}>
         {
-          <div className="mb-3 flex gap-2">
-            <Button size="sm" variant={historyFilter === "active" ? "default" : "secondary"} aria-pressed={historyFilter === "active"} onClick={() => setHistoryFilter("active")}>Aujourd’hui</Button>
-            <Button size="sm" variant={historyFilter === "archived" ? "default" : "secondary"} aria-pressed={historyFilter === "archived"} onClick={() => setHistoryFilter("archived")}>Archives</Button>
-            {admin && <Button size="sm" variant={historyFilter === "deleted" ? "default" : "secondary"} aria-pressed={historyFilter === "deleted"} onClick={() => setHistoryFilter("deleted")}>Supprimées</Button>}
-          </div>
+          user.role === "livreur" ? (
+            <div className="mb-3 flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Période des courses terminées">
+              {([
+                ["today", "Aujourd’hui"],
+                ["yesterday", "Hier"],
+                ["week", "Cette semaine"],
+                ["all", "Toutes les archives"],
+              ] as const).map(([period, label]) => (
+                <Button key={period} size="sm" className="shrink-0" variant={driverHistoryPeriod === period ? "default" : "secondary"} aria-pressed={driverHistoryPeriod === period} onClick={() => setDriverHistoryPeriod(period)}>{label}</Button>
+              ))}
+            </div>
+          ) : (
+            <div className="mb-3 flex gap-2">
+              <Button size="sm" variant={historyFilter === "active" ? "default" : "secondary"} aria-pressed={historyFilter === "active"} onClick={() => setHistoryFilter("active")}>Aujourd’hui</Button>
+              <Button size="sm" variant={historyFilter === "archived" ? "default" : "secondary"} aria-pressed={historyFilter === "archived"} onClick={() => setHistoryFilter("archived")}>Archives</Button>
+              {admin && <Button size="sm" variant={historyFilter === "deleted" ? "default" : "secondary"} aria-pressed={historyFilter === "deleted"} onClick={() => setHistoryFilter("deleted")}>Supprimées</Button>}
+            </div>
+          )
         }
+        {user.role === "livreur" && <div className="mb-4 grid grid-cols-2 gap-2 rounded-2xl border bg-secondary/40 p-3 text-sm"><div><p className="text-xs text-muted-foreground">Courses terminées</p><b className="text-lg tabular-nums">{rows.length}</b></div><div className="text-right"><p className="text-xs text-muted-foreground">Gains nets sur la période</p><b className="text-lg tabular-nums">{fcfa(driverPeriodEarnings)}</b></div></div>}
         {historyError && <p role="alert" className="mb-2 text-sm text-destructive">{historyError}</p>}
         {admin && (
           <div className="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -8765,7 +8896,7 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
             </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            {fmt(o.createdAt)} · {kinds[o.kind ?? "course"] ?? o.kind}
+            {fmt(user.role === "livreur" ? (o.kind === "restaurant" ? o.restaurantDeliveredAt ?? o.deliveredAt ?? o.paidAt : o.deliveredAt ?? o.paidAt) : o.createdAt)} · {kinds[o.kind ?? "course"] ?? o.kind}
             {o.restaurantName ? ` · ${o.restaurantName}` : ""}
             {user.role !== "client" && user.role !== "restaurant" && user.role !== "particulier" ? ` · ${o.client}` : ""}
             {o.driver ? ` · Livreur : ${o.driver}` : ""}
@@ -8816,7 +8947,7 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
               </DropdownMenu>}
             </div>
           )}
-          {user.role !== "client" && o.dbId && (!admin || historyTarget !== "__ALL__") && (
+          {user.role !== "client" && user.role !== "livreur" && o.dbId && (!admin || historyTarget !== "__ALL__") && (
             <div className="mt-2 flex gap-2">
               {historyActions[o.dbId] === "archived"
                 || historyActions[o.dbId] === "deleted"

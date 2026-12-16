@@ -35,5 +35,6 @@ dist-ssr
 *.sln
 *.sw?
 supabase/.temp/
+/.tmp-celo-repo/
 
 .vercel

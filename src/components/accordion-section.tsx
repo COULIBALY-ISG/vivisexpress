@@ -37,6 +37,8 @@ export function AccordionSection({
   leading,
   managementTone,
   defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
 }: {
   title: ReactNode;
   children: ReactNode;
@@ -47,6 +49,8 @@ export function AccordionSection({
   leading?: ReactNode;
   managementTone?: ManagementMenuTone;
   defaultOpen?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const parent = useContext(AccordionContext);
   const menuGrid = useContext(ManagementMenuGridContext);
@@ -54,7 +58,8 @@ export function AccordionSection({
   const [localOpen, setLocalOpen] = useState(defaultOpen);
   const defaultOpenRequested = useRef(false);
   const [childOpenId, setChildOpenId] = useState<string | null>(null);
-  const open = parent ? parent.openId === panelId : localOpen;
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : parent ? parent.openId === panelId : localOpen;
 
   useEffect(() => {
     if (!defaultOpen || !parent || defaultOpenRequested.current) return;
@@ -63,8 +68,11 @@ export function AccordionSection({
   }, [defaultOpen, parent, panelId]);
 
   const toggle = () => {
-    if (parent) parent.setOpenId(open ? null : panelId);
-    else setLocalOpen((current) => !current);
+    const nextOpen = !open;
+    if (onOpenChange) onOpenChange(nextOpen);
+    else if (isControlled) return;
+    else if (parent) parent.setOpenId(nextOpen ? panelId : null);
+    else setLocalOpen(nextOpen);
   };
 
   const renderContent = () => (
