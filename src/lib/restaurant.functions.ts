@@ -469,7 +469,7 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
     const { data: baseRows, error: restaurantsError } = await db
       .from("restaurants")
       .select("id,nom,quartier,adresse,repere,statut,ouvert")
-      .in("statut", ["actif", "ferme"])
+      .eq("statut", "actif")
       .order("nom");
     if (restaurantsError) {
       console.error("Restaurant directory core query failed", restaurantsError);

@@ -1,5 +1,6 @@
 import { Children, createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 type AccordionState = {
   openId: string | null;
@@ -67,13 +68,13 @@ export function AccordionSection({
     parent.setOpenId(panelId);
   }, [defaultOpen, parent, panelId]);
 
-  const toggle = () => {
-    const nextOpen = !open;
+  const setSectionOpen = (nextOpen: boolean) => {
     if (onOpenChange) onOpenChange(nextOpen);
     else if (isControlled) return;
     else if (parent) parent.setOpenId(nextOpen ? panelId : null);
     else setLocalOpen(nextOpen);
   };
+  const toggle = () => setSectionOpen(!open);
 
   const renderContent = () => (
     <AccordionContext.Provider value={{ openId: childOpenId, setOpenId: setChildOpenId }}>
@@ -92,6 +93,33 @@ export function AccordionSection({
         </div>
         <div className={`management-menu-static-content ${contentClassName}`.trim()}>{renderContent()}</div>
       </section>
+    );
+  }
+
+  if (managementTone && menuGrid.insideGrid) {
+    return (
+      <Dialog open={open} onOpenChange={setSectionOpen}>
+        <section id={id} data-management-menu="true" data-active={String(open)} className="management-menu-item">
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={open}
+            onClick={toggle}
+            data-tone={managementTone}
+            className={`management-menu-tile ${open ? "active" : ""} ${headerClassName}`}
+          >
+            {leading && <span className="management-menu-icon-wrap">{leading}</span>}
+            <span className="management-menu-label">{title}</span>
+            <ChevronRight className="management-menu-action-icon" aria-hidden="true" />
+          </button>
+        </section>
+        <DialogContent className="max-h-[92dvh] w-[min(calc(100vw-1rem),56rem)] max-w-[56rem] overflow-y-auto rounded-3xl border border-border bg-background p-4 sm:p-6">
+          <DialogHeader className="pr-8 text-left">
+            <DialogTitle>{title}</DialogTitle>
+          </DialogHeader>
+          <div className={contentClassName}>{renderContent()}</div>
+        </DialogContent>
+      </Dialog>
     );
   }
 

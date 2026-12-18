@@ -5,7 +5,8 @@
 //     React/TanStack dedupe, error logger plugins, and sandbox detection (port/host/strictPort).
 // You can pass additional config via defineConfig({ vite: { ... }, etc... }) if needed.
 import { defineConfig } from "@lovable.dev/vite-tanstack-config";
-import { loadEnv } from "vite";
+import { loadEnv, type Plugin } from "vite";
+import { readFileSync } from "node:fs";
 
 // Vite exposes VITE_* values to browser code, but server functions in this
 // project read secrets from process.env. Load the local server-only values for
@@ -32,7 +33,37 @@ for (const [name, value] of Object.entries(localServerEnv)) {
   }
 }
 
+const packageMetadata = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version?: string };
+const appVersion = /^\d+\.\d+\.\d+$/.test(packageMetadata.version ?? "")
+  ? packageMetadata.version!
+  : "1.0.0";
+const appBuildDate = new Date().toISOString();
+const commitSha = process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.GITHUB_SHA ?? process.env.COMMIT_SHA;
+const appBuildId = commitSha?.slice(0, 7) || appBuildDate.replace(/[-:.TZ]/g, "").slice(0, 14);
+const versionManifest = JSON.stringify({
+  name: "VIVIS",
+  version: `v${appVersion}`,
+  buildId: appBuildId,
+  buildDate: appBuildDate,
+});
+
+const appVersionManifestPlugin: Plugin = {
+  name: "vivis-app-version-manifest",
+  apply: "build",
+  generateBundle() {
+    this.emitFile({ type: "asset", fileName: "version.json", source: versionManifest });
+  },
+};
+
 export default defineConfig({
+  plugins: [appVersionManifestPlugin],
+  vite: {
+    define: {
+      __APP_VERSION__: JSON.stringify(appVersion),
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+      __APP_BUILD_DATE__: JSON.stringify(appBuildDate),
+    },
+  },
   // Build Nitro output for the Vercel Functions runtime used by this deployment.
   nitro: { preset: "vercel" },
   tanstackStart: {

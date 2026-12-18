@@ -1,7 +1,8 @@
 import { useServerFn } from "@tanstack/react-start";
-import { Check, ChevronDown, Clipboard, Eye, EyeOff, KeyRound, LoaderCircle, PlugZap, RotateCcw } from "lucide-react";
+import { Check, ChevronRight, Clipboard, Eye, EyeOff, KeyRound, LoaderCircle, PlugZap, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { getRestaurantExternalApiConfig, saveRestaurantExternalApiConfig } from "@/lib/external-api.functions";
 
 type ApiConfig = {
@@ -130,18 +131,30 @@ export function RestaurantApiIntegration({ admin, restaurantId, restaurantName }
   };
 
   return (
-    <section className="rounded-2xl border border-border bg-background/70 p-3">
-      <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)} className="flex min-h-11 w-full items-center gap-2 text-left">
-        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary"><PlugZap aria-hidden="true" className="size-4" /></span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-bold">Interconnexion API & livraison externe</span>
-          <span className="block text-xs text-muted-foreground">{config?.enabled ? "Activée" : "Configurer la réception de commandes API"}</span>
-        </span>
-        <ChevronDown aria-hidden="true" className={`size-4 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <section className="rounded-2xl border border-border bg-background/70 p-2">
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          onClick={() => setOpen(true)}
+          className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 text-left transition hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary/10 text-primary"><PlugZap aria-hidden="true" className="size-4" /></span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-bold">Interconnexion API & livraison externe</span>
+            <span className="block text-xs text-muted-foreground">{config?.enabled ? "Activée · Gérer les réglages" : "Configurer la réception de commandes API"}</span>
+          </span>
+          <ChevronRight aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />
+        </button>
+      </section>
 
-      {open && (
-        <div className="mt-3 space-y-4 border-t border-border pt-4">
+      <DialogContent className="max-h-[92dvh] w-[min(calc(100vw-1rem),44rem)] max-w-[44rem] overflow-y-auto rounded-3xl border border-border bg-background p-4 sm:p-6">
+        <DialogHeader className="pr-8 text-left">
+          <DialogTitle>Interconnexion API & livraison externe</DialogTitle>
+          <DialogDescription>Configurer la réception des commandes et les retours de statut.</DialogDescription>
+        </DialogHeader>
+        <div className="space-y-4 border-t border-border pt-4">
           {loading && <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground"><LoaderCircle className="size-4 animate-spin" />Chargement…</p>}
           {!loading && config && <>
             <label className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-border bg-card px-3 py-2 text-sm font-semibold">
@@ -200,7 +213,7 @@ export function RestaurantApiIntegration({ admin, restaurantId, restaurantName }
           {!loading && !config && error && <button type="button" onClick={() => { setError(""); setLoadAttempt((attempt) => attempt + 1); }} className="min-h-10 rounded-full border border-border bg-card px-4 text-sm font-semibold">Réessayer</button>}
           {error && <p role="alert" className="rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
         </div>
-      )}
-    </section>
+      </DialogContent>
+    </Dialog>
   );
 }

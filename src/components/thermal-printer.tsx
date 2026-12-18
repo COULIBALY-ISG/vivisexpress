@@ -3,6 +3,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { Bluetooth, CheckCircle2, CircleAlert, LoaderCircle, Printer, Usb } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { AccordionSection } from "@/components/accordion-section";
 import {
   connectBluetoothPrinter,
   connectUsbPrinter,
@@ -157,13 +158,20 @@ export function ThermalPrinterSettings({ code, scope }: { code: string; scope: "
   ];
 
   return (
-    <section className="mt-4 rounded-3xl border bg-card p-4 shadow-sm sm:p-5" aria-labelledby={`printer-title-${scope}`}>
-      <div className="flex items-start gap-3">
-        <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-primary/10 text-primary"><Printer className="size-5" aria-hidden="true" /></span>
-        <div className="min-w-0 flex-1"><h2 id={`printer-title-${scope}`} className="font-bold">{title}</h2><p className="mt-1 text-sm text-muted-foreground">Tickets de commande · préférences partagées, appareil mémorisé sur cet appareil.</p></div>
-      </div>
+    <AccordionSection
+      title={(
+        <span className="min-w-0">
+          <span className="block">{title}</span>
+          <span className="mt-1 block text-sm font-normal text-muted-foreground">Tickets de commande · préférences partagées, appareil mémorisé sur cet appareil.</span>
+        </span>
+      )}
+      leading={<Printer className="size-5" aria-hidden="true" />}
+      className="mt-4 rounded-3xl border bg-card p-4 shadow-sm sm:p-5"
+      headerClassName="min-h-12"
+      contentClassName="pt-4"
+    >
 
-      {error && <p role="alert" className="mt-3 rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
+      {error && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{error}</p>}
       {loading ? <p role="status" className="mt-4 text-sm text-muted-foreground">Chargement des réglages…</p> : (
         <div className="mt-4 space-y-4">
           <div>
@@ -213,7 +221,7 @@ export function ThermalPrinterSettings({ code, scope }: { code: string; scope: "
           {shared.inherited && <p className="text-xs text-muted-foreground">Les réglages de largeur et d’impression automatique héritent actuellement des valeurs VIVIS.</p>}
         </div>
       )}
-    </section>
+    </AccordionSection>
   );
 }
 

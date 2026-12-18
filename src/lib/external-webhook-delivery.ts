@@ -91,7 +91,19 @@ function retryAt(attempt: number) {
 
 export async function deliverExternalOrderWebhooks() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  const db = supabaseAdmin as any;
+  return deliverExternalOrderWebhooksWithDependencies(supabaseAdmin as any, {
+    resolveDestination: assertPublicHttpsDestination,
+    postSignedWebhook,
+  });
+}
+
+export async function deliverExternalOrderWebhooksWithDependencies(
+  db: any,
+  dependencies: {
+    resolveDestination: typeof assertPublicHttpsDestination;
+    postSignedWebhook: typeof postSignedWebhook;
+  },
+) {
   const { data, error } = await db.rpc("claim_external_webhook_events", { _limit: 10, _lease_seconds: 120 });
   if (error) throw new Error("Impossible de récupérer les événements webhook externes.");
 
@@ -125,7 +137,7 @@ export async function deliverExternalOrderWebhooks() {
     }
 
     try {
-      const destination = await assertPublicHttpsDestination(restaurant.api_webhook_url);
+      const destination = await dependencies.resolveDestination(restaurant.api_webhook_url);
       const payload = {
         event_id: event.id,
         event_type: event.event_type,
@@ -142,7 +154,7 @@ export async function deliverExternalOrderWebhooks() {
       // CELO derives its callback secret as the UTF-8 hex SHA-256 of the API key.
       // The hash, rather than the API key itself, is shared as the HMAC key.
       const signature = createHmac("sha256", restaurant.api_key_hash).update(body).digest("hex");
-      const statusCode = await postSignedWebhook(destination, {
+      const statusCode = await dependencies.postSignedWebhook(destination, {
           "content-type": "application/json",
           "x-vivis-event-id": event.id,
           "x-vivis-event-type": event.event_type,

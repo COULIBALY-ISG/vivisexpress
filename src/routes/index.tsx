@@ -58,8 +58,9 @@ import {
 } from "@/lib/driver-profiles.functions";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ThemeToggle, useAppTheme } from "@/components/app-theme";
+import { AppVersionFooter } from "@/components/app-version";
 import { PublicHomeDecorations } from "@/components/public-home-decorations";
 import { PublicHeroSlogan } from "@/components/public-hero-slogan";
 import { PublicServices } from "@/components/public-services";
@@ -136,7 +137,7 @@ import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { restaurantCategoryLabel } from "@/lib/restaurant-categories";
 import { BUSINESS_CATEGORIES, businessCategoryLabel, businessSpecialtyLabel, businessSpecialtyPlaceholder, type BusinessCategoryId, type BusinessSpecialtyId } from "@/lib/business-categories";
-import { Bell, BarChart3, Bike, Boxes, CakeSlice, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Pizza, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
+import { Bell, BarChart3, Bike, Boxes, CakeSlice, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Pizza, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, ShoppingCart, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -1216,6 +1217,8 @@ function RestaurantBrowse({
   defaultPhone,
   reorderRequest,
   onReorderHandled,
+  onCartItemCountChange,
+  openCartRequest,
 }: {
   code?: string;
   done: () => void;
@@ -1225,6 +1228,8 @@ function RestaurantBrowse({
   defaultPhone?: string | null;
   reorderRequest?: RestaurantReorderRequest | null;
   onReorderHandled?: () => void;
+  onCartItemCountChange?: (count: number) => void;
+  openCartRequest?: number;
 }) {
   const loadMenu = useServerFn(getRestaurantMenu);
   const loadShowcase = useServerFn(getRestaurantShowcase);
@@ -1246,6 +1251,7 @@ function RestaurantBrowse({
   const [cartRestaurantId, setCartRestaurantId] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
+  const [dishDetailsOpenId, setDishDetailsOpenId] = useState<string | null>(null);
   const [pendingCartNavigation, setPendingCartNavigation] = useState<PendingCartNavigation | null>(null);
   const [address, setAddress] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
@@ -1293,6 +1299,16 @@ function RestaurantBrowse({
   const handledReorderRef = useRef<string | null>(null);
   const cartItemCount = Object.values(cart).reduce((sum, quantity) => sum + quantity, 0);
   const unavailableCartCount = menu.dishes.filter((dish) => (cart[dish.id] ?? 0) > 0 && !dish.disponible).length;
+
+  useEffect(() => {
+    onCartItemCountChange?.(cartItemCount);
+  }, [cartItemCount, onCartItemCountChange]);
+
+  useEffect(() => () => onCartItemCountChange?.(0), [onCartItemCountChange]);
+
+  useEffect(() => {
+    if (openCartRequest) setCheckoutOpen(true);
+  }, [openCartRequest]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setPricingClock(new Date()), 60_000);
@@ -1751,6 +1767,9 @@ function RestaurantBrowse({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [focusedDishId, focusedMenuDish, menuLoading, selected?.id]);
+  useEffect(() => {
+    setDishDetailsOpenId(focusedDishId);
+  }, [focusedDishId, selected?.id]);
   const promotionalShowcaseDishes = showcaseDishes.filter((dish) => {
     const price = getRestaurantDishPrice(dish);
     return dish.prix > 0 && price < dish.prix;
@@ -2052,20 +2071,20 @@ function RestaurantBrowse({
           {showcaseLoading ? (
             <div role="status" aria-label="Chargement des plats" className="h-36 motion-safe:animate-pulse rounded-3xl bg-muted"><span className="sr-only">Chargement des plats…</span></div>
           ) : bannerDish ? (
-            <div className="relative isolate min-h-36 overflow-hidden rounded-3xl bg-primary text-primary-foreground shadow-soft">
-              {bannerDish.photo_url && <ResponsiveStorageImage src={bannerDish.photo_url} alt="" loading="eager" decoding="async" fetchPriority="high" sizes="(max-width: 640px) 54vw, 500px" className="absolute inset-y-0 right-0 z-[1] h-full w-[54%] object-cover" />}
-              <span aria-hidden="true" className="absolute inset-0 z-0 bg-gradient-to-r from-primary via-primary/90 to-primary/10" />
-              <div className="relative z-10 flex min-h-36 max-w-[72%] flex-col items-start justify-center p-5">
-                <p className="text-[11px] font-extrabold uppercase tracking-[0.16em] opacity-90">
+            <div className="client-featured-banner relative isolate min-h-40 overflow-hidden rounded-3xl bg-primary text-white shadow-soft sm:min-h-44">
+              {bannerDish.photo_url && <ResponsiveStorageImage src={bannerDish.photo_url} alt="" loading="eager" decoding="async" fetchPriority="high" sizes="(max-width: 640px) 50vw, 500px" className="absolute inset-y-0 right-0 z-[1] h-full w-1/2 object-cover sm:w-[54%]" />}
+              <span aria-hidden="true" className="absolute inset-0 z-0 bg-gradient-to-r from-black/45 via-black/25 to-transparent" />
+              <div className="relative z-10 flex min-h-40 max-w-[80%] flex-col items-start justify-center p-4 sm:min-h-44 sm:max-w-[72%] sm:p-5">
+                <p className="rounded-full bg-black/20 px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-[0.16em] text-white">
                   {bannerPromotion ? "Offre en cours" : bannerDish.mis_en_avant ? "À l’affiche" : "Les bonnes tables de Korhogo"}
                 </p>
-                <h3 className={`mt-1 text-2xl font-black leading-tight ${bannerPromotion ? "promotion-banner-discount" : ""}`}>
+                <h3 className={`mt-1 text-xl font-black leading-tight text-white drop-shadow-sm sm:text-2xl ${bannerPromotion ? "promotion-banner-discount" : ""}`}>
                   {bannerPromotion ? `${bannerDiscount} % de réduction` : "Les saveurs de Korhogo"}
                 </h3>
-                <p className="mt-1 line-clamp-1 text-sm font-semibold opacity-90">
+                <p className="mt-1 line-clamp-2 text-xs font-semibold leading-relaxed text-white sm:text-sm">
                   {bannerDish.nom} · {bannerDish.restaurantName}
                 </p>
-                <button type="button" onClick={() => openRestaurant(bannerDish.restaurantId)} className="mt-3 inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-full bg-background px-3 py-1.5 text-xs font-bold text-foreground transition-colors hover:bg-background/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background">
+                <button type="button" onClick={() => openRestaurant(bannerDish.restaurantId)} className="mt-3 inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full bg-background px-4 py-2 text-sm font-bold text-foreground shadow-sm transition-colors hover:bg-background/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-background">
                   Voir le menu <ChevronRight className="size-4" aria-hidden="true" />
                 </button>
               </div>
@@ -2285,60 +2304,144 @@ function RestaurantBrowse({
                       const discountPercent = promotionActive
                         ? Math.round(((dish.prix - currentPrice) / dish.prix) * 100)
                         : 0;
+                      const detailsOpen = dishDetailsOpenId === dish.id;
                       return (
-                        <article ref={focusedDishId === dish.id ? focusedDishCardRef : undefined} key={dish.id} className={`${focusedDishId ? "w-full max-w-2xl" : "w-[72%] min-w-[205px] max-w-[250px] shrink-0 snap-start"} overflow-hidden rounded-2xl border bg-card shadow-sm`}>
-                          <div className="relative">
+                        <Dialog key={dish.id} open={detailsOpen} onOpenChange={(open) => setDishDetailsOpenId(open ? dish.id : null)}>
+                          <article ref={focusedDishId === dish.id ? focusedDishCardRef : undefined} className={`${focusedDishId ? "w-full max-w-2xl" : "w-[72%] min-w-[205px] max-w-[250px] shrink-0 snap-start"} overflow-hidden rounded-2xl border bg-card shadow-sm`}>
+                          <button
+                                  type="button"
+                                  aria-haspopup="dialog"
+                                  aria-expanded={detailsOpen}
+                                  aria-label={`Afficher la fiche complète de ${dish.nom}`}
+                                  onClick={() => setDishDetailsOpenId(dish.id)}
+                                  className="block w-full p-0 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+                                >
+                                  <span className="relative block">
+                                    {dish.photo_url ? (
+                                      <ResponsiveStorageImage src={dish.photo_url} alt="" loading="lazy" decoding="async" sizes="(max-width: 640px) 86vw, 250px" className="aspect-[16/9] w-full object-cover" />
+                                    ) : (
+                                      <span className="flex aspect-[16/9] items-center justify-center bg-secondary text-secondary-foreground">
+                                        <UtensilsCrossed size={32} aria-hidden="true" />
+                                      </span>
+                                    )}
+                                    {(dish.mis_en_avant || promotionActive) && (
+                                      <span className="absolute left-2 top-2 flex flex-wrap gap-1.5">
+                                        {dish.mis_en_avant && (
+                                          <span className="rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-extrabold text-amber-950">
+                                            À l’affiche
+                                          </span>
+                                        )}
+                                        {promotionActive && (
+                                          <span className="rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-extrabold text-white">
+                                            -{discountPercent}%
+                                          </span>
+                                        )}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="flex items-start justify-between gap-2 px-2.5 pt-2.5">
+                                    <span className="min-w-0">
+                                      <span className="block truncate font-bold">{dish.nom}</span>
+                                      {!dish.disponible && <span className="mt-1 block rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive">Indisponible · retirez du panier</span>}
+                                    </span>
+                                    <span className="shrink-0 text-right">
+                                      {promotionActive && (
+                                        <span className="block text-[11px] text-muted-foreground line-through">
+                                          {fcfa(dish.prix)}
+                                        </span>
+                                      )}
+                                      <span className={`block rounded-full px-2 py-1 text-xs font-extrabold ${promotionActive ? "bg-rose-100 text-rose-700" : "bg-accent/20 text-foreground"}`}>
+                                        {fcfa(currentPrice)}
+                                      </span>
+                                    </span>
+                                  </span>
+                                  <span className="flex items-center justify-between px-2.5 pb-2.5 pt-1 text-[11px] font-semibold text-primary">
+                                    <span>Voir les détails du plat</span>
+                                    <ChevronRight aria-hidden="true" className="size-4" />
+                                  </span>
+                                </button>
+                                <div className="space-y-2.5 p-2.5 pt-0">
+                                  <RestaurantDishSocialMeta dish={dish} code={code} onLogin={onLogin} allowLike={!ownRestaurantMode} />
+                                  <div className="flex items-center justify-between border-t pt-2.5">
+                                    <span className="flex items-center gap-1 text-xs text-muted-foreground">
+                                      <Clock3 size={14} aria-hidden="true" />
+                                      {dish.temps_preparation} min
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        aria-label={`Retirer un ${dish.nom}`}
+                                        onClick={() =>
+                                          setCart((current) => ({
+                                            ...current,
+                                            [dish.id]: Math.max(0, (current[dish.id] || 0) - 1),
+                                          }))
+                                        }
+                                      >
+                                        -
+                                      </Button>
+                                      <b aria-label={`Quantité ${cart[dish.id] || 0}`}>
+                                        {cart[dish.id] || 0}
+                                      </b>
+                                      <Button
+                                        size="sm"
+                                        aria-label={`Ajouter un ${dish.nom}`}
+                                        disabled={!selected.ouvert || !dish.disponible || (cart[dish.id] ?? 0) >= 100}
+                                        onClick={() =>
+                                          setCart((current) => ({
+                                            ...current,
+                                            [dish.id]: (current[dish.id] || 0) + 1,
+                                          }))
+                                        }
+                                      >
+                                        +
+                                      </Button>
+                                    </div>
+                                  </div>
+                                </div>
+                        </article>
+                        <DialogContent className="max-h-[88dvh] w-[min(calc(100vw-2rem),32rem)] max-w-[32rem] overflow-y-auto rounded-3xl border bg-background p-0">
+                          <div className="relative shrink-0">
                             {dish.photo_url ? (
-                              <ResponsiveStorageImage src={dish.photo_url} alt={dish.nom} loading="lazy" decoding="async" sizes="(max-width: 640px) 86vw, 250px" className="aspect-[16/9] w-full object-cover" />
+                              <ResponsiveStorageImage src={dish.photo_url} alt={dish.nom} loading="lazy" decoding="async" sizes="(max-width: 640px) 92vw, 512px" className="aspect-[16/9] max-h-64 w-full object-cover" />
                             ) : (
-                              <div className="flex aspect-[16/9] items-center justify-center bg-secondary text-secondary-foreground">
-                                <UtensilsCrossed size={32} aria-hidden="true" />
+                              <div className="flex h-44 items-center justify-center bg-secondary text-secondary-foreground">
+                                <UtensilsCrossed size={40} aria-hidden="true" />
                               </div>
                             )}
                             {(dish.mis_en_avant || promotionActive) && (
-                              <div className="absolute left-2 top-2 flex flex-wrap gap-1.5">
-                                {dish.mis_en_avant && (
-                                  <span className="rounded-full bg-amber-300 px-2.5 py-1 text-[11px] font-extrabold text-amber-950">
-                                    À l’affiche
-                                  </span>
-                                )}
-                                {promotionActive && (
-                                  <span className="rounded-full bg-rose-600 px-2.5 py-1 text-[11px] font-extrabold text-white">
-                                    -{discountPercent}%
-                                  </span>
-                                )}
+                              <div className="absolute left-3 top-3 flex flex-wrap gap-2">
+                                {dish.mis_en_avant && <span className="rounded-full bg-amber-300 px-3 py-1 text-xs font-extrabold text-amber-950">À l’affiche</span>}
+                                {promotionActive && <span className="rounded-full bg-rose-600 px-3 py-1 text-xs font-extrabold text-white">-{discountPercent}%</span>}
                               </div>
                             )}
                           </div>
-                          <div className="space-y-2.5 p-2.5">
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <h4 className="truncate font-bold">{dish.nom}</h4>
-                              {!dish.disponible && <span className="mt-1 inline-flex rounded-full bg-destructive/10 px-2 py-0.5 text-[11px] font-semibold text-destructive">Indisponible · retirez du panier</span>}
-                              {dish.description && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{dish.description}</p>}
-                              {dish.portion && <p className="mt-1 text-xs text-muted-foreground">Portion : {dish.portion}</p>}
-                              {dish.ingredients && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">Ingrédients : {dish.ingredients}</p>}
+                          <div className="space-y-4 p-4 sm:p-5">
+                            <DialogHeader className="pr-8 text-left">
+                              <DialogTitle className="break-words text-xl font-extrabold leading-tight">{dish.nom}</DialogTitle>
+                              <DialogDescription className="sr-only">Fiche complète du plat {dish.nom} proposé par {selected.nom}.</DialogDescription>
+                            </DialogHeader>
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0 space-y-2">
+                                {!dish.disponible && <p className="inline-flex rounded-full bg-destructive/10 px-2.5 py-1 text-xs font-semibold text-destructive">Indisponible</p>}
+                                {dish.description && <p className="text-sm leading-relaxed text-muted-foreground">{dish.description}</p>}
+                              </div>
+                              <div className="shrink-0 text-right">
+                                {promotionActive && <p className="text-xs text-muted-foreground line-through">{fcfa(dish.prix)}</p>}
+                                <p className={`rounded-full px-3 py-1.5 text-sm font-extrabold ${promotionActive ? "bg-rose-100 text-rose-700" : "bg-accent/20 text-foreground"}`}>{fcfa(currentPrice)}</p>
+                              </div>
                             </div>
-                            <div className="shrink-0 text-right">
-                              {promotionActive && (
-                                <p className="text-[11px] text-muted-foreground line-through">
-                                  {fcfa(dish.prix)}
-                                </p>
-                              )}
-                              <p className={`rounded-full px-2 py-1 text-xs font-extrabold ${promotionActive ? "bg-rose-100 text-rose-700" : "bg-accent/20 text-foreground"}`}>
-                                {fcfa(currentPrice)}
-                              </p>
-                            </div>
-                          </div>
-                          <RestaurantDishSocialMeta dish={dish} code={code} onLogin={onLogin} allowLike={!ownRestaurantMode} />
-                          {dish.options.length > 0 && (
-                            <details className="text-xs">
-                              <summary className="cursor-pointer font-semibold text-primary">Choisir mes accompagnements</summary>
-                              <div className="mt-2 space-y-1.5">
+                            {dish.portion && <p className="text-sm text-muted-foreground"><span className="font-semibold text-foreground">Portion :</span> {dish.portion}</p>}
+                            {dish.ingredients && <p className="text-sm leading-relaxed text-muted-foreground"><span className="font-semibold text-foreground">Ingrédients :</span> {dish.ingredients}</p>}
+                            {!dish.description && !dish.portion && !dish.ingredients && dish.options.length === 0 && <p className="text-sm text-muted-foreground">Aucune information complémentaire renseignée pour ce plat.</p>}
+                            {dish.options.length > 0 && (
+                              <div className="space-y-2 rounded-2xl border bg-secondary/30 p-3">
+                                <p className="text-sm font-semibold">Choisir mes accompagnements</p>
                                 {dish.options.map((option) => {
                                   const checked = (selectedOptions[dish.id] ?? []).includes(option.id);
                                   return (
-                                    <label key={option.id} className="flex items-center justify-between gap-2 text-muted-foreground">
+                                    <label key={option.id} className="flex items-center justify-between gap-3 text-sm text-muted-foreground">
                                       <span>
                                         <input
                                           type="checkbox"
@@ -2358,47 +2461,19 @@ function RestaurantBrowse({
                                   );
                                 })}
                               </div>
-                            </details>
-                          )}
-                          <div className="flex items-center justify-between border-t pt-2.5">
-                            <span className="flex items-center gap-1 text-xs text-muted-foreground">
-                              <Clock3 size={14} aria-hidden="true" />
-                              {dish.temps_preparation} min
-                            </span>
-                            <div className="flex items-center gap-2">
-                                <Button
-                                  size="sm"
-                                  variant="secondary"
-                                  aria-label={`Retirer un ${dish.nom}`}
-                                  onClick={() =>
-                                    setCart((current) => ({
-                                      ...current,
-                                      [dish.id]: Math.max(0, (current[dish.id] || 0) - 1),
-                                    }))
-                                  }
-                                >
-                                  -
-                                </Button>
-                                <b aria-label={`Quantité ${cart[dish.id] || 0}`}>
-                                  {cart[dish.id] || 0}
-                                </b>
-                                <Button
-                                  size="sm"
-                                  aria-label={`Ajouter un ${dish.nom}`}
-                                  disabled={!selected.ouvert || !dish.disponible || (cart[dish.id] ?? 0) >= 100}
-                                  onClick={() =>
-                                    setCart((current) => ({
-                                      ...current,
-                                      [dish.id]: (current[dish.id] || 0) + 1,
-                                    }))
-                                  }
-                                >
-                                  +
-                                </Button>
+                            )}
+                            <RestaurantDishSocialMeta dish={dish} code={code} onLogin={onLogin} allowLike={!ownRestaurantMode} />
+                            <div className="flex items-center justify-between gap-3 border-t pt-3">
+                              <span className="flex items-center gap-1.5 text-sm text-muted-foreground"><Clock3 size={16} aria-hidden="true" />{dish.temps_preparation} min</span>
+                              <div className="flex items-center gap-2">
+                                <Button size="sm" variant="secondary" aria-label={`Retirer un ${dish.nom}`} onClick={() => setCart((current) => ({ ...current, [dish.id]: Math.max(0, (current[dish.id] || 0) - 1) }))}>-</Button>
+                                <b aria-label={`Quantité ${cart[dish.id] || 0}`}>{cart[dish.id] || 0}</b>
+                                <Button size="sm" aria-label={`Ajouter un ${dish.nom}`} disabled={!selected.ouvert || !dish.disponible || (cart[dish.id] ?? 0) >= 100} onClick={() => setCart((current) => ({ ...current, [dish.id]: (current[dish.id] || 0) + 1 }))}>+</Button>
+                              </div>
                             </div>
                           </div>
-                          </div>
-                        </article>
+                        </DialogContent>
+                        </Dialog>
                       );
                     })}
                   </div>
@@ -4422,6 +4497,7 @@ function Login({
             </p>
           </div>
         )}
+        <AppVersionFooter className="mt-3" />
       </main>
     </div>
   );
@@ -5755,6 +5831,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   }, []);
   const [adminFinanceSection, setAdminFinanceSection] = useState<AdminFinanceSection>("paiements");
   const [adminPlusSection, setAdminPlusSection] = useState<AdminPlusSection>("regles");
+  const [headerCartItemCount, setHeaderCartItemCount] = useState(0);
+  const [headerCartOpenRequest, setHeaderCartOpenRequest] = useState(0);
   const navRef = useRef<HTMLElement | null>(null);
   const [restaurantProfile, setRestaurantProfile] = useState<RestaurantProfile | null>(null);
   const showRestaurantIdentity = user.role === "restaurateur" || user.role === "restaurateur_equipe";
@@ -5820,6 +5898,14 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       : user.role === "admin" && tab === "plus"
         ? adminPlusSection
         : "";
+  const showAppVersionFooter = (user.role === "admin" && tab === "plus")
+    || (user.role === "restaurateur" && tab === "restaurant-profile")
+    || (user.role === "restaurateur_equipe" && ["restaurant-commandes", "restaurant-menu"].includes(tab))
+    || (user.role === "livreur" && tab === "profile")
+    || ((user.role === "client" || user.role === "particulier") && tab === "profil")
+    || (user.role === "distributeur" && tab === "regles")
+    || (user.role === "fournisseur" && tab === "api")
+    || (user.role === "restaurant" && tab === "historique");
   useEffect(() => {
     if (!notificationsOpen) return;
     const dismissOnOutsidePointer = (event: PointerEvent) => {
@@ -6246,7 +6332,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       <LegalConsentGate code={user.code} role={user.role} />
       {user.role === "livreur" && <DriverGpsTracker code={user.code} orders={store.orders} />}
       <img src={vivisLogo} alt="" aria-hidden width={1024} height={1024} className="pointer-events-none fixed left-1/2 top-[55%] z-0 w-[min(78vw,40rem)] -translate-x-1/2 -translate-y-1/2 select-none opacity-[0.03]" />
-      <header className={`bg-hero px-4 sm:px-6 lg:px-8 ${compactHeaderIdentity ? "pb-4 pt-4 rounded-b-[1.5rem]" : "pb-6 pt-6 rounded-b-[2rem]"} ${user.role === "livreur" ? "text-white" : ""}`}>
+      <header className={`bg-hero app-shell-header px-4 sm:px-6 lg:px-8 ${compactHeaderIdentity ? "pb-4 pt-4 rounded-b-[1.5rem]" : "pb-6 pt-6 rounded-b-[2rem]"} ${user.role === "livreur" ? "text-white" : ""}`}>
         <div className="flex min-w-0 items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             {showRestaurantIdentity && (
@@ -6308,6 +6394,21 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             {!compactHeaderIdentity && <ThemeToggle onHero />}
+            {user.role === "client" && tab === "commander" && (
+              <button
+                type="button"
+                disabled={headerCartItemCount === 0}
+                onClick={() => setHeaderCartOpenRequest((request) => request + 1)}
+                aria-label={`Ouvrir le panier · ${headerCartItemCount} article${headerCartItemCount === 1 ? "" : "s"}`}
+                title="Ouvrir le panier"
+                className="relative grid min-h-11 min-w-11 place-items-center rounded-full p-2 text-hero-foreground transition-colors hover:bg-hero-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hero-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ShoppingCart aria-hidden="true" className="size-6" />
+                <span className="absolute -right-0.5 -top-0.5 min-w-5 rounded-full bg-primary px-1 text-center text-xs font-bold text-primary-foreground">
+                  {headerCartItemCount > 99 ? "99+" : headerCartItemCount}
+                </span>
+              </button>
+            )}
             <div ref={notificationsRootRef} className="relative">
               <button
                 type="button"
@@ -6699,6 +6800,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
               defaultPhone={customerPhone}
               reorderRequest={restaurantReorder}
               onReorderHandled={clearRestaurantReorder}
+              onCartItemCountChange={setHeaderCartItemCount}
+              openCartRequest={headerCartOpenRequest}
               done={() => setTab("suivi")}
             />
             {!customerLocationLoading && !customerLocation && (
@@ -6724,6 +6827,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         {tab === "bon" && user.role !== "client" && <PurchaseOrderForm session={session} done={() => setTab("suivi")} />}
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
         </AccordionGroup>
+        {showAppVersionFooter && <AppVersionFooter className="pt-3 pb-20" />}
       </main>
       <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${["client", "admin", "restaurateur", "livreur"].includes(user.role) ? "max-w-[40rem] justify-between overflow-hidden" : "max-w-[26rem] justify-start overflow-x-auto snap-x snap-mandatory"} -translate-x-1/2 gap-1 scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
         <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
@@ -7440,7 +7544,7 @@ function WhatsAppSupportAdmin({ code, onSaved }: { code: string; onSaved: (setti
   };
 
   return (
-    <Card title="Service Client WhatsApp" managementTone="settings" leading={<Settings aria-hidden="true" className="size-4" />}>
+    <Card title="Service Client WhatsApp" leading={<Settings aria-hidden="true" className="size-4" />}>
       <p className="-mt-2 mb-4 text-sm text-muted-foreground">Configurez le contact et le message qui seront utilisés par les clients et les restaurants.</p>
       {loading ? <p className="text-sm text-muted-foreground">Chargement des réglages…</p> : <>
         <label className="flex items-center justify-between gap-4 rounded-xl bg-muted p-3">
