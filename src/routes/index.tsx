@@ -59,14 +59,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { ThemeToggle, useAppTheme } from "@/components/app-theme";
+import { ThemeToggle } from "@/components/app-theme";
 import { AppVersionFooter } from "@/components/app-version";
 import { PublicHomeDecorations } from "@/components/public-home-decorations";
-import { PublicHeroSlogan } from "@/components/public-hero-slogan";
+import { PublicHomeHero } from "@/components/public-home-hero";
+import { PublicHeroAdmin } from "@/components/public-hero-admin";
 import { PublicServices } from "@/components/public-services";
 import { StartupSplash } from "@/components/startup-splash";
 import { AccordionGroup, AccordionSection, ManagementMenuGrid, type ManagementMenuTone } from "@/components/accordion-section";
-import { RotatingFoodImage } from "@/components/rotating-food-image";
 import { ClientAccountAuth } from "@/components/client-account-auth";
 import { SavedAccountsPanel } from "@/components/saved-accounts-panel";
 import { ClientProfilePage } from "@/components/client-profile";
@@ -455,9 +455,8 @@ function PublicHome({
   onSignup: () => void;
   onCodeLogin: () => void;
 }) {
-  const { theme } = useAppTheme();
-  const browseRestaurants = () =>
-    document.getElementById("restaurants")?.scrollIntoView({ behavior: "smooth" });
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const browseRestaurants = () => setCatalogOpen(true);
 
   return (
     <div className="public-home relative isolate min-h-screen overflow-hidden bg-background">
@@ -491,45 +490,7 @@ function PublicHome({
 
       <main className="relative z-10 mx-auto max-w-6xl space-y-12 px-4 py-6 sm:px-6 sm:py-10">
         <AccordionGroup>
-        <section className="public-home-hero overflow-hidden rounded-[2rem] border border-slate-200 bg-white px-6 py-10 text-slate-950 shadow-soft sm:px-10 sm:py-14">
-          <p className="flex items-center gap-2 text-sm font-bold uppercase tracking-[0.18em] opacity-90">
-            <span aria-hidden className="public-hero-dot size-2 rounded-full bg-amber-300" />
-            VIVIS · Korhogo
-          </p>
-          <div className="mt-4 grid gap-8 md:grid-cols-[1.4fr_0.6fr] md:items-end">
-            <div>
-              <PublicHeroSlogan className={theme === "night-delivery" ? "text-primary" : ""} />
-              <p className="mt-4 max-w-xl text-base leading-relaxed opacity-90 sm:text-lg">
-                Découvrez les restaurants et les services VIVIS à Korhogo. Explorez librement, sans
-                créer de compte ni vous connecter.
-              </p>
-              <p className="mt-3 text-sm font-bold text-primary">
-                Service tout-en-un disponible 7 jours sur 7, jusqu’à 23 h.
-              </p>
-              <div className="mt-7 grid w-full grid-cols-1 gap-3 sm:flex sm:w-auto sm:flex-wrap">
-                <Button variant="secondary" className="min-h-12 w-full justify-center sm:w-auto" onClick={browseRestaurants}>
-                  Découvrir les restaurants
-                </Button>
-                <Button className="min-h-12 w-full justify-center sm:w-auto" onClick={onSignup}>Créer mon compte</Button>
-                <Button
-                  variant="outline"
-                  className="min-h-12 w-full justify-center border-slate-300 bg-slate-50 text-slate-900 hover:bg-slate-100 sm:w-auto"
-                  onClick={onCodeLogin}
-                >
-                  J’ai un code VIVIS
-                </Button>
-              </div>
-            </div>
-            <div className="hero-burger-panel relative isolate min-h-[15rem] overflow-hidden rounded-3xl p-5 text-white shadow-sm sm:min-h-[17rem]">
-              <RotatingFoodImage />
-              <div className="relative z-10">
-                <p className="inline-flex rounded-full bg-emerald-950/35 px-3 py-1 text-xs font-extrabold uppercase tracking-[0.15em] text-white shadow-sm backdrop-blur-sm">
-                  Pause gourmande
-                </p>
-              </div>
-            </div>
-          </div>
-        </section>
+        <PublicHomeHero onSignup={onSignup} onCodeLogin={onCodeLogin} browseRestaurants={browseRestaurants} />
 
         <section id="services" className="scroll-mt-6">
           <h2 className="sr-only">Tout VIVIS, au même endroit</h2>
@@ -547,10 +508,30 @@ function PublicHome({
               Consultez les adresses, les horaires et les menus sans vous connecter.
             </p>
           </div>
-          <RestaurantBrowse done={() => undefined} onLogin={onLogin} />
+          <div className="flex flex-col items-start justify-between gap-4 rounded-3xl border border-border bg-card p-5 shadow-sm sm:flex-row sm:items-center sm:p-6">
+            <div>
+              <p className="font-bold">Le catalogue complet de Korhogo</p>
+              <p className="mt-1 text-sm text-muted-foreground">Parcourez les restaurants et leurs menus dans une fenêtre dédiée.</p>
+            </div>
+            <Button className="min-h-11 w-full shrink-0 sm:w-auto" onClick={browseRestaurants}>
+              Ouvrir le catalogue <ChevronRight aria-hidden="true" className="ml-1 size-4" />
+            </Button>
+          </div>
         </section>
         </AccordionGroup>
       </main>
+
+      <Dialog open={catalogOpen} onOpenChange={setCatalogOpen}>
+        <DialogContent className="flex h-[92dvh] max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] max-w-6xl flex-col gap-0 overflow-hidden rounded-3xl border-border bg-background p-0 sm:max-h-[calc(100dvh-2rem)]">
+          <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12 text-left sm:px-7">
+            <DialogTitle className="text-xl font-extrabold">Restaurants & maquis</DialogTitle>
+            <DialogDescription>Découvrez le catalogue complet, les adresses et les menus disponibles.</DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 sm:px-7 sm:py-6">
+            <RestaurantBrowse done={() => undefined} onLogin={onLogin} />
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <footer className="relative z-10 border-t bg-card px-4 py-6 text-center text-sm text-muted-foreground">
         <span className="font-bold text-primary">VIVIS</span> · Vos services de proximité à Korhogo
@@ -5603,6 +5584,7 @@ const CLIENT_PROFILE_DOT_COLORS: Record<ClientProfileSection, string> = {
 
 const ADMIN_PLUS_SECTIONS = [
   { id: "regles", label: "Règles et support", icon: Settings, tone: "settings" },
+  { id: "hero", label: "Page d’accueil", icon: ImagePlus, tone: "creation" },
   { id: "tarifs", label: "Tarifs", icon: MapPin, tone: "payments" },
   { id: "codes", label: "Codes", icon: KeyRound, tone: "codes" },
   { id: "carnet", label: "Carnet", icon: UserRound, tone: "clients" },
@@ -6698,6 +6680,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             {adminPlusSection === "carnet" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
             {adminPlusSection === "stats" && <Stats store={store} walletSummary={walletSummary} />}
             {adminPlusSection === "historique" && <OrderHistory store={store} user={user} session={session} />}
+            {adminPlusSection === "hero" && <PublicHeroAdmin code={user.code} />}
           </section>
         )}
         {tab === "restaurants" && <AdminRestaurants admin={user.code} />}

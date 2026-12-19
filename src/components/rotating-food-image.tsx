@@ -1,11 +1,17 @@
 import { useEffect, useState } from "react";
 
-const foodImages = ["/burger.jpeg", "/tacos-crispy.jpeg", "/poulet-pane.jpeg", "/steak-cuit.jpeg"];
+const defaultFoodImages = ["/burger.jpeg", "/tacos-crispy.jpeg", "/poulet-pane.jpeg", "/steak-cuit.jpeg"];
 
-export function RotatingFoodImage() {
+export function RotatingFoodImage({ images = defaultFoodImages }: { images?: string[] }) {
   const [activeIndex, setActiveIndex] = useState(0);
+  const foodImages = images.length ? images : defaultFoodImages;
 
   useEffect(() => {
+    setActiveIndex(0);
+  }, [images]);
+
+  useEffect(() => {
+    if (foodImages.length < 2) return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     const intervalId = window.setInterval(() => {
@@ -13,7 +19,7 @@ export function RotatingFoodImage() {
     }, 5000);
 
     return () => window.clearInterval(intervalId);
-  }, []);
+  }, [foodImages.length]);
 
   return (
     <div className="hero-burger-image-frame" aria-hidden="true">
