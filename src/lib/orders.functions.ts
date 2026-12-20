@@ -665,9 +665,11 @@ export const listActiveOrders = createServerFn({ method: "POST" })
       driver_code: string | null;
       driver_name: string | null;
       address: string | null;
+      delivery_address_label: string | null;
       lat: number | null;
       lng: number | null;
       delivery_quartier: string | null;
+      delivery_landmark: string | null;
       goods: number;
       fee: number;
       restaurant_id: string | null;
@@ -683,7 +685,7 @@ export const listActiveOrders = createServerFn({ method: "POST" })
     for (let offset = 0; ; offset += 500) {
       const { data: rows, error } = await me.db
         .from("orders")
-        .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,lat,lng,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,source_type,external_order_ref,gps_tracking_enabled,driver_lat,driver_lng,driver_location_updated_at")
+        .select("id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_address_label,delivery_landmark,lat,lng,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,source_type,external_order_ref,gps_tracking_enabled,driver_lat,driver_lng,driver_location_updated_at")
         .in("status", [...ACTIVE_ORDER_STATUSES])
         .order("created_at")
         .order("id")
@@ -756,7 +758,9 @@ type AdminDashboardOrderRow = Pick<
   | "driver_code"
   | "driver_name"
   | "address"
+  | "delivery_address_label"
   | "delivery_quartier"
+  | "delivery_landmark"
   | "goods"
   | "fee"
   | "restaurant_id"
@@ -828,7 +832,7 @@ export const getAdminCommandDashboard = createServerFn({ method: "POST" })
       }
       return rows;
     };
-    const fields = "id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_quartier,goods,fee,restaurant_id,type_commande,statut_preparation,source_type,external_order_ref,paid_at,delivered_at,restaurant_delivered_at,motif_annulation";
+    const fields = "id,ref,client_name,created_at,status,kind,driver_code,driver_name,address,delivery_address_label,delivery_quartier,delivery_landmark,goods,fee,restaurant_id,type_commande,statut_preparation,source_type,external_order_ref,paid_at,delivered_at,restaurant_delivered_at,motif_annulation";
     const [restaurantDeliveries, timestampedDeliveries, legacyDeliveries] = await Promise.all([
       readOrderPages((from, to) => me.db.from("orders").select(fields)
         .eq("type_commande", "restaurant").eq("statut_preparation", "livree")
@@ -926,6 +930,87 @@ export const getAdminCommandDashboard = createServerFn({ method: "POST" })
           : { restaurant_name: null, business_category: null, business_specialty: null, categorie_restaurant: null }),
       })),
     };
+  });
+
+type AdminIndicatorOrder = Pick<
+  Database["public"]["Tables"]["orders"]["Row"],
+  "id" | "ref" | "client_name" | "created_at" | "status" | "kind" | "goods" | "fee" | "driver_name"
+>;
+type AdminIndicatorDriver = Pick<Database["public"]["Tables"]["access_codes"]["Row"], "code" | "name" | "available">;
+type AdminIndicatorRevenueOrder = Pick<
+  Database["public"]["Tables"]["orders"]["Row"],
+  "id" | "ref" | "client_name" | "paid_at" | "goods" | "fee"
+>;
+
+export type AdminIndicatorDetails =
+  | { kind: "orders"; rows: AdminIndicatorOrder[] }
+  | { kind: "drivers"; rows: AdminIndicatorDriver[] }
+  | { kind: "revenue"; rows: AdminIndicatorRevenueOrder[] };
+
+export const getAdminIndicatorDetails = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    code: codeSchema,
+    kind: z.enum(["orders", "drivers", "revenue"]),
+  }).parse(value))
+  .handler(async ({ data }): Promise<AdminIndicatorDetails> => {
+    const me = await identify(data.code);
+    if (me.role !== "admin") throw new Error("Réservé à l'administrateur");
+
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Africa/Abidjan",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const part = (type: Intl.DateTimeFormatPartTypes) => Number(today.find((item) => item.type === type)?.value);
+    const start = new Date(Date.UTC(part("year"), part("month") - 1, part("day"))).toISOString();
+    const endDate = new Date(start);
+    endDate.setUTCDate(endDate.getUTCDate() + 1);
+    const end = endDate.toISOString();
+
+    if (data.kind === "orders") {
+      const rows: AdminIndicatorOrder[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const { data: page, error } = await me.db.from("orders")
+          .select("id,ref,client_name,created_at,status,kind,goods,fee,driver_name")
+          .gte("created_at", start).lt("created_at", end)
+          .order("created_at", { ascending: false }).order("id")
+          .range(offset, offset + 499);
+        if (error) throw new Error("Impossible de charger les commandes du jour");
+        rows.push(...(page ?? []));
+        if (!page || page.length < 500) break;
+      }
+      return { kind: "orders", rows };
+    }
+
+    if (data.kind === "drivers") {
+      const rows: AdminIndicatorDriver[] = [];
+      for (let offset = 0; ; offset += 500) {
+        const { data: page, error } = await me.db.from("access_codes")
+          .select("code,name,available")
+          .eq("role", "livreur").eq("active", true).eq("available", true)
+          .order("name", { ascending: true })
+          .range(offset, offset + 499);
+        if (error) throw new Error("Impossible de charger les livreurs actifs");
+        rows.push(...(page ?? []));
+        if (!page || page.length < 500) break;
+      }
+      return { kind: "drivers", rows };
+    }
+
+    const rows: AdminIndicatorRevenueOrder[] = [];
+    for (let offset = 0; ; offset += 500) {
+      const { data: page, error } = await me.db.from("orders")
+        .select("id,ref,client_name,paid_at,goods,fee")
+        .eq("status", "payee").eq("paiement_statut", "payes")
+        .gte("paid_at", start).lt("paid_at", end)
+        .order("paid_at", { ascending: false }).order("id")
+        .range(offset, offset + 499);
+      if (error) throw new Error("Impossible de charger les ventes du jour");
+      rows.push(...(page ?? []));
+      if (!page || page.length < 500) break;
+    }
+    return { kind: "revenue", rows };
   });
 
 export const cancelActiveOrder = createServerFn({ method: "POST" })

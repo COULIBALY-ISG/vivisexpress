@@ -30,7 +30,11 @@ export type RestaurantReceipt = {
   restaurantAddress?: string | null;
   clientName: string;
   clientPhone?: string | null;
+  deliveryAddressLabel?: string | null;
   neighborhood?: string | null;
+  deliveryLandmark?: string | null;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
   deliveryAddress?: string | null;
   createdAt: string;
   items: ReceiptItem[];
@@ -45,7 +49,11 @@ export type RestaurantOrderDetailsForReceipt = {
   restaurant?: { name: string | null; phone: string | null; address: string | null } | null;
   clientName: string;
   deliveryContact: string | null;
+  addressLabel: string | null;
   neighborhood: string | null;
+  landmark: string | null;
+  latitude: number | null;
+  longitude: number | null;
   address: string | null;
   createdAt: string;
   items: { name: string; quantity: number; unitPrice?: number; optionsPrice?: number }[];
@@ -66,7 +74,11 @@ export function createRestaurantReceipt(details: RestaurantOrderDetailsForReceip
     restaurantAddress: details.restaurant?.address || "Korhogo",
     clientName: details.clientName,
     clientPhone: details.deliveryContact,
+    deliveryAddressLabel: details.addressLabel,
     neighborhood: details.neighborhood,
+    deliveryLandmark: details.landmark,
+    deliveryLatitude: details.latitude,
+    deliveryLongitude: details.longitude,
     deliveryAddress: details.address,
     createdAt: details.createdAt,
     items: details.items.map((item) => ({
@@ -263,8 +275,10 @@ function receiptText(receipt: RestaurantReceipt, width: ThermalPaperWidth) {
     ...splitLongLine(`Commande: ${receipt.reference}`, max),
     ...splitLongLine(`Date: ${new Intl.DateTimeFormat("fr-FR", { timeZone: "Africa/Abidjan", dateStyle: "short", timeStyle: "short" }).format(new Date(receipt.createdAt))}`, max),
     ...splitLongLine(`Client: ${receipt.clientName || "Client"}`, max),
+    ...(receipt.deliveryAddressLabel ? splitLongLine(`Libelle: ${receipt.deliveryAddressLabel}`, max) : []),
     ...(receipt.neighborhood ? splitLongLine(`Quartier: ${receipt.neighborhood}`, max) : []),
-    ...(receipt.deliveryAddress ? splitLongLine(`Adresse: ${receipt.deliveryAddress}`, max) : []),
+    ...(receipt.deliveryLandmark ? splitLongLine(`Repere: ${receipt.deliveryLandmark}`, max) : !receipt.deliveryAddressLabel && receipt.deliveryAddress ? splitLongLine(`Adresse: ${receipt.deliveryAddress}`, max) : []),
+    ...(receipt.deliveryLatitude != null && receipt.deliveryLongitude != null ? splitLongLine(`GPS: ${receipt.deliveryLatitude.toFixed(5)}, ${receipt.deliveryLongitude.toFixed(5)}`, max) : []),
     separator,
     "ARTICLES",
     ...receipt.items.flatMap((item) => {
@@ -350,6 +364,6 @@ export function printViaSystem(printWindow: Window, receipt: RestaurantReceipt, 
   printWindow.document.open();
   printWindow.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ticket ${escapeHtml(receipt.reference)}</title><style>
     @page{size:${paper} auto;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;width:${paper};background:#fff;color:#111;font-family:"Courier New",monospace;font-size:11px}main{width:${paper};padding:4mm 3mm;overflow-wrap:anywhere}.center{text-align:center}.bold{font-weight:700}.rule{border:0;border-top:1px dashed #333;margin:8px 0}.line{display:flex;align-items:flex-start;justify-content:space-between;gap:5px;margin:4px 0}.line span{flex:1;min-width:0}.line strong{white-space:nowrap}.total{font-size:14px;font-weight:700}.small{font-size:10px;margin:3px 0}.brand{font-size:14px;font-weight:700}@media print{html,body{width:${paper};margin:0}main{padding:3mm}}
-  </style></head><body><main><header class="center"><div class="brand">VIVIS EXPRESS</div><div class="bold">TICKET DE COMMANDE</div><div class="bold">${escapeHtml(receipt.restaurantName || "Restaurant partenaire")}</div><div>${escapeHtml([receipt.restaurantAddress, "Korhogo"].filter(Boolean).join(" · "))}</div>${receipt.restaurantPhone ? `<div>${escapeHtml(receipt.restaurantPhone)}</div>` : ""}</header><hr class="rule"><div class="small"><b>Commande :</b> ${escapeHtml(receipt.reference)}</div><div class="small"><b>Date :</b> ${escapeHtml(date)}</div><div class="small"><b>Client :</b> ${escapeHtml(receipt.clientName || "Client")}</div>${receipt.clientPhone ? `<div class="small"><b>Téléphone :</b> ${escapeHtml(receipt.clientPhone)}</div>` : ""}${receipt.neighborhood ? `<div class="small"><b>Quartier :</b> ${escapeHtml(receipt.neighborhood)}</div>` : ""}${receipt.deliveryAddress ? `<div class="small"><b>Adresse :</b> ${escapeHtml(receipt.deliveryAddress)}</div>` : ""}<hr class="rule"><div class="bold small">ARTICLES</div>${rows}<div class="line"><span>Livraison</span><strong>${escapeHtml(formatMoney(receipt.deliveryFee))}</strong></div><hr class="rule"><div class="line total"><span>TOTAL COMMANDE</span><strong>${escapeHtml(formatMoney(receipt.goods + receipt.deliveryFee))}</strong></div><hr class="rule"><div class="small"><b>Paiement :</b> ${escapeHtml(receipt.paymentLabel)}</div><div class="small"><b>Statut :</b> ${escapeHtml(receipt.paymentStatus)}</div><footer class="center small" style="margin-top:12px">Merci de votre confiance !<br>VIVIS EXPRESS · IMPACT SAFI GROUP</footer></main><script>window.addEventListener('load',()=>{setTimeout(()=>window.print(),250)})</script></body></html>`);
+  </style></head><body><main><header class="center"><div class="brand">VIVIS EXPRESS</div><div class="bold">TICKET DE COMMANDE</div><div class="bold">${escapeHtml(receipt.restaurantName || "Restaurant partenaire")}</div><div>${escapeHtml([receipt.restaurantAddress, "Korhogo"].filter(Boolean).join(" · "))}</div>${receipt.restaurantPhone ? `<div>${escapeHtml(receipt.restaurantPhone)}</div>` : ""}</header><hr class="rule"><div class="small"><b>Commande :</b> ${escapeHtml(receipt.reference)}</div><div class="small"><b>Date :</b> ${escapeHtml(date)}</div><div class="small"><b>Client :</b> ${escapeHtml(receipt.clientName || "Client")}</div>${receipt.clientPhone ? `<div class="small"><b>Téléphone :</b> ${escapeHtml(receipt.clientPhone)}</div>` : ""}${receipt.deliveryAddressLabel ? `<div class="small"><b>Adresse :</b> ${escapeHtml(receipt.deliveryAddressLabel)}</div>` : ""}${receipt.neighborhood ? `<div class="small"><b>Quartier :</b> ${escapeHtml(receipt.neighborhood)}</div>` : ""}${receipt.deliveryLandmark ? `<div class="small"><b>Repère :</b> ${escapeHtml(receipt.deliveryLandmark)}</div>` : !receipt.deliveryAddressLabel && receipt.deliveryAddress ? `<div class="small"><b>Adresse :</b> ${escapeHtml(receipt.deliveryAddress)}</div>` : ""}${receipt.deliveryLatitude != null && receipt.deliveryLongitude != null ? `<div class="small"><b>GPS :</b> ${receipt.deliveryLatitude.toFixed(5)}, ${receipt.deliveryLongitude.toFixed(5)}</div>` : ""}<hr class="rule"><div class="bold small">ARTICLES</div>${rows}<div class="line"><span>Livraison</span><strong>${escapeHtml(formatMoney(receipt.deliveryFee))}</strong></div><hr class="rule"><div class="line total"><span>TOTAL COMMANDE</span><strong>${escapeHtml(formatMoney(receipt.goods + receipt.deliveryFee))}</strong></div><hr class="rule"><div class="small"><b>Paiement :</b> ${escapeHtml(receipt.paymentLabel)}</div><div class="small"><b>Statut :</b> ${escapeHtml(receipt.paymentStatus)}</div><footer class="center small" style="margin-top:12px">Merci de votre confiance !<br>VIVIS EXPRESS · IMPACT SAFI GROUP</footer></main><script>window.addEventListener('load',()=>{setTimeout(()=>window.print(),250)})</script></body></html>`);
   printWindow.document.close();
 }

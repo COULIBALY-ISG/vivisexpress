@@ -605,6 +605,9 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
         requestKey: z.string().uuid(),
         restaurantId: z.string().uuid(),
         address: z.string().trim().min(1).max(200),
+        deliveryAddressLabel: z.string().trim().min(1).max(60),
+        deliveryNeighborhood: z.string().trim().min(1).max(100),
+        deliveryLandmark: z.string().trim().min(1).max(180),
         lat: z.number().min(-90).max(90).nullable().default(null),
         lng: z.number().min(-180).max(180).nullable().default(null),
         deliveryContact: z.string().trim().min(5).max(80),
@@ -735,11 +738,13 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
           ...rpcArgs,
           _request_key: data.requestKey,
           _calculated_delivery_fee: deliveryQuote?.fee ?? null,
-          _delivery_quartier: deliveryQuote?.quartier ?? null,
+          _delivery_quartier: deliveryQuote?.quartier ?? data.deliveryNeighborhood,
           _delivery_zone: deliveryQuote?.zone ?? null,
           _delivery_distance_km: deliveryQuote?.distanceKm ?? null,
           _delivery_night: Boolean(deliveryQuote?.night),
           _delivery_difficult_access: Boolean(deliveryQuote?.difficultAccess),
+          _delivery_address_label: data.deliveryAddressLabel,
+          _delivery_landmark: data.deliveryLandmark,
         });
     if (error || !order || typeof order !== "object" || Array.isArray(order)) {
       throw new Error(error?.message ?? "Impossible de créer la commande restaurant");
@@ -857,12 +862,12 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
     const ordersQuery = me.db.from("orders");
     let query = (me.role === "restaurateur_equipe"
       ? ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact,source_type,external_order_ref")
+          .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,source_type,external_order_ref")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
           .neq("client_code", me.code)
       : ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,goods,fee,paiement_mode,payment_method,paiement_statut,payment_reference,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_contact,source_type,external_order_ref")
+          .select("id,ref,client_name,status,statut_preparation,goods,fee,paiement_mode,payment_method,paiement_statut,payment_reference,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,source_type,external_order_ref")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
           .neq("client_code", me.code));
@@ -916,7 +921,7 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
     const me = await restaurantFor(data.code);
     let orderQuery = me.db
       .from("orders")
-      .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id,source_type,external_order_ref")
+      .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,driver_name,goods,fee,restaurant_id,source_type,external_order_ref")
       .eq("id", data.orderId)
       .eq("restaurant_id", me.restaurantId)
       .eq("type_commande", "restaurant");
@@ -926,7 +931,7 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
     let order = restaurantOrder;
     if (!order) {
       const { data: placedOrder, error: placedOrderError } = await me.db.from("orders")
-        .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_quartier,delivery_contact,driver_name,goods,fee,restaurant_id,source_type,external_order_ref")
+        .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,heure_cloture,restaurant_delivered_at,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,driver_name,goods,fee,restaurant_id,source_type,external_order_ref")
         .eq("id", data.orderId)
         .eq("client_code", me.code)
         .eq("type_commande", "restaurant")
@@ -972,7 +977,11 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
       closedAt: order.heure_cloture,
       deliveredAt: order.restaurant_delivered_at,
       address: order.address,
+      addressLabel: order.delivery_address_label,
       neighborhood: order.delivery_quartier,
+      landmark: order.delivery_landmark,
+      latitude: order.lat,
+      longitude: order.lng,
       deliveryContact: order.delivery_contact,
       driverName: order.driver_name,
       paymentMode: order.paiement_mode as PaymentTiming,

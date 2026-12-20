@@ -138,6 +138,8 @@ export type Order = {
   rawStatus?: string;
   cancelReason?: string | null;
   deliveryQuartier?: string | null;
+  deliveryAddressLabel?: string | null;
+  deliveryLandmark?: string | null;
   receivedAt?: string | null;
   acceptedAt?: string | null;
   adminAssignedAt?: string | null;

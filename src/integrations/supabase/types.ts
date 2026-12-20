@@ -636,24 +636,75 @@ export type Database = {
         };
         Relationships: [];
       };
+      admin_signup_events: {
+        Row: {
+          auth_user_id: string;
+          created_at: string;
+          display_name: string;
+          email: string | null;
+          id: number;
+          phone: string | null;
+        };
+        Insert: {
+          auth_user_id: string;
+          created_at?: string;
+          display_name: string;
+          email?: string | null;
+          id?: number;
+          phone?: string | null;
+        };
+        Update: {
+          auth_user_id?: string;
+          created_at?: string;
+          display_name?: string;
+          email?: string | null;
+          id?: number;
+          phone?: string | null;
+        };
+        Relationships: [];
+      };
       notification_read_state: {
         Row: {
           order_event_id: number;
           owner_code: string;
+          signup_event_id: number;
           stock_event_id: number;
           updated_at: string;
         };
         Insert: {
           order_event_id?: number;
           owner_code: string;
+          signup_event_id?: number;
           stock_event_id?: number;
           updated_at?: string;
         };
         Update: {
           order_event_id?: number;
           owner_code?: string;
+          signup_event_id?: number;
           stock_event_id?: number;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
+      app_user_presence: {
+        Row: {
+          last_seen_at: string;
+          role: string;
+          session_id: string;
+          user_code: string;
+        };
+        Insert: {
+          last_seen_at?: string;
+          role: string;
+          session_id: string;
+          user_code: string;
+        };
+        Update: {
+          last_seen_at?: string;
+          role?: string;
+          session_id?: string;
+          user_code?: string;
         };
         Relationships: [];
       };
@@ -980,6 +1031,7 @@ export type Database = {
           admin_assigned_at: string | null;
           admin_assigned_by: string | null;
           address: string | null;
+          delivery_address_label: string | null;
           alerted_at: string | null;
           archived_at: string | null;
           client_code: string;
@@ -996,6 +1048,7 @@ export type Database = {
           delivery_distributor_amount: number | null;
           delivery_driver_amount: number | null;
           delivery_driver_share_percent: number | null;
+          delivery_landmark: string | null;
           delivery_night: boolean;
           delivery_quartier: string | null;
           delivery_zone: string | null;
@@ -1049,6 +1102,7 @@ export type Database = {
           admin_assigned_at?: string | null;
           admin_assigned_by?: string | null;
           address?: string | null;
+          delivery_address_label?: string | null;
           alerted_at?: string | null;
           archived_at?: string | null;
           client_code: string;
@@ -1065,6 +1119,7 @@ export type Database = {
           delivery_distributor_amount?: number | null;
           delivery_driver_amount?: number | null;
           delivery_driver_share_percent?: number | null;
+          delivery_landmark?: string | null;
           delivery_night?: boolean;
           delivery_quartier?: string | null;
           delivery_zone?: string | null;
@@ -1117,6 +1172,7 @@ export type Database = {
           admin_assigned_at?: string | null;
           admin_assigned_by?: string | null;
           address?: string | null;
+          delivery_address_label?: string | null;
           alerted_at?: string | null;
           archived_at?: string | null;
           client_code?: string;
@@ -1133,6 +1189,7 @@ export type Database = {
           delivery_distributor_amount?: number | null;
           delivery_driver_amount?: number | null;
           delivery_driver_share_percent?: number | null;
+          delivery_landmark?: string | null;
           delivery_night?: boolean;
           delivery_quartier?: string | null;
           delivery_zone?: string | null;
@@ -1705,6 +1762,71 @@ export type Database = {
           },
         ];
       };
+      profiles: {
+        Row: {
+          created_at: string;
+          display_name: string | null;
+          id: string;
+        };
+        Insert: {
+          created_at?: string;
+          display_name?: string | null;
+          id: string;
+        };
+        Update: {
+          created_at?: string;
+          display_name?: string | null;
+          id?: string;
+        };
+        Relationships: [];
+      };
+      client_addresses: {
+        Row: {
+          created_at: string;
+          icon_type: string;
+          id: string;
+          is_default: boolean;
+          label: string;
+          landmark: string;
+          latitude: number | null;
+          longitude: number | null;
+          neighborhood: string;
+          user_id: string;
+        };
+        Insert: {
+          created_at?: string;
+          icon_type: string;
+          id?: string;
+          is_default?: boolean;
+          label: string;
+          landmark: string;
+          latitude?: number | null;
+          longitude?: number | null;
+          neighborhood: string;
+          user_id: string;
+        };
+        Update: {
+          created_at?: string;
+          icon_type?: string;
+          id?: string;
+          is_default?: boolean;
+          label?: string;
+          landmark?: string;
+          latitude?: number | null;
+          longitude?: number | null;
+          neighborhood?: string;
+          user_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "client_addresses_user_id_fkey";
+            columns: ["user_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
     };
     Views: {
       [_ in never]: never;
@@ -1798,6 +1920,7 @@ export type Database = {
         Args: {
           _order_event_id: number;
           _owner_code: string;
+          _signup_event_id: number;
           _stock_event_id: number;
         };
         Returns: Database["public"]["Tables"]["notification_read_state"]["Row"];
@@ -1863,6 +1986,8 @@ export type Database = {
           _delivery_fee: number;
           _delivery_night: boolean;
           _delivery_quartier: string | null;
+          _delivery_address_label: string;
+          _delivery_landmark: string;
           _delivery_zone: string | null;
           _lines: Json;
           _payment_method: string;

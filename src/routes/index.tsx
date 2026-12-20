@@ -9,6 +9,7 @@ import {
   createCourse,
   getClientSpending,
   getAdminCommandDashboard,
+  getAdminIndicatorDetails,
   createOrder,
   createParcel,
   confirmParcelDeliveryStep,
@@ -32,6 +33,7 @@ import {
   rateRestaurantOrder,
   refuseOrder,
   REFUSAL_REASONS,
+  type AdminIndicatorDetails,
   type OrderNotificationEvent,
 } from "@/lib/orders.functions";
 import {
@@ -70,6 +72,8 @@ import { AccordionGroup, AccordionSection, ManagementMenuGrid, type ManagementMe
 import { ClientAccountAuth } from "@/components/client-account-auth";
 import { SavedAccountsPanel } from "@/components/saved-accounts-panel";
 import { ClientProfilePage } from "@/components/client-profile";
+import { ClientAddresses } from "@/components/client-addresses";
+import { listClientAddresses, saveClientAddress, type ClientAddress } from "@/lib/client-addresses.functions";
 import { FneIssuerSettings, LegalAccountControls, LegalConsentGate } from "@/components/legal-account-controls";
 import { CustomerSignupWizard } from "@/components/customer-signup-wizard";
 import { getCustomerProfile } from "@/lib/customer-profile.functions";
@@ -132,7 +136,8 @@ import {
   updateRestaurantAdmin,
 } from "@/lib/restaurant.functions";
 import { registerPushToken } from "@/lib/push.functions";
-import { getNotificationReadState, markNotificationsRead } from "@/lib/notifications.functions";
+import { getNotificationReadState, listAdminSignupNotifications, markNotificationsRead, type AdminSignupEvent } from "@/lib/notifications.functions";
+import { getOnlineUserCount, heartbeatUserPresence } from "@/lib/presence.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { restaurantCategoryLabel } from "@/lib/restaurant-categories";
@@ -802,7 +807,11 @@ type RestaurantOrderDetails = {
   closedAt: string | null;
   deliveredAt: string | null;
   address: string | null;
+  addressLabel: string | null;
   neighborhood: string | null;
+  landmark: string | null;
+  latitude: number | null;
+  longitude: number | null;
   deliveryContact: string | null;
   driverName: string | null;
   paymentMode: PaymentTiming;
@@ -1217,6 +1226,8 @@ function RestaurantBrowse({
   const create = useServerFn(createRestaurantOrder);
   const loadDeliveryNeighborhoods = useServerFn(listActiveDeliveryNeighborhoods);
   const quoteDelivery = useServerFn(quoteDeliveryZoneRate);
+  const loadClientAddresses = useServerFn(listClientAddresses);
+  const saveClientAddressForCheckout = useServerFn(saveClientAddress);
   const [restaurants, setRestaurants] = useState<RestaurantSummary[]>([]);
   const [showcaseDishes, setShowcaseDishes] = useState<RestaurantShowcaseDish[]>([]);
   const [showcaseLoading, setShowcaseLoading] = useState(true);
@@ -1236,6 +1247,12 @@ function RestaurantBrowse({
   const [pendingCartNavigation, setPendingCartNavigation] = useState<PendingCartNavigation | null>(null);
   const [address, setAddress] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
+  const [savedAddresses, setSavedAddresses] = useState<ClientAddress[]>([]);
+  const [savedAddressesLoaded, setSavedAddressesLoaded] = useState(false);
+  const [selectedSavedAddressId, setSelectedSavedAddressId] = useState<string | null>(null);
+  const [saveAddressAfterOrder, setSaveAddressAfterOrder] = useState(false);
+  const [checkoutAddressIconType, setCheckoutAddressIconType] = useState<ClientAddress["iconType"]>("home");
+  const [checkoutAddressLabel, setCheckoutAddressLabel] = useState("Maison");
   const [phone, setPhone] = useState("");
   const [position, setPosition] = useState<{ lat: number; lng: number } | null>(null);
   const [positionMessage, setPositionMessage] = useState("");
@@ -1328,16 +1345,67 @@ function RestaurantBrowse({
   }, [code, loadDeliveryNeighborhoods]);
 
   useEffect(() => {
-    if (!defaultLocation || appliedDefaultLocation.current) return;
-    appliedDefaultLocation.current = true;
+    appliedDefaultLocation.current = false;
+    setSelectedSavedAddressId(null);
+    setSavedAddresses([]);
+    if (!code || ownRestaurantMode) {
+      setSavedAddressesLoaded(true);
+      return;
+    }
+    let active = true;
+    setSavedAddressesLoaded(false);
+    void loadClientAddresses({ data: { code } })
+      .then((rows) => { if (active) setSavedAddresses(rows); })
+      .catch(() => { if (active) setSavedAddresses([]); })
+      .finally(() => { if (active) setSavedAddressesLoaded(true); });
+    return () => { active = false; };
+  }, [code, loadClientAddresses, ownRestaurantMode]);
+
+  useEffect(() => {
+    if (!savedAddressesLoaded || appliedDefaultLocation.current) return;
     if (address.trim() || neighborhood.trim() || position) return;
+    const savedDefault = savedAddresses.find((item) => item.isDefault) ?? savedAddresses[0];
+    if (savedDefault) {
+      appliedDefaultLocation.current = true;
+      setSelectedSavedAddressId(savedDefault.id);
+      setNeighborhood(savedDefault.neighborhood);
+      setAddress(savedDefault.landmark);
+      setPosition(savedDefault.latitude !== null && savedDefault.longitude !== null
+        ? { lat: savedDefault.latitude, lng: savedDefault.longitude }
+        : null);
+      return;
+    }
+    if (!defaultLocation) return;
+    appliedDefaultLocation.current = true;
     const parts = splitDeliveryAddress(defaultLocation.address);
     setNeighborhood(parts.neighborhood);
     setAddress(parts.details);
     if (defaultLocation.lat !== null && defaultLocation.lng !== null) {
       setPosition({ lat: defaultLocation.lat, lng: defaultLocation.lng });
     }
-  }, [defaultLocation, address, position]);
+  }, [savedAddresses, savedAddressesLoaded, defaultLocation, address, neighborhood, position]);
+
+  const selectSavedAddress = (savedAddress: ClientAddress) => {
+    setSelectedSavedAddressId(savedAddress.id);
+    setNeighborhood(savedAddress.neighborhood);
+    setAddress(savedAddress.landmark);
+    setPosition(savedAddress.latitude !== null && savedAddress.longitude !== null
+      ? { lat: savedAddress.latitude, lng: savedAddress.longitude }
+      : null);
+    setPositionMessage("");
+    setSaveAddressAfterOrder(false);
+  };
+
+  const useAnotherAddress = () => {
+    setSelectedSavedAddressId(null);
+    setNeighborhood("");
+    setAddress("");
+    setPosition(null);
+    setPositionMessage("");
+    setSaveAddressAfterOrder(false);
+    setCheckoutAddressIconType("home");
+    setCheckoutAddressLabel("Maison");
+  };
 
   useEffect(() => {
     if (!defaultPhone?.trim() || appliedDefaultPhone.current) return;
@@ -1853,6 +1921,10 @@ function RestaurantBrowse({
     }
     const deliveryAddress = composeDeliveryAddress(neighborhood, address);
     if (!selected || !deliveryAddress || !phone.trim() || total <= 0) return;
+    if (saveAddressAfterOrder && checkoutAddressIconType === "other" && !checkoutAddressLabel.trim()) {
+      toast.error("Donnez un nom à l’adresse que vous souhaitez enregistrer.");
+      return;
+    }
     if (deliveryNeighborhoods.length > 0 && !matchingDeliveryNeighborhood) {
       toast.error("Aucun tarif actif n’est configuré pour ce quartier.");
       return;
@@ -1883,6 +1955,10 @@ function RestaurantBrowse({
       code,
       restaurantId: selected.id,
       address: deliveryAddress,
+      deliveryAddressLabel: savedAddresses.find((item) => item.id === selectedSavedAddressId)?.label
+        ?? (ownRestaurantMode ? "Adresse de livraison" : checkoutAddressIconType === "home" ? "Maison" : checkoutAddressIconType === "work" ? "Bureau" : checkoutAddressLabel.trim() || "Autre adresse"),
+      deliveryNeighborhood: matchingDeliveryNeighborhood?.quartier ?? neighborhood.trim(),
+      deliveryLandmark: address.trim(),
       deliveryContact: phone,
       paiementMode: ownRestaurantMode ? "livraison" as const : paymentTiming,
       paymentMethod: ownRestaurantMode
@@ -1910,11 +1986,30 @@ function RestaurantBrowse({
     setBusy(true);
     try {
       await create({ data: { ...requestData, requestKey } });
+      if (saveAddressAfterOrder && !ownRestaurantMode) {
+        try {
+          const savedAddress = await saveClientAddressForCheckout({ data: {
+            code,
+            iconType: checkoutAddressIconType,
+            label: checkoutAddressIconType === "home" ? "Maison" : checkoutAddressIconType === "work" ? "Bureau" : checkoutAddressLabel.trim(),
+            neighborhood: neighborhood.trim(),
+            landmark: address.trim(),
+            latitude: position?.lat ?? null,
+            longitude: position?.lng ?? null,
+            isDefault: savedAddresses.length === 0,
+          } });
+          setSavedAddresses((current) => [savedAddress, ...current.filter((item) => item.id !== savedAddress.id)]);
+          setSelectedSavedAddressId(savedAddress.id);
+        } catch {
+          toast.warning("Commande envoyée, mais l’adresse n’a pas pu être enregistrée.");
+        }
+      }
       clearRestaurantCart();
       setCart({});
       setCartRestaurantId(null);
       setSelectedOptions({});
       setPaymentReference("");
+      setSaveAddressAfterOrder(false);
       orderRequestKey.current = null;
       setCheckoutOpen(false);
       toast.success("Commande restaurant envoyée");
@@ -2540,12 +2635,28 @@ function RestaurantBrowse({
                 <>
               <section aria-labelledby="checkout-delivery-title" className="space-y-3">
                 <h3 id="checkout-delivery-title" className="text-sm font-bold">Livraison &amp; coordonnées</h3>
+                {!ownRestaurantMode && savedAddressesLoaded && savedAddresses.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold text-muted-foreground">Choisir une adresse enregistrée</p>
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                      {savedAddresses.map((savedAddress) => (
+                        <button key={savedAddress.id} type="button" aria-pressed={selectedSavedAddressId === savedAddress.id} onClick={() => selectSavedAddress(savedAddress)} className={`min-h-10 shrink-0 rounded-full border px-3 text-xs font-semibold transition-colors ${selectedSavedAddressId === savedAddress.id ? "border-primary bg-primary/10 text-primary" : "bg-background hover:bg-muted"}`}>
+                          {savedAddress.label}{savedAddress.isDefault ? " · Par défaut" : ""}
+                        </button>
+                      ))}
+                      <button type="button" onClick={useAnotherAddress} className={`inline-flex min-h-10 shrink-0 items-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors ${selectedSavedAddressId === null ? "border-primary bg-primary/10 text-primary" : "bg-background hover:bg-muted"}`}>
+                        <Plus className="size-3.5" aria-hidden="true" />Utiliser une autre adresse
+                      </button>
+                    </div>
+                    {!selectedSavedAddressId && <p className="text-xs text-muted-foreground">Saisissez l’adresse de cette commande ci-dessous.</p>}
+                  </div>
+                )}
                 <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
                   <span>Quartier de livraison</span>
                   {deliveryNeighborhoods.length > 0 ? (
                     <select
                       value={neighborhood}
-                      onChange={(event) => setNeighborhood(event.target.value)}
+                      onChange={(event) => { setSelectedSavedAddressId(null); setNeighborhood(event.target.value); }}
                       className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
                       <option value="">Choisissez votre quartier</option>
@@ -2556,7 +2667,7 @@ function RestaurantBrowse({
                   ) : (
                     <input
                       value={neighborhood}
-                      onChange={(event) => setNeighborhood(event.target.value)}
+                      onChange={(event) => { setSelectedSavedAddressId(null); setNeighborhood(event.target.value); }}
                       maxLength={100}
                       placeholder="Korhogo - Quartier Commerce"
                       className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -2585,7 +2696,7 @@ function RestaurantBrowse({
                   <span>Adresse ou repère</span>
                   <input
                     value={address}
-                    onChange={(event) => setAddress(event.target.value)}
+                    onChange={(event) => { setSelectedSavedAddressId(null); setAddress(event.target.value); }}
                     maxLength={180}
                     placeholder="Ex. en face de la pharmacie du Centre"
                     className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -2593,12 +2704,36 @@ function RestaurantBrowse({
                 </label>
                 <button
                   type="button"
-                  onClick={locateDeliveryAddress}
+                  onClick={() => { setSelectedSavedAddressId(null); locateDeliveryAddress(); }}
                   className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-secondary px-3 text-sm font-semibold text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                 >
                   <Navigation className="size-4" aria-hidden="true" />Actualiser la position GPS
                 </button>
                 {positionMessage && <p role="status" className="text-xs text-muted-foreground">{positionMessage}</p>}
+                {!ownRestaurantMode && (
+                  <div className="space-y-2 rounded-xl border bg-card p-3">
+                    <label className="flex min-h-10 items-center gap-2 text-xs font-semibold">
+                      <input type="checkbox" checked={saveAddressAfterOrder} onChange={(event) => setSaveAddressAfterOrder(event.target.checked)} className="size-4 accent-primary" />
+                      Enregistrer cette adresse dans mon profil
+                    </label>
+                    {saveAddressAfterOrder && (
+                      <div className="space-y-2 border-t pt-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          {([
+                            ["home", "Maison"],
+                            ["work", "Bureau"],
+                            ["other", "Autre"],
+                          ] as const).map(([type, typeLabel]) => (
+                            <button key={type} type="button" aria-pressed={checkoutAddressIconType === type} onClick={() => { setCheckoutAddressIconType(type); setCheckoutAddressLabel(typeLabel); }} className={`min-h-10 rounded-xl border px-2 text-xs font-semibold ${checkoutAddressIconType === type ? "border-primary bg-primary/10 text-primary" : "bg-background"}`}>
+                              {typeLabel}
+                            </button>
+                          ))}
+                        </div>
+                        {checkoutAddressIconType === "other" && <input value={checkoutAddressLabel} onChange={(event) => setCheckoutAddressLabel(event.target.value)} maxLength={60} placeholder="Nom de l’adresse, ex. Famille" className="min-h-10 w-full rounded-xl border bg-background px-3 text-sm" />}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
                   <span>Téléphone du client</span>
                   <input
@@ -4182,7 +4317,7 @@ function RestaurantDesk({
                   {details && (
                     <>
                       <div className="grid min-w-0 gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                        <div className="min-w-0 rounded-xl bg-secondary/50 p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Livraison</p><p className="mt-1 break-words text-sm font-semibold">{[details.address, details.neighborhood].filter(Boolean).join(" · ") || "Adresse non renseignée"}</p>{details.deliveryContact && <p className="mt-1 text-xs text-muted-foreground">{details.deliveryContact}</p>}</div>
+                        <div className="min-w-0 rounded-xl bg-secondary/50 p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Livraison</p><p className="mt-1 break-words text-sm font-semibold">{[details.addressLabel, details.neighborhood, details.landmark].filter(Boolean).join(" · ") || details.address || "Adresse non renseignée"}</p>{details.deliveryContact && <p className="mt-1 text-xs text-muted-foreground">{details.deliveryContact}</p>}{details.latitude != null && details.longitude != null && <a href={`https://www.google.com/maps/search/?api=1&query=${details.latitude},${details.longitude}`} target="_blank" rel="noreferrer" className="mt-1 inline-flex min-h-9 items-center font-semibold text-primary">Ouvrir la position GPS</a>}</div>
                         <div className="min-w-0 rounded-xl bg-secondary/50 p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Livreur</p><p className="mt-1 text-sm font-semibold">{details.driverName || "En attente d’affectation"}</p></div>
                         <div className="min-w-0 rounded-xl bg-secondary/50 p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Paiement</p><p className="mt-1 break-words text-sm font-semibold">{paymentDescription(details.paymentMode, details.paymentMethod) ?? "Mode non renseigné"}</p><p className="mt-1 text-xs text-muted-foreground">{details.paymentStatus === "payes" ? "Paiement confirmé" : details.paymentStatus === "en_attente" ? "Paiement en attente" : details.paymentStatus}</p>{role === "restaurateur" && details.goods !== null && details.fee !== null && <p className="mt-1 text-xs text-muted-foreground">Plats {fcfa(details.goods)} · livraison {fcfa(details.fee)}</p>}</div>
                       </div>
@@ -4563,11 +4698,20 @@ function AdminCodes({ admin }: { admin: string }) {
   const [familyName, setFamilyName] = useState("");
   const [givenName, setGivenName] = useState("");
   const [role, setRole] = useState<"distributeur" | "fournisseur" | "livreur" | "restaurant" | "particulier">("livreur");
-  const [collapsedCategories, setCollapsedCategories] = useState<Record<string, boolean>>({});
-  const [generatorOpen, setGeneratorOpen] = useState(true);
+  const [generatorOpen, setGeneratorOpen] = useState(false);
+  const [codesOpen, setCodesOpen] = useState(false);
+  const [selectedCodeCategory, setSelectedCodeCategory] = useState("all");
   const isBusiness = role === "restaurant";
   const [last, setLast] = useState(""); const [err, setErr] = useState("");
   const refresh = () => list({ data: { admin } }).then(setRows).catch((e) => setErr(String(e.message ?? e)));
+  const codeCategories = [...CODE_CATEGORIES, { id: "other", label: "Autres", roles: [] as string[] }].map((category) => ({
+    ...category,
+    rows: rows
+      .filter((row) => category.id === "other"
+        ? !CODE_CATEGORIES.some((group) => (group.roles as readonly string[]).includes(row.role))
+        : (category.roles as readonly string[]).includes(row.role))
+      .sort((a, b) => a.name.localeCompare(b.name, "fr")),
+  })).filter((category) => category.rows.length > 0);
   useEffect(() => { refresh(); }, []);
   const gen = async () => {
     if (isBusiness
@@ -4621,19 +4765,31 @@ function AdminCodes({ admin }: { admin: string }) {
   return (
     <>
       <ManagementMenuGrid>
-      <section data-management-menu="true" data-active={String(generatorOpen)} className="management-menu-item">
         <button
           type="button"
-          aria-expanded={generatorOpen}
-          aria-controls="access-code-generator-content"
-          onClick={() => setGeneratorOpen((open) => !open)}
+          aria-haspopup="dialog"
+          onClick={() => setGeneratorOpen(true)}
           data-tone="creation"
-          className={`management-menu-tile ${generatorOpen ? "active" : ""}`}
+          className="management-menu-tile"
         >
           <span className="management-menu-label"><Plus aria-hidden="true" className="management-menu-icon" />Générer un code d'accès</span>
-          <ChevronRight aria-hidden="true" className={`size-5 shrink-0 transition-transform ${generatorOpen ? "rotate-90" : ""}`} />
+          <ChevronRight aria-hidden="true" className="size-5 shrink-0" />
         </button>
-        <div id="access-code-generator-content" hidden={!generatorOpen} className="management-menu-content">
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => { setSelectedCodeCategory("all"); setCodesOpen(true); }}
+          data-tone="codes"
+          className="management-menu-tile"
+        >
+          <span className="management-menu-label"><Lock aria-hidden="true" className="management-menu-icon" />Codes d'accès ({rows.length})</span>
+          <ChevronRight aria-hidden="true" className="size-5 shrink-0" />
+        </button>
+      </ManagementMenuGrid>
+      <Dialog open={generatorOpen} onOpenChange={setGeneratorOpen}>
+        <DialogContent className="max-h-[92dvh] w-[calc(100vw-1rem)] max-w-xl overflow-y-auto rounded-3xl p-4 sm:p-6">
+          <DialogHeader><DialogTitle>Générer un code d'accès</DialogTitle></DialogHeader>
+          <div className="space-y-2">
           <div className="mt-2 grid grid-cols-2 gap-2">
             {(["distributeur", "fournisseur", "livreur", "restaurant", "particulier"] as const).map((r) => (
               <button key={r} onClick={() => setRole(r)} className={`rounded-xl py-2 text-sm font-semibold ${role === r ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{r === "restaurant" ? "Commerce / Resto" : CODE_ROLE_LABELS[r]}</button>
@@ -4712,37 +4868,26 @@ function AdminCodes({ admin }: { admin: string }) {
             </button>
           )}
           {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
-        </div>
-      </section>
-      <Card title={`Codes d'accès (${rows.length})`} managementTone="codes" leading={<Lock aria-hidden="true" className="size-4" />}>
-        {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun code pour l'instant.</p>}
-        <ManagementMenuGrid className="management-menu-grid--nested">
-          {[...CODE_CATEGORIES, { id: "other", label: "Autres", roles: [] as string[] }].map((category) => {
-            const categoryRows = rows
-              .filter((row) => category.id === "other"
-                ? !CODE_CATEGORIES.some((group) => (group.roles as readonly string[]).includes(row.role))
-                : (category.roles as readonly string[]).includes(row.role))
-              .sort((a, b) => a.name.localeCompare(b.name, "fr"));
-            if (categoryRows.length === 0) return null;
-            const expanded = collapsedCategories[category.id] === false;
-            return (
-              <section key={category.id} data-management-menu="true" data-active={String(expanded)} className="management-menu-item">
-                <button
-                  type="button"
-                  aria-expanded={expanded}
-                  aria-controls={`access-code-category-${category.id}`}
-                  onClick={() => setCollapsedCategories((current) => ({
-                    ...current,
-                    [category.id]: expanded,
-                  }))}
-                  data-tone="codes"
-                  className={`management-menu-tile ${expanded ? "active" : ""}`}
-                >
-                  <span className="management-menu-label"><KeyRound aria-hidden="true" className="management-menu-icon" />{category.label} ({categoryRows.length})</span>
-                  <ChevronRight aria-hidden="true" className={`size-5 shrink-0 transition-transform ${expanded ? "rotate-90" : ""}`} />
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={codesOpen} onOpenChange={setCodesOpen}>
+        <DialogContent className="max-h-[92dvh] w-[calc(100vw-1rem)] max-w-4xl overflow-y-auto rounded-3xl p-4 sm:p-6">
+          <DialogHeader><DialogTitle>Codes d'accès ({rows.length})</DialogTitle></DialogHeader>
+          {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun code pour l'instant.</p>}
+          {rows.length > 0 && <div className="space-y-3">
+            <div role="group" aria-label="Filtrer les codes par catégorie" className="flex flex-wrap gap-2">
+              <button type="button" aria-pressed={selectedCodeCategory === "all"} onClick={() => setSelectedCodeCategory("all")} className={`min-h-10 rounded-xl px-3 py-2 text-sm font-semibold ${selectedCodeCategory === "all" ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>
+                Tous ({rows.length})
+              </button>
+              {codeCategories.map((category) => (
+                <button key={category.id} type="button" aria-pressed={selectedCodeCategory === category.id} onClick={() => setSelectedCodeCategory(category.id)} className={`min-h-10 rounded-xl px-3 py-2 text-sm font-semibold ${selectedCodeCategory === category.id ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>
+                  {category.label} ({category.rows.length})
                 </button>
-                <div id={`access-code-category-${category.id}`} hidden={!expanded} className="management-menu-content space-y-2">
-                  {categoryRows.map((r) => (
+              ))}
+            </div>
+            <div aria-live="polite" className="space-y-2">
+              {(selectedCodeCategory === "all" ? rows : codeCategories.find((category) => category.id === selectedCodeCategory)?.rows ?? []).map((r) => (
                     <div key={r.code} className="flex flex-col items-stretch gap-2 rounded-xl bg-muted/60 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0 break-words">
                         <p className="heading-gradient font-semibold">{r.name}</p>
@@ -4761,14 +4906,11 @@ function AdminCodes({ admin }: { admin: string }) {
                         </Button>
                       </div>
                     </div>
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-        </ManagementMenuGrid>
-      </Card>
-      </ManagementMenuGrid>
+              ))}
+            </div>
+          </div>}
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
@@ -5569,7 +5711,7 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
 const CLIENT_PROFILE_SECTIONS = [
   { id: "account", label: "Compte", icon: UserRound },
   { id: "settings", label: "Paramètres", icon: Settings },
-  { id: "address", label: "Adresse GPS", icon: MapPin },
+  { id: "address", label: "Mes adresses", icon: MapPin },
   { id: "history", label: "Historique", icon: History },
   { id: "stats", label: "Stats", icon: BarChart3 },
 ] as const;
@@ -5702,6 +5844,8 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     lat: row.lat,
     lng: row.lng,
     deliveryQuartier: row.delivery_quartier,
+    deliveryAddressLabel: row.delivery_address_label,
+    deliveryLandmark: row.delivery_landmark,
     ...(row.sourceType ? { sourceType: row.sourceType } : {}),
     ...(row.externalOrderRef ? { externalOrderRef: row.externalOrderRef } : {}),
     ...(row.kind ? { kind: row.kind as NonNullable<Order["kind"]> } : {}),
@@ -5812,7 +5956,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     setTab("commander");
   }, []);
   const [adminFinanceSection, setAdminFinanceSection] = useState<AdminFinanceSection>("paiements");
-  const [adminPlusSection, setAdminPlusSection] = useState<AdminPlusSection>("regles");
+  const [adminPlusSection, setAdminPlusSection] = useState<AdminPlusSection | null>(null);
   const [headerCartItemCount, setHeaderCartItemCount] = useState(0);
   const [headerCartOpenRequest, setHeaderCartOpenRequest] = useState(0);
   const navRef = useRef<HTMLElement | null>(null);
@@ -5833,8 +5977,11 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const [whatsAppSupport, setWhatsAppSupport] = useState<WhatsAppSupportSettings | null>(null);
   const loadOrderNotifications = useServerFn(listOrderNotifications);
   const loadSupplierStockNotifications = useServerFn(listSupplierStockNotifications);
+  const loadAdminSignupNotifications = useServerFn(listAdminSignupNotifications);
   const loadNotificationReadState = useServerFn(getNotificationReadState);
   const saveNotificationReadState = useServerFn(markNotificationsRead);
+  const updatePresence = useServerFn(heartbeatUserPresence);
+  const loadOnlineUserCount = useServerFn(getOnlineUserCount);
   const [customerLocation, setCustomerLocation] = useState<CustomerDeliveryLocation | null>(null);
   const [customerLocationLoading, setCustomerLocationLoading] = useState(false);
   const [customerLocationError, setCustomerLocationError] = useState("");
@@ -5844,8 +5991,11 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const [driverRatingSummary, setDriverRatingSummary] = useState<Awaited<ReturnType<typeof getDriverRatingSummary>> | null>(null);
   const [orderNotificationEvents, setOrderNotificationEvents] = useState<OrderNotificationEvent[]>([]);
   const [stockNotificationEvents, setStockNotificationEvents] = useState<SupplierStockEvent[]>([]);
+  const [signupNotificationEvents, setSignupNotificationEvents] = useState<AdminSignupEvent[]>([]);
   const [orderNotificationUnreadCount, setOrderNotificationUnreadCount] = useState(0);
   const [stockNotificationUnreadCount, setStockNotificationUnreadCount] = useState(0);
+  const [signupNotificationUnreadCount, setSignupNotificationUnreadCount] = useState(0);
+  const [onlineUserCount, setOnlineUserCount] = useState<number | null>(null);
   const [storeAlertsSeenCount, setStoreAlertsSeenCount] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const notificationsRootRef = useRef<HTMLDivElement | null>(null);
@@ -5853,8 +6003,51 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const lastSeenOrderEventId = useRef(0);
   const latestStockEventId = useRef(0);
   const lastSeenStockEventId = useRef(0);
+  const latestSignupEventId = useRef(0);
+  const lastSeenSignupEventId = useRef(0);
   const notificationProducts = useRef(store.products);
   useEffect(() => { notificationProducts.current = store.products; }, [store.products]);
+  useEffect(() => {
+    const sessionId = window.crypto.randomUUID();
+    let active = true;
+    let sending = false;
+    const sendHeartbeat = () => {
+      if (!active || sending) return;
+      sending = true;
+      void updatePresence({ data: { code: user.code, sessionId } })
+        .catch(() => {})
+        .finally(() => { sending = false; });
+    };
+    const refreshOnVisibility = () => {
+      if (document.visibilityState === "visible") sendHeartbeat();
+    };
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 30_000);
+    window.addEventListener("focus", sendHeartbeat);
+    document.addEventListener("visibilitychange", refreshOnVisibility);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", sendHeartbeat);
+      document.removeEventListener("visibilitychange", refreshOnVisibility);
+    };
+  }, [updatePresence, user.code]);
+  useEffect(() => {
+    if (user.role !== "admin") {
+      setOnlineUserCount(null);
+      return;
+    }
+    let active = true;
+    const refreshOnlineCount = async () => {
+      try {
+        const result = await loadOnlineUserCount({ data: { code: user.code } });
+        if (active) setOnlineUserCount(result.count);
+      } catch { /* Keep the last count visible while the next refresh retries. */ }
+    };
+    void refreshOnlineCount();
+    const timer = window.setInterval(() => void refreshOnlineCount(), 15_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [loadOnlineUserCount, user.code, user.role]);
   useEffect(() => {
     let active = true;
     const refresh = async () => {
@@ -5902,6 +6095,9 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   useEffect(() => {
     if (!tabs.some(({ id }) => id === tab)) setTab(tabs[0]?.id ?? "historique");
   }, [tab, tabs]);
+  useEffect(() => {
+    if (tab !== "plus") setAdminPlusSection(null);
+  }, [tab]);
   useEffect(() => {
     const nav = navRef.current;
     const activeTab = nav?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
@@ -5967,6 +6163,30 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     const saved = await saveCustomerLocationFn({ data: { code: user.code, ...location } });
     setCustomerLocation(saved);
     setCustomerLocationError("");
+    const parts = splitDeliveryAddress(saved.address);
+    if (parts.neighborhood && parts.details.trim()) {
+      try {
+        const currentAddresses = await listClientAddresses({ data: { code: user.code } });
+        const alreadySaved = currentAddresses.some((address) =>
+          normalizeNeighborhood(address.neighborhood) === normalizeNeighborhood(parts.neighborhood)
+          && address.landmark.trim().toLocaleLowerCase("fr") === parts.details.trim().toLocaleLowerCase("fr"),
+        );
+        if (!alreadySaved) {
+          await saveClientAddress({ data: {
+            code: user.code,
+            iconType: "home",
+            label: "Maison",
+            neighborhood: parts.neighborhood,
+            landmark: parts.details,
+            latitude: saved.lat,
+            longitude: saved.lng,
+            isDefault: !currentAddresses.some((address) => address.isDefault),
+          } });
+        }
+      } catch {
+        toast.warning("Adresse GPS enregistrée. Vous pouvez l’ajouter au carnet depuis Mes adresses.");
+      }
+    }
     return saved;
   };
   const toggleDriverAvailability = async () => {
@@ -6084,7 +6304,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             ? Math.max(savedState.stockEventId, safeStockCursor)
             : safeStockCursor;
           if (!savedState || orderCursor > savedState.orderEventId || stockCursor > savedState.stockEventId) {
-            void saveNotificationReadState({ data: { code: user.code, orderEventId: orderCursor, stockEventId: stockCursor } }).catch(() => {});
+            void saveNotificationReadState({ data: { code: user.code, orderEventId: orderCursor, stockEventId: stockCursor, signupEventId: latestSignupEventId.current } }).catch(() => {});
           }
           const unread = orderCursor < lastHistoryId
             ? await loadOrderNotifications({ data: { code: user.code, afterId: orderCursor } })
@@ -6150,7 +6370,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             : storedCursor === null ? lastHistoryId : safeStockCursor;
           const orderCursor = savedState?.orderEventId ?? 0;
           if (!savedState || stockCursor > savedState.stockEventId) {
-            void saveNotificationReadState({ data: { code: user.code, orderEventId: orderCursor, stockEventId: stockCursor } }).catch(() => {});
+            void saveNotificationReadState({ data: { code: user.code, orderEventId: orderCursor, stockEventId: stockCursor, signupEventId: latestSignupEventId.current } }).catch(() => {});
           }
           const unread = stockCursor < lastHistoryId
             ? await loadSupplierStockNotifications({ data: { code: user.code, afterId: stockCursor } })
@@ -6190,6 +6410,69 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     const timer = setInterval(() => void refreshStockEvents(), 3000);
     return () => { active = false; clearInterval(timer); };
   }, [loadSupplierStockNotifications, loadNotificationReadState, saveNotificationReadState, user.code, user.role]);
+  useEffect(() => {
+    if (user.role !== "admin") {
+      setSignupNotificationEvents([]);
+      setSignupNotificationUnreadCount(0);
+      latestSignupEventId.current = 0;
+      lastSeenSignupEventId.current = 0;
+      return;
+    }
+    let active = true;
+    let fetching = false;
+    let initialized = false;
+    const knownEventIds = new Set<number>();
+    const refreshSignupEvents = async () => {
+      if (!active || fetching) return;
+      fetching = true;
+      try {
+        if (!initialized) {
+          const [savedState, history] = await Promise.all([
+            loadNotificationReadState({ data: { code: user.code } }).catch(() => null),
+            loadAdminSignupNotifications({ data: { code: user.code, afterId: 0, history: true } }),
+          ]);
+          if (!active) return;
+          const signupCursor = savedState?.signupEventId ?? 0;
+          history.forEach((event) => knownEventIds.add(event.id));
+          setSignupNotificationEvents(history);
+          latestSignupEventId.current = history.at(-1)?.id ?? 0;
+          lastSeenSignupEventId.current = signupCursor;
+          setSignupNotificationUnreadCount(history.filter((event) => event.id > signupCursor).length);
+          initialized = true;
+          return;
+        }
+
+        // Re-read a small overlap so a signup committed just after a prior poll is still picked up.
+        const events = await loadAdminSignupNotifications({
+          data: { code: user.code, afterId: Math.max(0, latestSignupEventId.current - 100) },
+        });
+        if (!active) return;
+        const freshEvents = events.filter((event) => {
+          if (knownEventIds.has(event.id)) return false;
+          knownEventIds.add(event.id);
+          return true;
+        });
+        if (freshEvents.length === 0) return;
+        latestSignupEventId.current = Math.max(latestSignupEventId.current, ...freshEvents.map((event) => event.id));
+        setSignupNotificationEvents((current) => {
+          const merged = new Map([...current, ...freshEvents].map((event) => [event.id, event]));
+          return [...merged.values()].sort((left, right) => left.id - right.id);
+        });
+        const unread = freshEvents.filter((event) => event.id > lastSeenSignupEventId.current);
+        setSignupNotificationUnreadCount((count) => count + unread.length);
+        for (const event of unread) {
+          const contact = [event.email, event.phone].filter(Boolean).join(" · ");
+          toast.info("Nouvelle inscription", {
+            description: [event.display_name, contact].filter(Boolean).join(" · "),
+          });
+        }
+      } catch { /* retry on the next short polling interval */ }
+      finally { fetching = false; }
+    };
+    void refreshSignupEvents();
+    const timer = window.setInterval(() => void refreshSignupEvents(), 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [loadAdminSignupNotifications, loadNotificationReadState, user.code, user.role]);
   const session = { code: user.code, refresh: async () => { await Promise.all([refresh(), refreshWallets()]); } };
   const onAccountDeleted = () => {
     const loginType = user.loginType ?? "code_vivis";
@@ -6233,6 +6516,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   ) : [];
   const distributorUnreadStockCount = user.role === "distributeur" ? Math.max(0, store.alerts.length - storeAlertsSeenCount) : 0;
   const notificationCount = orderNotificationUnreadCount
+    + (user.role === "admin" ? signupNotificationUnreadCount : 0)
     + (user.role === "fournisseur" ? stockNotificationUnreadCount : 0)
     + distributorUnreadStockCount;
   const notificationRows = [
@@ -6244,6 +6528,14 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       unread: event.id > lastSeenOrderEventId.current,
       targetTab: notificationTabForRole(user.role),
     })),
+    ...(user.role === "admin" ? signupNotificationEvents.map((event) => ({
+      key: `signup-${event.id}`,
+      title: "Nouvelle inscription",
+      detail: [event.display_name, event.email, event.phone].filter(Boolean).join(" · "),
+      createdAt: event.created_at,
+      unread: event.id > lastSeenSignupEventId.current,
+      targetTab: "codes",
+    })) : []),
     ...stockNotificationEvents.map((event) => {
       const productName = notificationProducts.current.find((product) => product.id === event.product_id)?.name ?? event.product_id;
       const quantity = event.previous_quantity == null ? `${event.quantity} unités` : `${event.previous_quantity} → ${event.quantity} unités`;
@@ -6264,7 +6556,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       unread: index < distributorUnreadStockCount,
       targetTab: "stocks",
     })) : []),
-  ].sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0)).slice(0, 40);
+  ].sort((left, right) => (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0))
+    .slice(0, user.role === "admin" ? 200 + signupNotificationEvents.length : 40);
   const [pushOn, setPushOn] = useState(false);
   const foregroundPushUnsubscribe = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -6358,6 +6651,17 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 style={user.role === "livreur" || user.role === "client" ? { backgroundImage: "none", color: "#fff", WebkitTextFillColor: "#fff" } : undefined}
                 className={`truncate font-bold ${user.role === "livreur" ? "text-base leading-tight sm:text-lg" : compactHeaderIdentity ? `text-lg leading-tight ${user.role === "client" ? "text-white" : "text-neutral-950"}` : "text-xl"}`}
               >{user.name}</h2>
+              {user.role === "admin" && (
+                <p role="status" aria-live="polite" className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-hero-foreground/10 px-2 py-0.5 text-[11px] font-medium text-hero-foreground">
+                  <span className="relative inline-flex size-2 shrink-0" aria-hidden="true">
+                    <span className="absolute inline-flex size-full rounded-full bg-success opacity-60 motion-safe:animate-ping" />
+                    <span className="relative inline-flex size-2 rounded-full bg-success" />
+                  </span>
+                  {onlineUserCount === null
+                    ? "Utilisateurs en ligne : …"
+                    : `${onlineUserCount} utilisateur${onlineUserCount === 1 ? "" : "s"} en ligne`}
+                </p>
+              )}
               {user.role === "client" && (
                 <button
                   type="button"
@@ -6400,16 +6704,20 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                   if (opening) {
                     const orderSeenId = latestOrderEventId.current;
                     const stockSeenId = latestStockEventId.current;
+                    const signupSeenId = latestSignupEventId.current;
                     lastSeenOrderEventId.current = orderSeenId;
                     lastSeenStockEventId.current = stockSeenId;
+                    lastSeenSignupEventId.current = signupSeenId;
                     setOrderNotificationUnreadCount(0);
                     if (user.role === "fournisseur") setStockNotificationUnreadCount(0);
+                    if (user.role === "admin") setSignupNotificationUnreadCount(0);
                     if (user.role === "distributeur") setStoreAlertsSeenCount(store.alerts.length);
                     void saveNotificationReadState({
                       data: {
                         code: user.code,
                         orderEventId: orderSeenId,
                         stockEventId: stockSeenId,
+                        signupEventId: signupSeenId,
                       },
                     }).catch(() => {});
                     try {
@@ -6433,7 +6741,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
               {notificationsOpen && (
                 <section id="user-notifications" aria-label="Notifications" className="absolute right-0 top-full z-50 mt-3 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border bg-card p-3 text-card-foreground shadow-xl">
                   <div className="mb-2 flex items-center justify-between gap-3">
-                  <p className="font-bold">{user.role === "admin" ? "Parcours des commandes" : `Notifications · ${user.role}`}</p>
+                  <p className="font-bold">{user.role === "admin" ? "Notifications administrateur" : `Notifications · ${user.role}`}</p>
                     <button type="button" onClick={() => setNotificationsOpen(false)} className="text-xs font-semibold text-muted-foreground">Fermer</button>
                   </div>
                   <div role="log" aria-live="polite" className="max-h-80 space-y-2 overflow-y-auto">
@@ -6603,12 +6911,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
               </div>
             )}
             {clientProfileSection === "address" && (
-              <CustomerDeliveryLocationSettings
-                location={customerLocation}
-                loading={customerLocationLoading}
-                error={customerLocationError}
-                onSave={saveCustomerLocation}
-              />
+              <ClientAddresses code={user.code} />
             )}
             {clientProfileSection === "history" && <OrderHistory store={store} user={user} session={session} onReorder={startRestaurantReorder} />}
             {clientProfileSection === "stats" && <ClientSpendingStats code={user.code} />}
@@ -6657,7 +6960,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                   key={section.id}
                   type="button"
                   data-tone={section.tone}
-                  aria-pressed={adminPlusSection === section.id}
+                  aria-haspopup="dialog"
                   onClick={() => setAdminPlusSection(section.id)}
                   className={`management-menu-tile management-menu-section-tile ${adminPlusSection === section.id ? "active" : ""}`}
                 >
@@ -6666,21 +6969,28 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 </button>
               ))}
             </nav>
-            {adminPlusSection === "regles" && <>
-              <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare refreshAfterCounterReset={async () => {
-                store.setLedger({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
-                await Promise.all([refresh(), refreshWallets()]);
-              }} />
-              <WhatsAppSupportAdmin code={user.code} onSaved={setWhatsAppSupport} />
-              <FneIssuerSettings code={user.code} scope="vivis" />
-              <ThermalPrinterSettings code={user.code} scope="vivis" />
-            </>}
-            {adminPlusSection === "tarifs" && <DeliveryPricingAdmin code={user.code} />}
-            {adminPlusSection === "codes" && <AdminCodes admin={user.code} />}
-            {adminPlusSection === "carnet" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
-            {adminPlusSection === "stats" && <Stats store={store} walletSummary={walletSummary} />}
-            {adminPlusSection === "historique" && <OrderHistory store={store} user={user} session={session} />}
-            {adminPlusSection === "hero" && <PublicHeroAdmin code={user.code} />}
+            <Dialog open={adminPlusSection !== null} onOpenChange={(open) => { if (!open) setAdminPlusSection(null); }}>
+              <DialogContent className="max-h-[92dvh] w-[calc(100vw-1rem)] max-w-5xl overflow-y-auto rounded-3xl p-4 sm:p-6">
+                <DialogHeader>
+                  <DialogTitle>{ADMIN_PLUS_SECTIONS.find((section) => section.id === adminPlusSection)?.label ?? "Réglages"}</DialogTitle>
+                </DialogHeader>
+                {adminPlusSection === "regles" && <div className="space-y-4">
+                  <Rules store={store} code={user.code} shareError={deliveryShareError} canManageShare refreshAfterCounterReset={async () => {
+                    store.setLedger({ distributor: 0, vivis: 0, driver: 0, ca: 0 });
+                    await Promise.all([refresh(), refreshWallets()]);
+                  }} />
+                  <WhatsAppSupportAdmin code={user.code} onSaved={setWhatsAppSupport} />
+                  <FneIssuerSettings code={user.code} scope="vivis" />
+                  <ThermalPrinterSettings code={user.code} scope="vivis" />
+                </div>}
+                {adminPlusSection === "tarifs" && <DeliveryPricingAdmin code={user.code} />}
+                {adminPlusSection === "codes" && <AdminCodes admin={user.code} />}
+                {adminPlusSection === "carnet" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
+                {adminPlusSection === "stats" && <Stats store={store} walletSummary={walletSummary} />}
+                {adminPlusSection === "historique" && <OrderHistory store={store} user={user} session={session} />}
+                {adminPlusSection === "hero" && <PublicHeroAdmin code={user.code} />}
+              </DialogContent>
+            </Dialog>
           </section>
         )}
         {tab === "restaurants" && <AdminRestaurants admin={user.code} />}
@@ -7752,7 +8062,7 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
           </div>
           <p className="mt-2 flex items-start gap-1.5 text-sm text-muted-foreground">
             <MapPin className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-            <span className="min-w-0">Livraison : {activeCourse.deliveryQuartier?.trim() || activeCourse.address?.trim() || "Adresse enregistrée"}</span>
+            <span className="min-w-0">Livraison : {[activeCourse.deliveryAddressLabel, activeCourse.deliveryQuartier, activeCourse.deliveryLandmark].filter(Boolean).join(" · ") || activeCourse.address?.trim() || "Adresse enregistrée"}</span>
           </p>
           <p className="mt-1 text-xs text-muted-foreground">Commande {activeCourse.id}{activeCourse.client ? ` · ${activeCourse.client}` : ""}</p>
           <button type="button" onClick={onOpenItinerary} className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-bold text-primary-foreground shadow-sm transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:w-auto">
@@ -7803,11 +8113,11 @@ function amounts(o: Order, tiers: Tier[], products: Product[]) {
 }
 
 function Where({ o }: { o: Order }) {
-  if (!o.address && !o.pickupAddress && o.lat == null && !o.deliveryContact) return null;
+  if (!o.address && !o.pickupAddress && o.lat == null && !o.deliveryContact && !o.deliveryAddressLabel && !o.deliveryQuartier && !o.deliveryLandmark) return null;
   return (
     <div className="mt-2 space-y-1.5 text-xs">
       {o.pickupAddress && <p className="flex items-start gap-1"><MapPin className="mt-0.5 size-3.5 shrink-0" /><span><b>Ramassage :</b> {o.pickupAddress}{o.pickupContact ? ` · ${o.pickupContact}` : ""}</span></p>}
-      {o.address && <p className="flex items-start gap-1"><MapPin className="mt-0.5 size-3.5 shrink-0" /><span><b>Livraison :</b> {o.address}{o.deliveryContact && o.kind !== "repas" ? ` · ${o.deliveryContact}` : ""}</span></p>}
+      {o.address && <p className="flex items-start gap-1"><MapPin className="mt-0.5 size-3.5 shrink-0" /><span><b>Livraison :</b> {([o.deliveryAddressLabel, o.deliveryQuartier, o.deliveryLandmark].filter(Boolean).join(" · ") || o.address)}{o.deliveryContact && o.kind !== "repas" ? ` · ${o.deliveryContact}` : ""}</span></p>}
       {o.kind === "repas" && o.deliveryContact && <a href={`tel:${o.deliveryContact.replace(/\s/g, "")}`} className="flex items-center gap-1 font-semibold text-primary">📞 Client : {o.deliveryContact}</a>}
       {o.lat != null && o.lng != null && (
         <a href={`https://www.google.com/maps/search/?api=1&query=${o.lat},${o.lng}`} target="_blank" rel="noreferrer" className="flex items-center gap-1 font-semibold text-primary"><Navigation className="size-3.5" />Ouvrir la position de livraison</a>
@@ -8291,7 +8601,9 @@ type AdminDashboardOrder = {
   driver_code: string | null;
   driver_name: string | null;
   address: string | null;
+  delivery_address_label: string | null;
   delivery_quartier: string | null;
+  delivery_landmark: string | null;
   goods: number;
   fee: number;
   restaurant_id: string | null;
@@ -8329,6 +8641,7 @@ function AdminOrders({
   const loadCodes = useServerFn(listCodes);
   const loadActiveOrders = useServerFn(listActiveOrders);
   const loadDashboard = useServerFn(getAdminCommandDashboard);
+  const loadIndicatorDetails = useServerFn(getAdminIndicatorDetails);
   const assign = useServerFn(assignOrderToDriver);
   const setGpsTracking = useServerFn(setOrderGpsTracking);
   const [drivers, setDrivers] = useState<{ code: string; name: string }[]>([]);
@@ -8340,6 +8653,10 @@ function AdminOrders({
     completedToday: AdminDashboardOrder[];
   } | null>(null);
   const [dashboardError, setDashboardError] = useState("");
+  const [indicatorOpen, setIndicatorOpen] = useState<AdminIndicatorDetails["kind"] | null>(null);
+  const [indicatorDetails, setIndicatorDetails] = useState<AdminIndicatorDetails | null>(null);
+  const [indicatorLoading, setIndicatorLoading] = useState(false);
+  const [indicatorError, setIndicatorError] = useState("");
   const [selectedTab, setSelectedTab] = useState<"assign" | "progress" | "completed">("assign");
   const [assignmentOrderId, setAssignmentOrderId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Record<string, string>>({});
@@ -8506,6 +8823,20 @@ function AdminOrders({
     }
   };
 
+  const openIndicator = async (kind: AdminIndicatorDetails["kind"]) => {
+    setIndicatorOpen(kind);
+    setIndicatorDetails(null);
+    setIndicatorError("");
+    setIndicatorLoading(true);
+    try {
+      setIndicatorDetails(await loadIndicatorDetails({ data: { code: session.code, kind } }));
+    } catch (error) {
+      setIndicatorError(error instanceof Error ? error.message : "Impossible de charger ces informations.");
+    } finally {
+      setIndicatorLoading(false);
+    }
+  };
+
   const unassignedOrders = orders.filter((order) => order.status === "nouvelle" && !order.driver_code);
   const inProgressOrders = orders.filter((order) => !unassignedOrders.some((unassigned) => unassigned.id === order.id));
   const completedOrders = dashboard?.completedToday ?? [];
@@ -8549,31 +8880,95 @@ function AdminOrders({
   return (
     <div className="space-y-4 sm:space-y-5">
       <section aria-label="Indicateurs du jour" className="grid grid-cols-3 gap-2 sm:gap-3">
-        <article className="min-w-0 rounded-2xl border border-border bg-card p-3 shadow-soft sm:rounded-3xl sm:p-4">
+        <button type="button" aria-haspopup="dialog" aria-label="Afficher les commandes du jour" onClick={() => void openIndicator("orders")} className="min-w-0 cursor-pointer rounded-2xl border border-border bg-card p-3 text-left shadow-soft transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:rounded-3xl sm:p-4">
           <div className="flex min-w-0 items-center gap-2">
             <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary sm:size-10"><ShoppingBag aria-hidden="true" className="size-5" /></span>
             <p className="min-w-0 text-[11px] font-semibold leading-tight text-muted-foreground sm:text-sm">Commandes du jour</p>
           </div>
           <p className="mt-3 truncate text-xl font-extrabold sm:text-2xl">{dashboard ? dashboard.todayOrderCount : "—"}</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground sm:text-xs">Aujourd’hui</p>
-        </article>
-        <article className="min-w-0 rounded-2xl border border-border bg-card p-3 shadow-soft sm:rounded-3xl sm:p-4">
+        </button>
+        <button type="button" aria-haspopup="dialog" aria-label="Afficher les livreurs actifs" onClick={() => void openIndicator("drivers")} className="min-w-0 cursor-pointer rounded-2xl border border-border bg-card p-3 text-left shadow-soft transition hover:-translate-y-0.5 hover:border-success/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-success sm:rounded-3xl sm:p-4">
           <div className="flex min-w-0 items-center gap-2">
             <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-success/10 text-success sm:size-10"><Bike aria-hidden="true" className="size-5" /></span>
             <p className="min-w-0 text-[11px] font-semibold leading-tight text-muted-foreground sm:text-sm">Livreurs actifs</p>
           </div>
           <p className="mt-3 truncate text-xl font-extrabold sm:text-2xl">{dashboard ? dashboard.onlineDriverCount : "—"}</p>
           <p className="mt-0.5 truncate text-[11px] font-semibold text-success sm:text-xs">{dashboard ? `${dashboard.onlineDriverCount} en ligne` : "En direct"}</p>
-        </article>
-        <article className="min-w-0 rounded-2xl border border-border bg-card p-3 shadow-soft sm:rounded-3xl sm:p-4">
+        </button>
+        <button type="button" aria-haspopup="dialog" aria-label="Afficher le chiffre d’affaires du jour" onClick={() => void openIndicator("revenue")} className="min-w-0 cursor-pointer rounded-2xl border border-border bg-card p-3 text-left shadow-soft transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:rounded-3xl sm:p-4">
           <div className="flex min-w-0 items-center gap-2">
             <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary sm:size-10"><Wallet aria-hidden="true" className="size-5" /></span>
             <p className="min-w-0 text-[11px] font-semibold leading-tight text-muted-foreground sm:text-sm">Chiffre d’affaires</p>
           </div>
           <p className="mt-3 break-words text-[12px] font-extrabold leading-tight sm:text-xl">{dashboard ? money(dashboard.todayRevenue) : "—"}</p>
           <p className="mt-0.5 text-[11px] text-muted-foreground sm:text-xs">Ventes du jour</p>
-        </article>
+        </button>
       </section>
+
+      <Dialog open={indicatorOpen !== null} onOpenChange={(open) => { if (!open) setIndicatorOpen(null); }}>
+        <DialogContent className="max-h-[90dvh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto rounded-3xl p-4 sm:p-6">
+          <DialogHeader>
+            <DialogTitle>
+              {indicatorOpen === "orders" ? `Commandes du jour (${dashboard?.todayOrderCount ?? 0})`
+                : indicatorOpen === "drivers" ? `Livreurs actifs (${dashboard?.onlineDriverCount ?? 0})`
+                  : indicatorOpen === "revenue" ? "Chiffre d’affaires du jour"
+                    : "Détail"}
+            </DialogTitle>
+            <DialogDescription>
+              {indicatorOpen === "orders" ? "Toutes les commandes créées aujourd’hui."
+                : indicatorOpen === "drivers" ? "Livreurs actifs et disponibles actuellement."
+                  : "Commandes payées aujourd’hui, avec leur montant."}
+            </DialogDescription>
+          </DialogHeader>
+          {indicatorLoading && <p role="status" className="py-8 text-center text-sm text-muted-foreground">Chargement des informations…</p>}
+          {!indicatorLoading && indicatorError && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{indicatorError}</p>}
+          {!indicatorLoading && !indicatorError && indicatorDetails?.kind === "orders" && (
+            <div className="space-y-2">
+              {indicatorDetails.rows.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">Aucune commande aujourd’hui.</p>}
+              {indicatorDetails.rows.map((order) => (
+                <article key={order.id} className="rounded-2xl border bg-card p-3 sm:p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold">{order.ref} · {order.client_name}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">{kindLabels[order.kind] ?? order.kind} · {statusLabels[order.status] ?? order.status.replaceAll("_", " ")}</p>
+                      {order.driver_name && <p className="mt-1 text-xs text-muted-foreground">Livreur : {order.driver_name}</p>}
+                    </div>
+                    <span className="shrink-0 text-sm font-bold">{money(order.goods + order.fee)}</span>
+                  </div>
+                  <p className="mt-2 text-[11px] text-muted-foreground">{new Intl.DateTimeFormat("fr-FR", { timeZone: "Africa/Abidjan", hour: "2-digit", minute: "2-digit" }).format(new Date(order.created_at))}</p>
+                </article>
+              ))}
+            </div>
+          )}
+          {!indicatorLoading && !indicatorError && indicatorDetails?.kind === "drivers" && (
+            <div className="space-y-2">
+              {indicatorDetails.rows.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">Aucun livreur disponible actuellement.</p>}
+              {indicatorDetails.rows.map((driver) => (
+                <article key={driver.code} className="flex items-center justify-between gap-3 rounded-2xl border bg-card p-3 sm:p-4">
+                  <span className="min-w-0 truncate font-semibold">{driver.name}</span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success"><span className="size-2 rounded-full bg-success" aria-hidden="true" />Disponible</span>
+                </article>
+              ))}
+            </div>
+          )}
+          {!indicatorLoading && !indicatorError && indicatorDetails?.kind === "revenue" && (
+            <div className="space-y-3">
+              <p className="rounded-2xl bg-primary/10 p-4 text-center text-2xl font-extrabold text-primary">{money(indicatorDetails.rows.reduce((total, order) => total + order.goods + order.fee, 0))}</p>
+              {indicatorDetails.rows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">Aucune vente payée aujourd’hui.</p>}
+              {indicatorDetails.rows.map((order) => (
+                <article key={order.id} className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border bg-card p-3 sm:p-4">
+                  <div className="min-w-0">
+                    <p className="font-bold">{order.ref} · {order.client_name}</p>
+                    {order.paid_at && <p className="mt-1 text-xs text-muted-foreground">Payée à {new Intl.DateTimeFormat("fr-FR", { timeZone: "Africa/Abidjan", hour: "2-digit", minute: "2-digit" }).format(new Date(order.paid_at))}</p>}
+                  </div>
+                  <span className="shrink-0 text-sm font-bold">{money(order.goods + order.fee)}</span>
+                </article>
+              ))}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {(dashboardError || driverError || ordersError) && (
         <div role="alert" className="rounded-2xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
@@ -8636,7 +9031,7 @@ function AdminOrders({
                   <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold sm:text-xs ${statusStyle}`}>{status}{order.status === "annulee" && order.motif_annulation ? ` · ${order.motif_annulation}` : ""}</span>
                 </div>
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border/70 pt-3 text-xs sm:text-sm">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"><MapPin aria-hidden="true" className="size-4 shrink-0 text-primary" /><span className="truncate">{order.delivery_quartier || order.address || "Quartier à confirmer"}</span></span>
+                  <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground"><MapPin aria-hidden="true" className="size-4 shrink-0 text-primary" /><span className="min-w-0 truncate">{[order.delivery_address_label, order.delivery_quartier, order.delivery_landmark].filter(Boolean).join(" · ") || order.address || "Quartier à confirmer"}</span></span>
                   <span className="font-extrabold">{money(order.goods + order.fee)}</span>
                 </div>
                 <OrderInvoiceActions invoices={order.invoices} audience="admin" />
@@ -8693,7 +9088,7 @@ function AdminOrders({
             <div className="space-y-4 pt-2">
               <div className="rounded-2xl bg-secondary/70 p-3 text-sm">
                 <p className="font-bold">{selectedAssignmentOrder.restaurant_name || kindLabels[selectedAssignmentOrder.kind] || selectedAssignmentOrder.kind}</p>
-                <p className="mt-1 text-muted-foreground">{selectedAssignmentOrder.delivery_quartier || selectedAssignmentOrder.address || "Quartier à confirmer"}</p>
+                <p className="mt-1 text-muted-foreground">{[selectedAssignmentOrder.delivery_address_label, selectedAssignmentOrder.delivery_quartier, selectedAssignmentOrder.delivery_landmark].filter(Boolean).join(" · ") || selectedAssignmentOrder.address || "Quartier à confirmer"}</p>
               </div>
               {drivers.length > 0 ? (
                 <label className="block space-y-1.5 text-sm font-semibold">
@@ -9364,7 +9759,7 @@ function CustomerDeliveryLocationSettings({
       <p className="mb-3 text-sm text-muted-foreground">
         {location
           ? "Vous pouvez la modifier à tout moment. Elle sera préremplie pour vos commandes restaurant."
-          : "Enregistrez votre adresse dès maintenant ou faites-le plus tard depuis l'onglet Adresse GPS."}
+          : "Enregistrez votre adresse dès maintenant ou faites-le plus tard depuis l’onglet Mes adresses."}
       </p>
       {loading && <p className="mb-2 text-xs text-muted-foreground">Chargement de votre adresse…</p>}
       <label className="mb-1 block text-xs font-semibold text-muted-foreground" htmlFor="customer-default-neighborhood">Nom du quartier</label>
