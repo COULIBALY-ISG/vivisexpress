@@ -60,7 +60,8 @@ import {
 } from "@/lib/driver-profiles.functions";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
 import { ThemeToggle } from "@/components/app-theme";
 import { AppVersionFooter } from "@/components/app-version";
 import { PublicHomeDecorations } from "@/components/public-home-decorations";
@@ -131,6 +132,8 @@ import {
   setRestaurantDishArchived,
   setRestaurantDishAvailable,
   setRestaurantOptionAvailable,
+  updateRestaurantOption,
+  deleteRestaurantOption,
   setRestaurantOpen,
   toggleRestaurantDishLike,
   updateRestaurantAdmin,
@@ -1004,7 +1007,8 @@ type RestaurantDirectoryFilter =
   | "choukouya_braises"
   | "grillades"
   | "patisserie_glaces_boissons"
-  | "courses_alimentation";
+  | "courses_alimentation"
+  | "boutiques_specialisees";
 
 function normalizeRestaurantDirectoryText(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -1034,6 +1038,7 @@ function RestaurantDirectory({
     { id: "grillades", label: "Grillades" },
     { id: "patisserie_glaces_boissons", label: "Pâtisserie & Boissons" },
     { id: "courses_alimentation", label: "Courses & Alimentation" },
+    { id: "boutiques_specialisees", label: "Boutiques spécialisées" },
   ];
   const normalizedQuery = normalizeRestaurantDirectoryText(query.trim());
   const matchesFilter = (restaurant: RestaurantSummary) => {
@@ -1062,6 +1067,7 @@ function RestaurantDirectory({
     if (filter === "garbadromes") return specialty === "garbadromes" || legacy === "garbadromes";
     if (filter === "choukouya_braises") return specialty === "choukouya_braisseries" || legacy === "choukouya_braises";
     if (filter === "grillades") return category === "grillades_braises" || legacy === "grillades" || legacy === "choukouya_braises";
+    if (filter === "boutiques_specialisees") return category === "boutiques_specialisees";
     if (filter === "patisserie_glaces_boissons" || filter === "courses_alimentation") return category === filter;
     return false;
   };
@@ -2928,6 +2934,8 @@ function RestaurantDesk({
   const toggleDish = useServerFn(setRestaurantDishAvailable);
   const saveOption = useServerFn(saveRestaurantOption);
   const toggleOption = useServerFn(setRestaurantOptionAvailable);
+  const updateOption = useServerFn(updateRestaurantOption);
+  const deleteOption = useServerFn(deleteRestaurantOption);
   const [orders, setOrders] = useState<RestaurantOrderRow[]>([]);
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [incomingOrdersOpen, setIncomingOrdersOpen] = useState(false);
@@ -2992,7 +3000,6 @@ function RestaurantDesk({
   const [dishFormOpen, setDishFormOpen] = useState(false);
   const [activeRestaurantMenuCategory, setActiveRestaurantMenuCategory] = useState("all");
   const [activeRestaurantMenuSubcategory, setActiveRestaurantMenuSubcategory] = useState("");
-  const [expandedRestaurantDishId, setExpandedRestaurantDishId] = useState<string | null>(null);
   const [dishIngredients, setDishIngredients] = useState("");
   const [dishPortion, setDishPortion] = useState("");
   const [dishPreparation, setDishPreparation] = useState("20");
@@ -3003,7 +3010,10 @@ function RestaurantDesk({
   const [optionName, setOptionName] = useState("");
   const [optionPrice, setOptionPrice] = useState("");
   const [optionType, setOptionType] = useState<"accompagnement" | "taille" | "supplement">("supplement");
-  const [optionDishId, setOptionDishId] = useState("");
+  const [editingOptionId, setEditingOptionId] = useState<string | null>(null);
+  const [optionEditName, setOptionEditName] = useState("");
+  const [optionEditPrice, setOptionEditPrice] = useState("");
+  const [optionEditType, setOptionEditType] = useState<"accompagnement" | "taille" | "supplement">("supplement");
   const announcedOrders = useRef(new Set<string>());
   const pendingImportedDishCount = useRef<number | null>(null);
   const preparationMinutes = dishPreparation === "custom" ? Number(customPreparation) : Number(dishPreparation);
@@ -3044,7 +3054,13 @@ function RestaurantDesk({
     setDishFormError("");
     setEditingDishId(null);
     setDishFormOpen(false);
-    setExpandedRestaurantDishId(null);
+    setOptionName("");
+    setOptionPrice("");
+    setOptionType("supplement");
+    setEditingOptionId(null);
+    setOptionEditName("");
+    setOptionEditPrice("");
+    setOptionEditType("supplement");
   };
   const editDish = (dish: RestaurantDish) => {
     setEditingDishId(dish.id);
@@ -3063,7 +3079,7 @@ function RestaurantDesk({
     setDishPreparation(presets.includes(dish.temps_preparation) ? String(dish.temps_preparation) : "custom");
     setCustomPreparation(presets.includes(dish.temps_preparation) ? "" : String(dish.temps_preparation));
     setDishPhoto(null);
-    setDishFormOpen(true);
+    setDishFormOpen(false);
   };
   const changeDishAvailability = async (dish: RestaurantDish) => {
     setBusy(`availability:${dish.id}`);
@@ -3083,7 +3099,6 @@ function RestaurantDesk({
     try {
       await setDishArchived({ data: { code, dishId: dish.id, archived } });
       if (editingDishId === dish.id) resetDishForm();
-      if (archived) setExpandedRestaurantDishId((current) => current === dish.id ? null : current);
       await refresh();
       toast.success(archived ? "Plat retiré du menu, son historique est conservé" : "Plat restauré, il reste indisponible");
     } catch (error) {
@@ -3734,6 +3749,74 @@ function RestaurantDesk({
       }
       finally { setBusy(null); }
     };
+    const addDishOption = async (dishId: string) => {
+      if (!optionName.trim() || !optionPrice) return;
+      setBusy(`option:add:${dishId}`);
+      try {
+        await saveOption({ data: { code, dishId, name: optionName.trim(), type: optionType, price: Number(optionPrice) } });
+        setOptionName("");
+        setOptionPrice("");
+        setOptionType("supplement");
+        await refreshMenu();
+        toast.success("Accompagnement ajouté");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Option non enregistrée");
+      } finally {
+        setBusy(null);
+      }
+    };
+    const editDishOption = (option: RestaurantOption) => {
+      setEditingOptionId(option.id);
+      setOptionEditName(option.nom);
+      setOptionEditPrice(String(option.prix_additionnel));
+      setOptionEditType(option.type === "taille" || option.type === "accompagnement" ? option.type : "supplement");
+    };
+    const saveDishOptionEdit = async (dishId: string) => {
+      if (!editingOptionId || !optionEditName.trim() || !optionEditPrice) return;
+      setBusy(`option:edit:${editingOptionId}`);
+      try {
+        await updateOption({ data: {
+          code,
+          dishId,
+          optionId: editingOptionId,
+          name: optionEditName.trim(),
+          price: Number(optionEditPrice),
+          type: optionEditType,
+        } });
+        setEditingOptionId(null);
+        await refreshMenu();
+        toast.success("Accompagnement modifié");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Impossible de modifier l’accompagnement");
+      } finally {
+        setBusy(null);
+      }
+    };
+    const removeDishOption = async (dishId: string, option: RestaurantOption) => {
+      setBusy(`option:delete:${option.id}`);
+      try {
+        await deleteOption({ data: { code, dishId, optionId: option.id } });
+        if (editingOptionId === option.id) setEditingOptionId(null);
+        await refreshMenu();
+        toast.success("Accompagnement supprimé");
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Impossible de supprimer l’accompagnement");
+      } finally {
+        setBusy(null);
+      }
+    };
+    const changeDishOptionAvailability = async (dishId: string, option: RestaurantOption) => {
+      setBusy(`option:availability:${option.id}`);
+      try {
+        await toggleOption({ data: { code, dishId, optionId: option.id, available: !option.actif } });
+        await refreshMenu();
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : "Impossible de modifier la disponibilité");
+      } finally {
+        setBusy(null);
+      }
+    };
+    const editingDish = menu.find((dish) => dish.id === editingDishId) ?? null;
     const dishFormPanel = (
           <div className="overflow-hidden rounded-3xl border bg-card shadow-sm">
             <div className="flex min-h-16 items-center justify-between gap-2 px-2 py-2 sm:gap-4 sm:px-4">
@@ -3955,15 +4038,169 @@ function RestaurantDesk({
     );
     return (
       <div className="space-y-3">
+        {role !== "restaurateur_equipe" && !editingDishId && dishFormPanel}
         {role !== "restaurateur_equipe" && (
-          editingDishId ? (
-            <Dialog open onOpenChange={(isOpen) => { if (!isOpen) resetDishForm(); }}>
-              <DialogContent className="max-h-[94dvh] max-w-xl overflow-y-auto p-3 sm:p-5">
-                {dishFormPanel}
-                <DialogDescription className="sr-only">Modifiez les informations du plat puis enregistrez.</DialogDescription>
-              </DialogContent>
-            </Dialog>
-          ) : dishFormPanel
+          <Dialog open={Boolean(editingDishId)} onOpenChange={(isOpen) => { if (!isOpen) resetDishForm(); }}>
+            <DialogContent className="restaurant-dish-edit-dialog z-[80] grid max-h-[92dvh] gap-5 overflow-y-auto border p-4 shadow-2xl sm:p-6">
+              {editingDish && (
+                <>
+                  <DialogHeader className="text-left">
+                    <div className="flex items-center gap-3 pr-8">
+                      {dishPhoto ? (
+                        <img src={`data:${dishPhoto.mimeType};base64,${dishPhoto.base64}`} alt={`Aperçu de ${dishName || editingDish.nom}`} className="size-14 shrink-0 rounded-2xl object-cover" />
+                      ) : editingDish.photo_url ? (
+                        <ResponsiveStorageImage src={editingDish.photo_url} alt={`Photo de ${editingDish.nom}`} loading="lazy" decoding="async" sizes="64px" className="size-14 shrink-0 rounded-2xl object-cover" />
+                      ) : (
+                        <span aria-hidden="true" className="grid size-14 shrink-0 place-items-center rounded-2xl bg-muted text-muted-foreground"><UtensilsCrossed className="size-6" /></span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <DialogTitle className="truncate text-left text-lg sm:text-xl">{dishName || editingDish.nom}</DialogTitle>
+                        <DialogDescription className="mt-1 text-left">Modification du plat et de ses accompagnements</DialogDescription>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-center gap-1">
+                        <Switch
+                          checked={editingDish.disponible}
+                          disabled={busy === `availability:${editingDish.id}`}
+                          onCheckedChange={() => void changeDishAvailability(editingDish)}
+                          aria-label={editingDish.disponible ? "Rendre le plat indisponible" : "Rendre le plat disponible"}
+                          className="data-[state=checked]:bg-success"
+                        />
+                        <span className={`text-[11px] font-semibold ${editingDish.disponible ? "text-success" : "text-muted-foreground"}`}>
+                          {editingDish.disponible ? "Disponible" : "Indisponible"}
+                        </span>
+                      </div>
+                    </div>
+                  </DialogHeader>
+
+                  <div className="space-y-5">
+                    <section aria-label="Informations du plat" className="space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-[minmax(0,1.5fr)_minmax(9rem,0.8fr)]">
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Nom du plat
+                          <input value={dishName} onChange={(event) => setDishName(event.target.value)} maxLength={80} placeholder="Ex. Poulet braisé" className="mt-1.5 min-h-11 w-full rounded-xl border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        </label>
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Prix (F CFA)
+                          <input value={dishPrice} onChange={(event) => setDishPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="6000" className="mt-1.5 min-h-11 w-full rounded-xl border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        </label>
+                      </div>
+
+                      <div className="grid gap-3 sm:grid-cols-3">
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Temps de préparation
+                          <select value={dishPreparation} onChange={(event) => setDishPreparation(event.target.value)} className="mt-1.5 min-h-11 w-full rounded-xl border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}>
+                            {[10, 15, 20, 30, 45, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
+                            <option value="custom">Autre durée</option>
+                          </select>
+                        </label>
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Nombre de personnes / portion
+                          <input value={dishPortion} onChange={(event) => setDishPortion(event.target.value)} list="restaurant-dish-edit-portions" maxLength={80} placeholder="Ex. 1 personne" className="mt-1.5 min-h-11 w-full rounded-xl border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                          <datalist id="restaurant-dish-edit-portions"><option value="1 personne" /><option value="2 personnes" /><option value="À partager" /></datalist>
+                        </label>
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Catégorie
+                          <select value={dishCategory} onChange={(event) => setDishCategory(event.target.value)} className="mt-1.5 min-h-11 w-full rounded-xl border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}>
+                            <option value="">Sans catégorie</option>
+                            {availableDishCategoriesByGroup.map((group) => <optgroup key={group.id} label={group.title}>{group.categories.map((category) => <option key={category} value={category}>{category}</option>)}</optgroup>)}
+                            {availableCustomDishCategories.length > 0 && <optgroup label="Catégories personnalisées">{availableCustomDishCategories.map((category) => <option key={category} value={category}>{category}</option>)}</optgroup>}
+                            <option value="__new__">Créer une catégorie</option>
+                          </select>
+                        </label>
+                      </div>
+                      {dishPreparation === "custom" && (
+                        <label className="block text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Temps en minutes (1 à 240)
+                          <input value={customPreparation} onChange={(event) => setCustomPreparation(event.target.value.replace(/\D/g, "").slice(0, 3))} type="number" min={1} max={240} inputMode="numeric" className="mt-1.5 min-h-11 w-full rounded-xl border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        </label>
+                      )}
+                      {dishCategory === "__new__" && (
+                        <label className="block text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Nom de la nouvelle catégorie
+                          <input value={newDishCategory} onChange={(event) => setNewDishCategory(event.target.value)} maxLength={80} placeholder="Ex. Plats du jour" className="mt-1.5 min-h-11 w-full rounded-xl border px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        </label>
+                      )}
+                      <label className="block text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Description
+                        <textarea value={dishDescription} onChange={(event) => setDishDescription(event.target.value)} maxLength={500} rows={2} placeholder="Décrivez le plat" className="mt-1.5 w-full resize-y rounded-xl border px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                      </label>
+                      <label className="block text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Ingrédients et allergènes
+                        <textarea value={dishIngredients} onChange={(event) => setDishIngredients(event.target.value)} maxLength={500} rows={2} placeholder="Ex. poulet, tomate, arachides" className="mt-1.5 w-full resize-y rounded-xl border px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                      </label>
+                    </section>
+
+                    <section className="space-y-2" aria-label="Photo du plat">
+                      <p className="text-sm font-semibold" style={{ color: "var(--text-primary)" }}>Photo</p>
+                      <label htmlFor="restaurant-dish-edit-photo-upload" className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-dashed px-3 py-2 text-sm font-semibold focus-within:ring-2 focus-within:ring-primary" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}>
+                        <ImagePlus aria-hidden="true" className="size-5 shrink-0" />
+                        <span>{dishPhoto ? "Choisir une autre photo" : "Remplacer la photo du plat"}</span>
+                        <input id="restaurant-dish-edit-photo-upload" type="file" accept="image/*" aria-label="Choisir une nouvelle photo du plat" onChange={(event) => { const input = event.currentTarget; const file = input.files?.[0]; if (file) void processDishPhoto(file); input.value = ""; }} className="sr-only" />
+                      </label>
+                      <div className="flex items-center gap-3">
+                        {dishPhoto ? <img src={`data:${dishPhoto.mimeType};base64,${dishPhoto.base64}`} alt="Aperçu de la nouvelle photo" className="size-14 rounded-xl object-cover" /> : editingDish.photo_url ? <ResponsiveStorageImage src={editingDish.photo_url} alt={`Photo actuelle de ${editingDish.nom}`} loading="lazy" decoding="async" sizes="56px" className="size-14 rounded-xl object-cover" /> : null}
+                        <span className="min-w-0 flex-1 text-xs text-muted-foreground">{dishPhoto ? "Nouvelle photo prête à enregistrer." : editingDish.photo_url ? "La photo actuelle sera conservée." : "Aucune photo enregistrée."}</span>
+                        {dishPhoto && <button type="button" onClick={() => setDishPhoto(null)} className="min-h-10 rounded-lg px-2 text-xs font-semibold text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">Retirer</button>}
+                      </div>
+                    </section>
+
+                    <section className="space-y-3 rounded-2xl border p-3" style={{ borderColor: "var(--border-color)" }} aria-labelledby="restaurant-dish-options-title">
+                      <div>
+                        <h3 id="restaurant-dish-options-title" className="text-sm font-bold" style={{ color: "var(--text-primary)" }}>Accompagnements et suppléments</h3>
+                        <p className="mt-1 text-xs text-muted-foreground">Gérez les options et leurs prix pour ce plat.</p>
+                      </div>
+                      {(editingDish.options ?? []).length === 0 ? <p className="rounded-xl bg-muted/50 p-3 text-sm text-muted-foreground">Aucun accompagnement ou supplément.</p> : (
+                        <ul className="space-y-2">
+                          {(editingDish.options ?? []).map((option) => (
+                            <li key={option.id} className="rounded-xl border p-3" style={{ borderColor: "var(--border-color)" }}>
+                              {editingOptionId === option.id ? (
+                                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_9rem_auto]">
+                                  <input aria-label="Nom de l’accompagnement" value={optionEditName} onChange={(event) => setOptionEditName(event.target.value)} maxLength={80} className="min-h-10 min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                                  <input aria-label="Prix additionnel en F CFA" value={optionEditPrice} onChange={(event) => setOptionEditPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                                  <select aria-label="Type d’accompagnement" value={optionEditType} onChange={(event) => setOptionEditType(event.target.value as typeof optionEditType)} className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}><option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option></select>
+                                  <div className="flex gap-2">
+                                    <Button type="button" size="sm" disabled={busy === `option:edit:${option.id}` || !optionEditName.trim() || !optionEditPrice} onClick={() => void saveDishOptionEdit(editingDish.id)} className="min-h-10">Enregistrer</Button>
+                                    <Button type="button" size="sm" variant="outline" onClick={() => setEditingOptionId(null)} className="min-h-10">Annuler</Button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="min-w-0 flex-1 text-sm font-medium" style={{ color: "var(--text-primary)" }}>{option.nom} <span className="text-muted-foreground">({option.type}) · +{fcfa(option.prix_additionnel)}</span></span>
+                                  <button type="button" disabled={busy === `option:availability:${option.id}`} onClick={() => void changeDishOptionAvailability(editingDish.id, option)} className={`min-h-10 rounded-full border px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${option.actif ? "border-success/30 text-success" : "border-border text-muted-foreground"}`} aria-label={`${option.actif ? "Désactiver" : "Activer"} ${option.nom}`}>{option.actif ? "Disponible" : "Indisponible"}</button>
+                                  <button type="button" onClick={() => editDishOption(option)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary" style={{ borderColor: "var(--border-color)", color: "var(--text-primary)" }}><Pencil aria-hidden="true" className="size-3.5" /> Modifier</button>
+                                  <button type="button" disabled={busy === `option:delete:${option.id}`} onClick={() => void removeDishOption(editingDish.id, option)} className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-destructive/30 px-3 text-xs font-semibold text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:opacity-50"><Trash2 aria-hidden="true" className="size-3.5" /> Supprimer</button>
+                                </div>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="grid gap-2 rounded-xl border border-dashed p-3 sm:grid-cols-[minmax(0,1fr)_7rem_9rem_auto]" style={{ borderColor: "var(--border-color)" }}>
+                        <input aria-label="Nom du nouvel accompagnement ou supplément" value={optionName} onChange={(event) => setOptionName(event.target.value)} maxLength={80} placeholder="Nom" className="min-h-10 min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        <input aria-label="Prix additionnel en F CFA" value={optionPrice} onChange={(event) => setOptionPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Prix (+ F)" className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        <select aria-label="Type de la nouvelle option" value={optionType} onChange={(event) => setOptionType(event.target.value as typeof optionType)} className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}><option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option></select>
+                        <Button type="button" disabled={busy === `option:add:${editingDish.id}` || !optionName.trim() || !optionPrice} onClick={() => void addDishOption(editingDish.id)} className="min-h-10"><Plus aria-hidden="true" className="size-4" /> Ajouter</Button>
+                      </div>
+                    </section>
+
+                    <section className="space-y-3 rounded-2xl border p-3" style={{ borderColor: "var(--border-color)" }} aria-label="Promotion et mise en avant">
+                      <p className="text-sm font-bold" style={{ color: "var(--text-primary)" }}>Promotion et mise en avant</p>
+                      <div className="grid gap-2 sm:grid-cols-3">
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Prix promotionnel (F CFA)
+                          <input value={dishPromotionPrice} onChange={(event) => setDishPromotionPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Facultatif" className="mt-1 w-full rounded-lg border px-3 py-2 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        </label>
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Début de l’offre
+                          <input type="datetime-local" value={dishPromotionStart} disabled={!dishPromotionPrice} onChange={(event) => setDishPromotionStart(event.target.value)} className="mt-1 w-full rounded-lg border px-2 py-2 text-xs disabled:opacity-50" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        </label>
+                        <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Fin de l’offre
+                          <input type="datetime-local" value={dishPromotionEnd} disabled={!dishPromotionPrice} onChange={(event) => setDishPromotionEnd(event.target.value)} className="mt-1 w-full rounded-lg border px-2 py-2 text-xs disabled:opacity-50" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        </label>
+                      </div>
+                      {promotionError && <p role="alert" className="text-xs font-semibold text-destructive">{promotionError}</p>}
+                      <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl border px-3 text-sm font-semibold" style={{ borderColor: "var(--border-color)", color: "var(--text-primary)" }}><input type="checkbox" checked={dishFeatured} onChange={(event) => setDishFeatured(event.target.checked)} className="size-4 accent-[var(--brand-primary)]" /> Mettre ce plat à l’affiche</label>
+                    </section>
+                    {dishFormError && <p role="alert" className="text-sm font-medium text-destructive">{dishFormError}</p>}
+                  </div>
+
+                  <DialogFooter className="sticky bottom-0 z-10 -mx-4 -mb-4 gap-2 border-t p-4 sm:-mx-6 sm:-mb-6 sm:p-6" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)" }}>
+                    <Button type="button" variant="outline" disabled={busy === `archive:${editingDish.id}`} onClick={() => void changeDishArchive(editingDish, true)} className="min-h-11 border-destructive/30 text-destructive hover:bg-destructive/5 sm:mr-auto"><Trash2 aria-hidden="true" className="size-4" /> Supprimer le plat</Button>
+                    <Button type="button" disabled={busy === "dish" || !dishName.trim() || !dishPrice || !Number.isInteger(preparationMinutes) || preparationMinutes < 1 || preparationMinutes > 240 || !!promotionError || (dishCategory === "__new__" && !newDishCategory.trim())} onClick={() => void addDish()} className="min-h-11 bg-[var(--brand-primary)] text-primary-foreground hover:opacity-90">{busy === "dish" ? "Enregistrement…" : "Enregistrer les modifications"}</Button>
+                  </DialogFooter>
+                </>
+              )}
+            </DialogContent>
+          </Dialog>
         )}
       <Card title="Menu existant" managementTone="settings" leading={<ShoppingBag aria-hidden="true" className="size-4" />}>
         {loadError && <p role="alert" className="mb-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
@@ -3979,7 +4216,6 @@ function RestaurantDesk({
                 onClick={() => {
                   setActiveRestaurantMenuCategory(category.id);
                   setActiveRestaurantMenuSubcategory("");
-                  setExpandedRestaurantDishId(null);
                 }}
                 className={`inline-flex min-h-10 shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
               >
@@ -3998,7 +4234,6 @@ function RestaurantDesk({
               aria-pressed={!selectedSubcategory}
               onClick={() => {
                 setActiveRestaurantMenuSubcategory("");
-                setExpandedRestaurantDishId(null);
               }}
               className={`min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${!selectedSubcategory ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
             >
@@ -4013,7 +4248,6 @@ function RestaurantDesk({
                   aria-pressed={selected}
                   onClick={() => {
                     setActiveRestaurantMenuSubcategory(subcategory);
-                    setExpandedRestaurantDishId(null);
                   }}
                   className={`min-h-9 shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${selected ? "border-primary bg-primary/10 text-primary" : "bg-card text-foreground hover:bg-muted"}`}
                 >
@@ -4037,11 +4271,9 @@ function RestaurantDesk({
               <div className="space-y-2">
                 {Array.from({ length: Math.ceil(group.dishes.length / 2) }, (_, rowIndex) => {
                   const rowDishes = group.dishes.slice(rowIndex * 2, rowIndex * 2 + 2);
-                  const expandedDish = rowDishes.find((dish) => dish.id === expandedRestaurantDishId) ?? null;
                   return (
                     <div key={`${group.id}-row-${rowIndex}`} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       {rowDishes.map((dish) => {
-                        const expanded = expandedRestaurantDishId === dish.id;
                         const dishSummary = (
                           <span className="flex min-w-0 flex-1 items-center gap-3 text-left">
                             {dish.photo_url ? (
@@ -4076,81 +4308,19 @@ function RestaurantDesk({
                             ) : (
                               <button
                                 type="button"
-                                aria-expanded={expanded}
-                                aria-controls={`restaurant-dish-actions-${dish.id}`}
-                                onClick={() => setExpandedRestaurantDishId((current) => current === dish.id ? null : dish.id)}
-                                className={`flex min-h-[76px] w-full cursor-pointer items-center gap-3 rounded-2xl border p-3 text-left transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${expanded ? "border-primary bg-primary/5 shadow-sm" : "bg-card hover:border-primary/40 hover:bg-muted/40"}`}
+                                aria-haspopup="dialog"
+                                aria-label={`Modifier ${dish.nom}. ${dish.disponible ? "Disponible" : "Indisponible"}, ${fcfa(dish.prix)}.`}
+                                onClick={() => editDish(dish)}
+                                className="flex min-h-[76px] w-full cursor-pointer items-center gap-3 rounded-2xl border bg-card p-3 text-left transition-colors duration-200 hover:border-primary/40 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                               >
                                 {dishSummary}
                                 <span aria-label={dish.disponible ? "Disponible" : "En rupture"} className={`size-2.5 shrink-0 rounded-full ${dish.disponible ? "bg-success" : "bg-muted-foreground/50"}`} />
-                                {expanded ? <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-primary" /> : <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />}
+                                <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                               </button>
                             )}
                           </article>
                         );
                       })}
-                      {role !== "restaurateur_equipe" && expandedDish && (
-                        <div id={`restaurant-dish-actions-${expandedDish.id}`} className="space-y-3 rounded-2xl border border-primary/20 bg-primary/5 p-3 sm:col-span-2">
-                          <div role="group" aria-label={`Actions pour ${expandedDish.nom}`} className="flex flex-wrap items-center gap-2">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              disabled={busy === `availability:${expandedDish.id}`}
-                              onClick={() => void changeDishAvailability(expandedDish)}
-                              className={`min-h-10 rounded-full px-4 ${expandedDish.disponible ? "bg-success text-success-foreground hover:bg-success/90" : "bg-muted"}`}
-                            >
-                              {expandedDish.disponible ? "Disponible" : "En rupture"}
-                            </Button>
-                            <button type="button" onClick={() => editDish(expandedDish)} className="min-h-10 cursor-pointer rounded-full border bg-card px-4 text-sm font-semibold transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-                              Modifier
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busy === `archive:${expandedDish.id}`}
-                              onClick={() => void changeDishArchive(expandedDish, true)}
-                              className="min-h-10 cursor-pointer rounded-full border border-destructive/30 bg-card px-4 text-sm font-semibold text-destructive transition-colors hover:bg-destructive/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive disabled:opacity-50"
-                            >
-                              Supprimer
-                            </button>
-                          </div>
-                          {expandedDish.description && <p className="text-sm text-muted-foreground">{expandedDish.description}</p>}
-                          {expandedDish.ingredients && <p className="text-xs text-muted-foreground">Ingrédients : {expandedDish.ingredients}</p>}
-                          {(expandedDish.options ?? []).length > 0 && (
-                            <div className="space-y-1 border-t border-primary/15 pt-2">
-                              {(expandedDish.options ?? []).map((option) => (
-                                <div key={option.id} className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                                  <span className="min-w-0">{option.nom} ({option.type}) · +{fcfa(option.prix_additionnel)}</span>
-                                  <button type="button" onClick={async () => {
-                                    await toggleOption({ data: { code, dishId: expandedDish.id, optionId: option.id, available: !option.actif } });
-                                    await refresh();
-                                  }} className="shrink-0 cursor-pointer font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-                                    {option.actif ? "Disponible" : "En rupture"}
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                          <details>
-                            <summary onClick={() => setOptionDishId(expandedDish.id)} className="cursor-pointer text-sm font-semibold text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
-                              Ajouter un accompagnement ou supplément
-                            </summary>
-                            {optionDishId === expandedDish.id && <div className="mt-2 grid grid-cols-[1fr_80px] gap-1">
-                              <input aria-label="Nom de l’option" value={optionName} onChange={(e) => setOptionName(e.target.value)} placeholder="Nom option" className="min-w-0 rounded-lg border bg-card px-2 py-2 text-xs" />
-                              <input aria-label="Prix de l’option en FCFA" value={optionPrice} onChange={(e) => setOptionPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Prix F" className="rounded-lg border bg-card px-2 py-2 text-xs" />
-                              <select aria-label="Type d’option" value={optionType} onChange={(e) => setOptionType(e.target.value as typeof optionType)} className="rounded-lg border bg-card px-2 py-2 text-xs">
-                                <option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option>
-                              </select>
-                              <Button size="sm" disabled={!optionName.trim() || !optionPrice} onClick={async () => {
-                                try {
-                                  await saveOption({ data: { code, dishId: expandedDish.id, name: optionName, type: optionType, price: Number(optionPrice) } });
-                                  setOptionName(""); setOptionPrice("");
-                                  await refresh();
-                                } catch (error) { toast.error(error instanceof Error ? error.message : "Option non enregistrée"); }
-                              }}>Ajouter</Button>
-                            </div>}
-                          </details>
-                        </div>
-                      )}
                     </div>
                   );
                 })}

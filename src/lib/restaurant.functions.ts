@@ -1690,6 +1690,59 @@ export const setRestaurantOptionAvailable = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
+export const updateRestaurantOption = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    code: codeSchema,
+    dishId: z.string().uuid(),
+    optionId: z.string().uuid(),
+    name: z.string().trim().min(1).max(80),
+    type: z.enum(["accompagnement", "taille", "supplement"]),
+    price: z.number().int().min(0).max(10_000_000),
+  }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    if (me.role === "restaurateur_equipe") throw new Error("Accès réservé au restaurateur");
+    const { data: dish, error: dishError } = await me.db.from("plats")
+      .select("id")
+      .eq("id", data.dishId)
+      .eq("restaurant_id", me.restaurantId)
+      .maybeSingle();
+    if (dishError || !dish) throw new Error("Plat introuvable");
+    const { data: updated, error } = await me.db.from("plat_options")
+      .update({ nom: data.name, type: data.type, prix_additionnel: data.price })
+      .eq("id", data.optionId)
+      .eq("plat_id", data.dishId)
+      .select("id")
+      .maybeSingle();
+    if (error || !updated) throw new Error("Impossible de modifier ce supplément");
+    return { ok: true };
+  });
+
+export const deleteRestaurantOption = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    code: codeSchema,
+    dishId: z.string().uuid(),
+    optionId: z.string().uuid(),
+  }).parse(value))
+  .handler(async ({ data }) => {
+    const me = await restaurantFor(data.code);
+    if (me.role === "restaurateur_equipe") throw new Error("Accès réservé au restaurateur");
+    const { data: dish, error: dishError } = await me.db.from("plats")
+      .select("id")
+      .eq("id", data.dishId)
+      .eq("restaurant_id", me.restaurantId)
+      .maybeSingle();
+    if (dishError || !dish) throw new Error("Plat introuvable");
+    const { data: deleted, error } = await me.db.from("plat_options")
+      .delete()
+      .eq("id", data.optionId)
+      .eq("plat_id", data.dishId)
+      .select("id")
+      .maybeSingle();
+    if (error || !deleted) throw new Error("Impossible de supprimer ce supplément");
+    return { ok: true };
+  });
+
 export const confirmRestaurantDeliveryStep = createServerFn({ method: "POST" })
   .inputValidator((value) =>
     z
