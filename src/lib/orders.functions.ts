@@ -598,7 +598,11 @@ export const listOrders = createServerFn({ method: "POST" })
           }
         : {}),
       ...((me.role === "livreur" || me.role === "admin") && r.type_commande === "restaurant"
-        ? { restaurantName: trackedRestaurants.get(r.restaurant_id ?? "")?.nom ?? null }
+        ? {
+            restaurantName: trackedRestaurants.get(r.restaurant_id ?? "")?.nom ?? null,
+            restaurantLat: trackedRestaurants.get(r.restaurant_id ?? "")?.latitude ?? null,
+            restaurantLng: trackedRestaurants.get(r.restaurant_id ?? "")?.longitude ?? null,
+          }
         : {}),
       ...(me.role === "livreur" || me.role === "restaurateur" || me.role === "restaurateur_equipe"
         ? { code_confirmation_livraison: null }
@@ -716,11 +720,13 @@ export const listActiveOrders = createServerFn({ method: "POST" })
       business_category: string | null;
       business_specialty: string | null;
       categorie_restaurant: string | null;
+      restaurant_lat: number | null;
+      restaurant_lng: number | null;
     }>();
     for (let offset = 0; offset < restaurantIds.length; offset += 500) {
       const ids = restaurantIds.slice(offset, offset + 500);
       const { data: restaurants, error: restaurantError } = await me.db.from("restaurants")
-        .select("id,nom,business_category,business_specialty,categorie_restaurant")
+        .select("id,nom,business_category,business_specialty,categorie_restaurant,latitude,longitude")
         .in("id", ids);
       if (restaurantError) throw new Error("Impossible de charger les commerces associés aux commandes");
       for (const restaurant of restaurants ?? []) {
@@ -729,6 +735,8 @@ export const listActiveOrders = createServerFn({ method: "POST" })
           business_category: restaurant.business_category,
           business_specialty: restaurant.business_specialty,
           categorie_restaurant: restaurant.categorie_restaurant,
+          restaurant_lat: restaurant.latitude,
+          restaurant_lng: restaurant.longitude,
         });
       }
     }
@@ -741,7 +749,7 @@ export const listActiveOrders = createServerFn({ method: "POST" })
       ...(
         order.restaurant_id && restaurantDetails.has(order.restaurant_id)
           ? restaurantDetails.get(order.restaurant_id)!
-          : { restaurant_name: null, business_category: null, business_specialty: null, categorie_restaurant: null }
+          : { restaurant_name: null, business_category: null, business_specialty: null, categorie_restaurant: null, restaurant_lat: null, restaurant_lng: null }
       ),
       gps_track: gpsTracks.get(order.id) ?? [],
     }));

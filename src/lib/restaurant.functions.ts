@@ -954,7 +954,7 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
     if (linesError) throw new Error("Impossible de charger les plats de cette commande.");
 
     const { data: restaurant } = await me.db.from("restaurants")
-      .select("nom,telephone,adresse,quartier")
+      .select("nom,telephone,adresse,quartier,latitude,longitude")
       .eq("id", order.restaurant_id ?? me.restaurantId)
       .maybeSingle();
 
@@ -966,6 +966,8 @@ export const getRestaurantOrderDetails = createServerFn({ method: "POST" })
         name: restaurant.nom,
         phone: restaurant.telephone,
         address: restaurant.adresse || restaurant.quartier,
+        latitude: restaurant.latitude,
+        longitude: restaurant.longitude,
       } : null,
       clientName: order.client_name,
       status: order.status,
@@ -1218,7 +1220,7 @@ export const getRestaurantProfile = createServerFn({ method: "POST" })
     const me = await restaurantFor(data.code);
     const { data: restaurant, error } = await me.db
       .from("restaurants")
-      .select("id,nom,description,logo_url,quartier,adresse,repere,telephone,horaires,statut,ouvert,postal_address,business_category,business_specialty,manager_name")
+      .select("id,nom,description,logo_url,quartier,adresse,repere,telephone,horaires,statut,ouvert,postal_address,business_category,business_specialty,manager_name,latitude,longitude")
       .eq("id", me.restaurantId)
       .single();
     if (error) throw new Error("Impossible de charger le restaurant");
@@ -1240,6 +1242,8 @@ export const saveRestaurantProfile = createServerFn({ method: "POST" })
         address: z.string().trim().max(200).default(""),
         landmark: z.string().trim().max(200).default(""),
         phone: z.string().trim().max(30).default(""),
+        latitude: z.number().min(-90).max(90).nullable().default(null),
+        longitude: z.number().min(-180).max(180).nullable().default(null),
         logoBase64: z.string().max(1_000_000).optional(),
         logoMimeType: z.enum(["image/webp", "image/jpeg"]).default("image/webp"),
       })
@@ -1280,6 +1284,8 @@ export const saveRestaurantProfile = createServerFn({ method: "POST" })
         quartier: data.quartier || null,
         adresse: data.address || null,
         repere: data.landmark || null,
+        latitude: data.latitude,
+        longitude: data.longitude,
         telephone: data.phone || null,
         manager_name: data.managerName || null,
         postal_address: data.postalAddress || null,
@@ -1293,7 +1299,7 @@ export const saveRestaurantProfile = createServerFn({ method: "POST" })
         updated_at: new Date().toISOString(),
       })
       .eq("id", me.restaurantId)
-      .select("id,nom,description,logo_url,quartier,adresse,repere,telephone,horaires,statut,ouvert,postal_address,business_category,business_specialty,manager_name")
+      .select("id,nom,description,logo_url,quartier,adresse,repere,telephone,horaires,statut,ouvert,postal_address,business_category,business_specialty,manager_name,latitude,longitude")
       .single();
     if (error || !restaurant) {
       if (logoPath) await me.db.storage.from("restaurant_photos").remove([logoPath]);

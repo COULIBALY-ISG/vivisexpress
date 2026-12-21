@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { createFileRoute } from "@tanstack/react-router";
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { useServerFn } from "@tanstack/react-start";
 import {
   acceptOrder,
@@ -89,6 +90,7 @@ import { RestaurantApiIntegration } from "@/components/restaurant-api-integratio
 import { OrderInvoiceActions } from "@/components/order-invoice-actions";
 import { ThermalPrinterSettings, ThermalTicketButton } from "@/components/thermal-printer";
 import { OrderGpsMap } from "@/components/order-gps-map";
+import { KorhogoMap, type MapCoordinate } from "@/components/korhogo-map";
 import { getThermalPrinterSettings } from "@/lib/thermal-printer.functions";
 import { createRestaurantReceipt, isDirectPrinterConnected, printToConnectedPrinter, readLocalPrinterPreferences } from "@/lib/thermal-printer";
 import {
@@ -101,6 +103,7 @@ import {
 import { isNightDelivery, normalizeNeighborhood, type DeliveryRateQuote } from "@/lib/delivery-pricing";
 import type { WalletSummary } from "@/lib/wallets";
 import { composeDeliveryAddress, splitDeliveryAddress } from "@/lib/delivery-address";
+import { nearestAddressLabel, reverseGeocodeKorhogo } from "@/lib/korhogo-geocoding";
 import { clearRestaurantCart, readRestaurantCart, writeRestaurantCart } from "@/lib/restaurant-cart";
 import { forgetSavedAccount, normalizeSavedIdentifier, readSavedAccounts, rememberSavedAccount, type SavedAccount, type SavedConnectionType } from "@/lib/saved-accounts";
 import { ResponsiveStorageImage } from "@/components/responsive-storage-image";
@@ -140,12 +143,12 @@ import {
 } from "@/lib/restaurant.functions";
 import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, listAdminSignupNotifications, markNotificationsRead, type AdminSignupEvent } from "@/lib/notifications.functions";
-import { getOnlineUserCount, heartbeatUserPresence } from "@/lib/presence.functions";
+import { getOnlineUserCount, getOnlineUsers, heartbeatUserPresence, type OnlinePresenceUser } from "@/lib/presence.functions";
 import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { restaurantCategoryLabel } from "@/lib/restaurant-categories";
 import { BUSINESS_CATEGORIES, businessCategoryLabel, businessSpecialtyLabel, businessSpecialtyPlaceholder, type BusinessCategoryId, type BusinessSpecialtyId } from "@/lib/business-categories";
-import { Bell, BarChart3, Bike, Boxes, CakeSlice, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LogOut, MapPin, Package, Phone, Pizza, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, ShoppingCart, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
+import { Bell, BarChart3, Bike, Boxes, CakeSlice, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LifeBuoy, LogOut, MapPin, MessageCircle, Package, Phone, Pizza, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, ShoppingCart, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -675,6 +678,8 @@ type RestaurantProfile = {
   business_category: string | null;
   business_specialty: string | null;
   manager_name: string | null;
+  latitude: number | null;
+  longitude: number | null;
   horaires: unknown;
   ouvert: boolean;
 };
@@ -799,7 +804,7 @@ type RestaurantDashboardSummary = {
 };
 type RestaurantOrderDetails = {
   reference: string;
-  restaurant: { name: string | null; phone: string | null; address: string | null } | null;
+  restaurant: { name: string | null; phone: string | null; address: string | null; latitude: number | null; longitude: number | null } | null;
   clientName: string;
   status: string;
   preparationStatus: string | null;
@@ -1908,13 +1913,32 @@ function RestaurantBrowse({
     navigator.geolocation.getCurrentPosition(
       (result) => {
         const coordinates = { lat: result.coords.latitude, lng: result.coords.longitude };
-        setPosition(coordinates);
-        setNeighborhood("");
-        setPositionMessage("Position GPS récupérée. Indiquez le nom du quartier pour l’ajouter à l’adresse.");
+        setDeliveryCoordinate(coordinates);
       },
       () => setPositionMessage("Position refusée. Autorisez le GPS ou saisissez l'adresse."),
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 },
     );
+  };
+  const setDeliveryCoordinate = (coordinate: MapCoordinate) => {
+    setPosition(coordinate);
+    setSelectedSavedAddressId(null);
+    setPositionMessage("Position sélectionnée. Recherche du quartier…");
+    void reverseGeocodeKorhogo(coordinate)
+      .then((result) => {
+        const nearbyQuarter = nearestAddressLabel(result);
+        const matchingQuarter = nearbyQuarter
+          ? deliveryNeighborhoods.find((item) => normalizeNeighborhood(item.quartier) === normalizeNeighborhood(nearbyQuarter))
+          : undefined;
+        if (matchingQuarter) {
+          setNeighborhood(matchingQuarter.quartier);
+          setPositionMessage(`Position enregistrée près de ${matchingQuarter.quartier}. Vérifiez le point de repère.`);
+        } else {
+          setPositionMessage(nearbyQuarter
+            ? `Position reconnue près de ${nearbyQuarter}. Choisissez le quartier tarifé correspondant.`
+            : "Position GPS récupérée. Choisissez le quartier pour calculer les frais.");
+        }
+      })
+      .catch(() => setPositionMessage("Position GPS récupérée. Choisissez le quartier pour calculer les frais."));
   };
   const submit = async () => {
     if (!code) {
@@ -2715,6 +2739,20 @@ function RestaurantBrowse({
                 >
                   <Navigation className="size-4" aria-hidden="true" />Actualiser la position GPS
                 </button>
+                <KorhogoMap
+                  height="14rem"
+                  markers={position ? [{
+                    id: "delivery",
+                    position,
+                    label: "Adresse de livraison",
+                    kind: "client",
+                    draggable: true,
+                  }] : []}
+                  onMapClick={setDeliveryCoordinate}
+                  onMarkerDragEnd={(_id, coordinate) => setDeliveryCoordinate(coordinate)}
+                  className="mt-2"
+                />
+                <p className="text-[11px] text-muted-foreground">Touchez la carte ou déplacez l’épingle pour préciser la livraison. Le tarif reste calculé selon le quartier sélectionné.</p>
                 {positionMessage && <p role="status" className="text-xs text-muted-foreground">{positionMessage}</p>}
                 {!ownRestaurantMode && (
                   <div className="space-y-2 rounded-xl border bg-card p-3">
@@ -2981,7 +3019,11 @@ function RestaurantDesk({
     postalAddress: "",
     landmark: "",
     phone: "",
+    latitude: null as number | null,
+    longitude: null as number | null,
   });
+  const [restaurantLocationMessage, setRestaurantLocationMessage] = useState("");
+  const [restaurantLocationBusy, setRestaurantLocationBusy] = useState(false);
   const [restaurantLogo, setRestaurantLogo] = useState<CompressedDishPhoto | null>(null);
   const [menuImportOpen, setMenuImportOpen] = useState(false);
   const [ordering, setOrdering] = useState(false);
@@ -3007,6 +3049,7 @@ function RestaurantDesk({
   const [dishPhoto, setDishPhoto] = useState<CompressedDishPhoto | null>(null);
   const [dishFormError, setDishFormError] = useState("");
   const [editingDishId, setEditingDishId] = useState<string | null>(null);
+  const dishEditCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const [optionName, setOptionName] = useState("");
   const [optionPrice, setOptionPrice] = useState("");
   const [optionType, setOptionType] = useState<"accompagnement" | "taille" | "supplement">("supplement");
@@ -3062,6 +3105,17 @@ function RestaurantDesk({
     setOptionEditPrice("");
     setOptionEditType("supplement");
   };
+  useEffect(() => {
+    if (!editingDishId) return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    dishEditCloseButtonRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousBodyOverflow;
+      previouslyFocused?.focus();
+    };
+  }, [editingDishId]);
   const editDish = (dish: RestaurantDish) => {
     setEditingDishId(dish.id);
     setDishName(dish.nom);
@@ -3223,6 +3277,8 @@ function RestaurantDesk({
         postalAddress: profile.postal_address ?? "",
         landmark: profile.repere ?? "",
         phone: profile.telephone ?? "",
+        latitude: profile.latitude,
+        longitude: profile.longitude,
       });
     })
       .catch((error) => setLoadError(error instanceof Error ? error.message : "Restaurant indisponible"));
@@ -3437,6 +3493,40 @@ function RestaurantDesk({
     }
   };
 
+  const setRestaurantMapPosition = (coordinate: MapCoordinate) => {
+    setProfileForm((current) => ({ ...current, latitude: coordinate.lat, longitude: coordinate.lng }));
+    setRestaurantLocationMessage("Position du restaurant enregistrée dans le formulaire.");
+    void reverseGeocodeKorhogo(coordinate)
+      .then((result) => {
+        const nearbyQuarter = nearestAddressLabel(result);
+        if (nearbyQuarter) {
+          setProfileForm((current) => ({ ...current, quartier: current.quartier.trim() || nearbyQuarter }));
+          setRestaurantLocationMessage(`Position reconnue près de ${nearbyQuarter}. Vérifiez le quartier avant d’enregistrer.`);
+        }
+      })
+      .catch(() => setRestaurantLocationMessage("Position enregistrée. Le nom du quartier peut être saisi manuellement."));
+  };
+
+  const locateRestaurant = () => {
+    if (!navigator.geolocation) {
+      setRestaurantLocationMessage("Le GPS n’est pas disponible sur cet appareil.");
+      return;
+    }
+    setRestaurantLocationBusy(true);
+    setRestaurantLocationMessage("Recherche de la position du restaurant…");
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setRestaurantMapPosition({ lat: position.coords.latitude, lng: position.coords.longitude });
+        setRestaurantLocationBusy(false);
+      },
+      () => {
+        setRestaurantLocationMessage("Position refusée. Touchez la carte ou placez le marqueur manuellement.");
+        setRestaurantLocationBusy(false);
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 },
+    );
+  };
+
   if (tab === "restaurant-profile") {
     return (
       <>
@@ -3586,6 +3676,34 @@ function RestaurantDesk({
               className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground"
             />
           </label>
+          <div className="space-y-2 rounded-2xl border border-border bg-background/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-sm font-bold text-foreground">Position du commerce</p>
+                <p className="text-xs font-normal text-muted-foreground">Touchez la carte ou déplacez le repère pour préciser le point de retrait.</p>
+              </div>
+              <Button type="button" variant="outline" size="sm" disabled={restaurantLocationBusy} onClick={locateRestaurant}>
+                <Navigation aria-hidden="true" className="size-4" />
+                {restaurantLocationBusy ? "Recherche…" : "Utiliser le GPS"}
+              </Button>
+            </div>
+            <KorhogoMap
+              height="15rem"
+              markers={profileForm.latitude !== null && profileForm.longitude !== null ? [{
+                id: "restaurant",
+                position: { lat: profileForm.latitude, lng: profileForm.longitude },
+                label: profileForm.name || "Votre commerce",
+                kind: "restaurant",
+                draggable: true,
+              }] : []}
+              onMapClick={setRestaurantMapPosition}
+              onMarkerDragEnd={(_id, coordinate) => setRestaurantMapPosition(coordinate)}
+            />
+            {profileForm.latitude !== null && profileForm.longitude !== null && (
+              <p className="text-[11px] text-muted-foreground">GPS : {profileForm.latitude.toFixed(5)}, {profileForm.longitude.toFixed(5)}</p>
+            )}
+            {restaurantLocationMessage && <p role="status" className="text-xs text-muted-foreground">{restaurantLocationMessage}</p>}
+          </div>
           <Button
             disabled={busy === "profile" || profileForm.name.trim().length < 2}
             onClick={() => void saveProfile()}
@@ -4039,13 +4157,69 @@ function RestaurantDesk({
     return (
       <div className="space-y-3">
         {role !== "restaurateur_equipe" && !editingDishId && dishFormPanel}
-        {role !== "restaurateur_equipe" && (
-          <Dialog open={Boolean(editingDishId)} onOpenChange={(isOpen) => { if (!isOpen) resetDishForm(); }}>
-            <DialogContent className="restaurant-dish-edit-dialog z-[80] grid max-h-[92dvh] gap-5 overflow-y-auto border p-4 shadow-2xl sm:p-6">
-              {editingDish && (
-                <>
-                  <DialogHeader className="text-left">
-                    <div className="flex items-center gap-3 pr-8">
+        {role !== "restaurateur_equipe" && editingDish && typeof document !== "undefined" && createPortal(
+          <div
+            onClick={(event) => { if (event.target === event.currentTarget) resetDishForm(); }}
+            style={{
+              position: "fixed",
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              width: "100vw",
+              height: "100vh",
+              backgroundColor: "rgba(0, 0, 0, 0.6)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "20px",
+              zIndex: 99999,
+              transform: "none",
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="restaurant-dish-edit-title"
+              aria-describedby="restaurant-dish-edit-description"
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  resetDishForm();
+                  return;
+                }
+                if (event.key !== "Tab") return;
+                const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"));
+                const first = focusable[0];
+                const last = focusable[focusable.length - 1];
+                if (event.shiftKey && document.activeElement === first) {
+                  event.preventDefault();
+                  last?.focus();
+                } else if (!event.shiftKey && document.activeElement === last) {
+                  event.preventDefault();
+                  first?.focus();
+                }
+              }}
+              style={{
+                position: "relative",
+                top: "auto",
+                left: "auto",
+                transform: "none",
+                width: "100%",
+                maxWidth: "520px",
+                maxHeight: "88vh",
+                overflow: "hidden",
+                borderRadius: "20px",
+                padding: 0,
+                boxShadow: "0 20px 40px rgba(0,0,0,0.25)",
+                backgroundColor: "var(--bg-surface)",
+                color: "var(--text-primary)",
+                display: "flex",
+                flexDirection: "column",
+              }}
+            >
+              <header style={{ flexShrink: 0, padding: "20px 24px", backgroundColor: "var(--bg-surface)", borderBottom: "1px solid var(--border-color)" }}>
+                    <div className="flex items-center gap-3">
                       {dishPhoto ? (
                         <img src={`data:${dishPhoto.mimeType};base64,${dishPhoto.base64}`} alt={`Aperçu de ${dishName || editingDish.nom}`} className="size-14 shrink-0 rounded-2xl object-cover" />
                       ) : editingDish.photo_url ? (
@@ -4054,8 +4228,8 @@ function RestaurantDesk({
                         <span aria-hidden="true" className="grid size-14 shrink-0 place-items-center rounded-2xl bg-muted text-muted-foreground"><UtensilsCrossed className="size-6" /></span>
                       )}
                       <div className="min-w-0 flex-1">
-                        <DialogTitle className="truncate text-left text-lg sm:text-xl">{dishName || editingDish.nom}</DialogTitle>
-                        <DialogDescription className="mt-1 text-left">Modification du plat et de ses accompagnements</DialogDescription>
+                        <h2 id="restaurant-dish-edit-title" className="truncate text-left text-lg font-semibold leading-tight sm:text-xl">{dishName || editingDish.nom}</h2>
+                        <p id="restaurant-dish-edit-description" className="mt-1 text-left text-sm text-muted-foreground">Modification du plat et de ses accompagnements</p>
                       </div>
                       <div className="flex shrink-0 flex-col items-center gap-1">
                         <Switch
@@ -4069,10 +4243,20 @@ function RestaurantDesk({
                           {editingDish.disponible ? "Disponible" : "Indisponible"}
                         </span>
                       </div>
+                      <button
+                        ref={dishEditCloseButtonRef}
+                        type="button"
+                        autoFocus
+                        onClick={resetDishForm}
+                        aria-label="Fermer la fenêtre d’édition"
+                        style={{ width: 40, height: 40, flexShrink: 0, borderRadius: 12, border: "1px solid var(--border-color)", display: "grid", placeItems: "center", backgroundColor: "var(--bg-surface)", color: "var(--text-primary)", cursor: "pointer" }}
+                      >
+                        <X aria-hidden="true" className="size-5" />
+                      </button>
                     </div>
-                  </DialogHeader>
+              </header>
 
-                  <div className="space-y-5">
+                  <div className="space-y-5" style={{ minHeight: 0, flex: 1, overflowY: "auto", padding: "20px 24px" }}>
                     <section aria-label="Informations du plat" className="space-y-3">
                       <div className="grid gap-3 sm:grid-cols-[minmax(0,1.5fr)_minmax(9rem,0.8fr)]">
                         <label className="text-xs font-semibold" style={{ color: "var(--text-primary)" }}>Nom du plat
@@ -4193,14 +4377,13 @@ function RestaurantDesk({
                     {dishFormError && <p role="alert" className="text-sm font-medium text-destructive">{dishFormError}</p>}
                   </div>
 
-                  <DialogFooter className="sticky bottom-0 z-10 -mx-4 -mb-4 gap-2 border-t p-4 sm:-mx-6 sm:-mb-6 sm:p-6" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)" }}>
+              <footer className="flex shrink-0 flex-col gap-2 sm:flex-row sm:items-center" style={{ flexShrink: 0, padding: "16px 24px", borderTop: "1px solid var(--border-color)", background: "var(--bg-surface)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
                     <Button type="button" variant="outline" disabled={busy === `archive:${editingDish.id}`} onClick={() => void changeDishArchive(editingDish, true)} className="min-h-11 border-destructive/30 text-destructive hover:bg-destructive/5 sm:mr-auto"><Trash2 aria-hidden="true" className="size-4" /> Supprimer le plat</Button>
                     <Button type="button" disabled={busy === "dish" || !dishName.trim() || !dishPrice || !Number.isInteger(preparationMinutes) || preparationMinutes < 1 || preparationMinutes > 240 || !!promotionError || (dishCategory === "__new__" && !newDishCategory.trim())} onClick={() => void addDish()} className="min-h-11 bg-[var(--brand-primary)] text-primary-foreground hover:opacity-90">{busy === "dish" ? "Enregistrement…" : "Enregistrer les modifications"}</Button>
-                  </DialogFooter>
-                </>
-              )}
-            </DialogContent>
-          </Dialog>
+              </footer>
+            </div>
+          </div>,
+          document.body,
         )}
       <Card title="Menu existant" managementTone="settings" leading={<ShoppingBag aria-hidden="true" className="size-4" />}>
         {loadError && <p role="alert" className="mb-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{loadError}</p>}
@@ -4491,6 +4674,18 @@ function RestaurantDesk({
                         <div className="min-w-0 rounded-xl bg-secondary/50 p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Livreur</p><p className="mt-1 text-sm font-semibold">{details.driverName || "En attente d’affectation"}</p></div>
                         <div className="min-w-0 rounded-xl bg-secondary/50 p-3"><p className="text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Paiement</p><p className="mt-1 break-words text-sm font-semibold">{paymentDescription(details.paymentMode, details.paymentMethod) ?? "Mode non renseigné"}</p><p className="mt-1 text-xs text-muted-foreground">{details.paymentStatus === "payes" ? "Paiement confirmé" : details.paymentStatus === "en_attente" ? "Paiement en attente" : details.paymentStatus}</p>{role === "restaurateur" && details.goods !== null && details.fee !== null && <p className="mt-1 text-xs text-muted-foreground">Plats {fcfa(details.goods)} · livraison {fcfa(details.fee)}</p>}</div>
                       </div>
+                      {details.latitude != null && details.longitude != null && (
+                        <KorhogoMap
+                          height="16rem"
+                          markers={[
+                            ...(details.restaurant?.latitude != null && details.restaurant.longitude != null ? [{ id: "restaurant-pickup", position: { lat: details.restaurant.latitude, lng: details.restaurant.longitude }, label: details.restaurant.name || "Restaurant", kind: "restaurant" as const }] : []),
+                            { id: "customer-delivery", position: { lat: details.latitude, lng: details.longitude }, label: details.addressLabel || "Adresse client", kind: "client" as const },
+                          ]}
+                          route={details.restaurant?.latitude != null && details.restaurant.longitude != null
+                            ? [{ lat: details.restaurant.latitude, lng: details.restaurant.longitude }, { lat: details.latitude, lng: details.longitude }]
+                            : []}
+                        />
+                      )}
                       <div className="rounded-xl border bg-card p-3">
                         <h3 className="text-sm font-bold">Plats commandés</h3>
                         {details.items.length ? <ul className="mt-2 divide-y">
@@ -5614,7 +5809,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
   const [categorySaving, setCategorySaving] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [restaurantFormOpen, setRestaurantFormOpen] = useState(true);
+  const [restaurantFormOpen, setRestaurantFormOpen] = useState(false);
   const refresh = async () => {
     try { setRows(await load({ data: { code: admin } })); setError(""); }
     catch (e) { setError(e instanceof Error ? e.message : "Chargement impossible"); }
@@ -5682,20 +5877,23 @@ function AdminRestaurants({ admin }: { admin: string }) {
   return (
     <>
       <ManagementMenuGrid>
-      <section data-management-menu="true" data-active={String(restaurantFormOpen)} className="management-menu-item">
-        <button
-          type="button"
-          aria-expanded={restaurantFormOpen}
-          aria-controls="admin-restaurant-create-form"
-          onClick={() => setRestaurantFormOpen((open) => !open)}
-          data-tone="creation"
-          className={`management-menu-tile ${restaurantFormOpen ? "active" : ""}`}
-        >
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        onClick={() => setRestaurantFormOpen(true)}
+        data-tone="creation"
+        className="management-menu-tile"
+      >
           <span className="management-menu-label"><Plus aria-hidden="true" className="management-menu-icon" />Ajouter un commerce / restaurant</span>
-          <ChevronRight aria-hidden="true" className={`size-5 shrink-0 transition-transform ${restaurantFormOpen ? "rotate-90" : ""}`} />
-        </button>
-        <div id="admin-restaurant-create-form" hidden={!restaurantFormOpen} className="management-menu-content">
-            <p className="mb-3 text-xs text-muted-foreground">Saisissez les coordonnées fournies par le partenaire. Le compte créé reste en attente jusqu'à son activation.</p>
+          <ChevronRight aria-hidden="true" className="size-5 shrink-0" />
+      </button>
+      <Dialog open={restaurantFormOpen} onOpenChange={setRestaurantFormOpen}>
+        <DialogContent className="max-h-[92dvh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto rounded-3xl p-4 sm:p-6">
+          <DialogHeader>
+            <DialogTitle>Ajouter un commerce / restaurant</DialogTitle>
+            <DialogDescription>Saisissez les coordonnées fournies par le partenaire. Le compte créé restera en attente jusqu’à son activation.</DialogDescription>
+          </DialogHeader>
+          <div id="admin-restaurant-create-form" className="space-y-3">
             <div className="space-y-2">
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nom du commerce" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" />
               <BusinessClassificationFields
@@ -5748,8 +5946,9 @@ function AdminRestaurants({ admin }: { admin: string }) {
               </button>
             )}
             {error && <p className="mt-2 text-sm text-destructive">{error}</p>}
-        </div>
-      </section>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Card title={`Commerces enregistrés (${rows.length})`} managementTone="clients" leading={<UsersRound aria-hidden="true" className="size-4" />}>
         <ManagementMenuGrid>
         {rows.map((restaurant) => (
@@ -5881,6 +6080,7 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
 const CLIENT_PROFILE_SECTIONS = [
   { id: "account", label: "Compte", icon: UserRound },
   { id: "settings", label: "Paramètres", icon: Settings },
+  { id: "support", label: "Règles et support", icon: LifeBuoy },
   { id: "address", label: "Mes adresses", icon: MapPin },
   { id: "history", label: "Historique", icon: History },
   { id: "stats", label: "Stats", icon: BarChart3 },
@@ -5889,6 +6089,7 @@ type ClientProfileSection = (typeof CLIENT_PROFILE_SECTIONS)[number]["id"];
 const CLIENT_PROFILE_DOT_COLORS: Record<ClientProfileSection, string> = {
   account: "#F59E0B",
   settings: "#3B82F6",
+  support: "#3B82F6",
   address: "#22A055",
   history: "#14B8A6",
   stats: "#8B5CF6",
@@ -6103,6 +6304,8 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     return () => window.clearTimeout(timer);
   }, [user.code]);
   const [clientProfileSection, setClientProfileSection] = useState<ClientProfileSection>("account");
+  const [supportDialogOpen, setSupportDialogOpen] = useState(false);
+  const [supportOrderId, setSupportOrderId] = useState<string | null>(null);
   const [customerCodeCopied, setCustomerCodeCopied] = useState(false);
   const [restaurantReorder, setRestaurantReorder] = useState<RestaurantReorderRequest | null>(null);
   const reorderSequence = useRef(0);
@@ -6152,6 +6355,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const saveNotificationReadState = useServerFn(markNotificationsRead);
   const updatePresence = useServerFn(heartbeatUserPresence);
   const loadOnlineUserCount = useServerFn(getOnlineUserCount);
+  const loadOnlineUsers = useServerFn(getOnlineUsers);
   const [customerLocation, setCustomerLocation] = useState<CustomerDeliveryLocation | null>(null);
   const [customerLocationLoading, setCustomerLocationLoading] = useState(false);
   const [customerLocationError, setCustomerLocationError] = useState("");
@@ -6166,6 +6370,11 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const [stockNotificationUnreadCount, setStockNotificationUnreadCount] = useState(0);
   const [signupNotificationUnreadCount, setSignupNotificationUnreadCount] = useState(0);
   const [onlineUserCount, setOnlineUserCount] = useState<number | null>(null);
+  const [onlineUsersOpen, setOnlineUsersOpen] = useState(false);
+  const [onlineUsers, setOnlineUsers] = useState<OnlinePresenceUser[]>([]);
+  const [onlineUsersLoading, setOnlineUsersLoading] = useState(false);
+  const [onlineUsersError, setOnlineUsersError] = useState("");
+  const [onlineUsersRetryKey, setOnlineUsersRetryKey] = useState(0);
   const [storeAlertsSeenCount, setStoreAlertsSeenCount] = useState(0);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const notificationsRootRef = useRef<HTMLDivElement | null>(null);
@@ -6218,6 +6427,35 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     const timer = window.setInterval(() => void refreshOnlineCount(), 15_000);
     return () => { active = false; window.clearInterval(timer); };
   }, [loadOnlineUserCount, user.code, user.role]);
+  useEffect(() => {
+    if (user.role !== "admin" || !onlineUsersOpen) return;
+    let active = true;
+    let refreshing = false;
+    const refreshOnlineUsers = async () => {
+      if (!active || refreshing) return;
+      refreshing = true;
+      setOnlineUsersLoading(true);
+      try {
+        const result = await loadOnlineUsers({ data: { code: user.code } });
+        if (active) {
+          setOnlineUsers(result.users);
+          setOnlineUserCount(result.users.length);
+          setOnlineUsersError("");
+        }
+      } catch (error) {
+        if (active) setOnlineUsersError(error instanceof Error ? error.message : "Impossible de charger les utilisateurs en ligne.");
+      } finally {
+        refreshing = false;
+        if (active) setOnlineUsersLoading(false);
+      }
+    };
+    void refreshOnlineUsers();
+    const timer = window.setInterval(() => void refreshOnlineUsers(), 15_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [loadOnlineUsers, onlineUsersOpen, onlineUsersRetryKey, user.code, user.role]);
   useEffect(() => {
     let active = true;
     const refresh = async () => {
@@ -6822,7 +7060,14 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 className={`truncate font-bold ${user.role === "livreur" ? "text-base leading-tight sm:text-lg" : compactHeaderIdentity ? `text-lg leading-tight ${user.role === "client" ? "text-white" : "text-neutral-950"}` : "text-xl"}`}
               >{user.name}</h2>
               {user.role === "admin" && (
-                <p role="status" aria-live="polite" className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-hero-foreground/10 px-2 py-0.5 text-[11px] font-medium text-hero-foreground">
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  aria-expanded={onlineUsersOpen}
+                  aria-label={onlineUserCount === null ? "Afficher les utilisateurs en ligne" : `Afficher les ${onlineUserCount} utilisateurs en ligne`}
+                  onClick={() => setOnlineUsersOpen(true)}
+                  className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-hero-foreground/10 px-2 py-0.5 text-[11px] font-medium text-hero-foreground transition-colors hover:bg-hero-foreground/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hero-foreground"
+                >
                   <span className="relative inline-flex size-2 shrink-0" aria-hidden="true">
                     <span className="absolute inline-flex size-full rounded-full bg-success opacity-60 motion-safe:animate-ping" />
                     <span className="relative inline-flex size-2 rounded-full bg-success" />
@@ -6830,7 +7075,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                   {onlineUserCount === null
                     ? "Utilisateurs en ligne : …"
                     : `${onlineUserCount} utilisateur${onlineUserCount === 1 ? "" : "s"} en ligne`}
-                </p>
+                </button>
               )}
               {user.role === "client" && (
                 <button
@@ -7040,8 +7285,13 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 <button
                   key={section.id}
                   type="button"
-                  aria-pressed={clientProfileSection === section.id}
-                  onClick={() => setClientProfileSection(section.id)}
+                  aria-pressed={section.id === "support" ? supportDialogOpen : clientProfileSection === section.id}
+                  onClick={() => {
+                    if (section.id === "support") {
+                      setSupportOrderId(null);
+                      setSupportDialogOpen(true);
+                    } else setClientProfileSection(section.id);
+                  }}
                   className={`col-span-3 flex min-h-14 min-w-0 items-center gap-2 rounded-2xl border px-3 py-2.5 text-left text-sm font-semibold transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:col-span-2 sm:min-h-16 sm:px-3 ${clientProfileSection === section.id ? "border-primary/30 bg-primary/10 text-primary" : "bg-card text-muted-foreground hover:text-foreground"}`}
                 >
                   <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: CLIENT_PROFILE_DOT_COLORS[section.id], boxShadow: `0 0 0 3px ${CLIENT_PROFILE_DOT_COLORS[section.id]}2e` }} />
@@ -7086,13 +7336,13 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             {clientProfileSection === "history" && <OrderHistory store={store} user={user} session={session} onReorder={startRestaurantReorder} />}
             {clientProfileSection === "stats" && <ClientSpendingStats code={user.code} />}
             <div className="space-y-3 border-t pt-4">
-              <WhatsAppSupportLink
-                phoneNumber={whatsAppSupport?.enabled ? whatsAppSupport.phoneNumber : ""}
-                message={whatsAppSupport?.greeting.trim() || "Bonjour, j'ai besoin d'aide concernant ma commande."}
+              <button
+                type="button"
+                onClick={() => { setSupportOrderId(null); setSupportDialogOpen(true); }}
                 className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#25D366]/30 bg-[#25D366]/10 px-4 py-2.5 text-sm font-semibold text-[#128C7E] hover:bg-[#25D366]/15"
               >
-                Contacter le service client
-              </WhatsAppSupportLink>
+                <LifeBuoy aria-hidden="true" className="size-4" />Ouvrir le support client
+              </button>
               <Button variant="outline" onClick={onLogout} className="w-full text-destructive hover:text-destructive">
                 <LogOut className="size-4" />Se déconnecter
               </Button>
@@ -7286,12 +7536,71 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           <LaunchCourse session={session} done={() => setTab("suivi")} />
         )}
         {tab === "colis" && <ParcelForm session={session} done={() => setTab("suivi")} />}
-        {tab === "suivi" && <ClientTrack store={store} session={session} />}
+        {tab === "suivi" && <ClientTrack
+          store={store}
+          session={session}
+          onSupport={user.role === "client" || user.role === "particulier" ? (orderId) => {
+            setSupportOrderId(orderId);
+            setSupportDialogOpen(true);
+          } : undefined}
+        />}
         {tab === "bon" && user.role !== "client" && <PurchaseOrderForm session={session} done={() => setTab("suivi")} />}
         {tab === "bons" && <PurchaseOrders store={store} session={session} />}
         </AccordionGroup>
         {showAppVersionFooter && <AppVersionFooter className="pt-3 pb-20" />}
       </main>
+      {user.role === "admin" && (
+        <Dialog open={onlineUsersOpen} onOpenChange={setOnlineUsersOpen}>
+          <DialogContent className="max-h-[88dvh] w-[calc(100vw-1rem)] max-w-lg overflow-y-auto rounded-3xl p-4 sm:p-6">
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2">
+                <UsersRound aria-hidden="true" className="size-5 text-primary" />
+                Utilisateurs en ligne ({onlineUserCount ?? onlineUsers.length})
+              </DialogTitle>
+              <DialogDescription>Comptes actifs sur VIVIS au cours des 90 dernières secondes. La liste s’actualise automatiquement.</DialogDescription>
+            </DialogHeader>
+            {onlineUsersLoading && <p role="status" className="text-xs text-muted-foreground">Actualisation de la liste…</p>}
+            {onlineUsersError && (
+              <div role="alert" className="rounded-2xl border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                <p>{onlineUsersError}</p>
+                <button type="button" onClick={() => setOnlineUsersRetryKey((value) => value + 1)} className="mt-2 min-h-9 rounded-full border border-current px-3 text-xs font-bold">Réessayer</button>
+              </div>
+            )}
+            {!onlineUsersLoading && !onlineUsersError && onlineUsers.length === 0 && (
+              <p className="rounded-2xl border border-border bg-card p-4 text-center text-sm text-muted-foreground">Aucun autre utilisateur n’est en ligne pour le moment.</p>
+            )}
+            {onlineUsers.length > 0 && (
+              <div role="list" aria-label="Liste des utilisateurs en ligne" className="max-h-[55dvh] space-y-2 overflow-y-auto pr-1">
+                {onlineUsers.map((onlineUser) => (
+                  <article key={onlineUser.code} role="listitem" className="flex min-w-0 items-center gap-3 rounded-2xl border border-border bg-card p-3">
+                    <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-full bg-primary/10 text-primary"><UserRound className="size-5" /></span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-bold text-foreground">{onlineUser.name}</span>
+                      <span className="mt-0.5 block truncate text-xs capitalize text-muted-foreground">{onlineUser.role.replaceAll("_", " ")} · {onlineUser.code}</span>
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success/10 px-2 py-1 text-[10px] font-bold text-success"><span aria-hidden="true" className="size-1.5 rounded-full bg-success" />En ligne</span>
+                  </article>
+                ))}
+              </div>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
+      {(user.role === "client" || user.role === "particulier") && (
+        <Dialog open={supportDialogOpen} onOpenChange={(open) => {
+          setSupportDialogOpen(open);
+          if (!open) setSupportOrderId(null);
+        }}>
+          <DialogContent className="client-support-dialog max-h-[92dvh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto rounded-3xl p-0">
+            <ClientSupportContent
+              code={user.code}
+              customerName={user.name}
+              orders={store.orders}
+              initialOrderId={supportOrderId}
+            />
+          </DialogContent>
+        </Dialog>
+      )}
       <nav ref={navRef} aria-label="Navigation principale" className={`shell-nav fixed bottom-3 left-1/2 z-50 flex w-[calc(100%-1.5rem)] ${["client", "admin", "restaurateur", "livreur"].includes(user.role) ? "max-w-[40rem] justify-between overflow-hidden" : "max-w-[26rem] justify-start overflow-x-auto snap-x snap-mandatory"} -translate-x-1/2 gap-1 scroll-smooth rounded-[1.75rem] border border-background/60 bg-background/40 p-1.5 shadow-[0_10px_40px_-10px_color-mix(in_oklab,var(--foreground)_35%,transparent),inset_0_1px_0_color-mix(in_oklab,var(--background)_90%,transparent)] backdrop-blur-2xl backdrop-saturate-150`}>
         <span aria-hidden className="pointer-events-none absolute inset-x-6 top-0 h-px bg-gradient-to-r from-transparent via-background to-transparent" />
         <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-1/2 rounded-t-[1.75rem] bg-gradient-to-b from-background/50 to-transparent" />
@@ -8238,6 +8547,7 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
           <button type="button" onClick={onOpenItinerary} className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-bold text-primary-foreground shadow-sm transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:w-auto">
             <MapPin className="size-4" aria-hidden="true" />Voir l’itinéraire
           </button>
+          <OrderGpsMap order={activeCourse} forDriver />
         </section>
       )}
 
@@ -8791,6 +9101,8 @@ type AdminDashboardOrder = {
   restaurant_delivered_at?: string | null;
   lat: number | null;
   lng: number | null;
+  restaurant_lat?: number | null;
+  restaurant_lng?: number | null;
   gps_tracking_enabled: boolean;
   driver_lat: number | null;
   driver_lng: number | null;
@@ -8835,6 +9147,7 @@ function AdminOrders({
   const [ordersError, setOrdersError] = useState("");
   const [loading, setLoading] = useState(true);
   const [gpsBusy, setGpsBusy] = useState<string | null>(null);
+  const [driversView, setDriversView] = useState<"list" | "map">("list");
 
   useEffect(() => {
     let active = true;
@@ -9112,14 +9425,46 @@ function AdminOrders({
             </div>
           )}
           {!indicatorLoading && !indicatorError && indicatorDetails?.kind === "drivers" && (
-            <div className="space-y-2">
-              {indicatorDetails.rows.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">Aucun livreur disponible actuellement.</p>}
-              {indicatorDetails.rows.map((driver) => (
-                <article key={driver.code} className="flex items-center justify-between gap-3 rounded-2xl border bg-card p-3 sm:p-4">
-                  <span className="min-w-0 truncate font-semibold">{driver.name}</span>
-                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success"><span className="size-2 rounded-full bg-success" aria-hidden="true" />Disponible</span>
-                </article>
-              ))}
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2 rounded-2xl bg-muted p-1" role="group" aria-label="Affichage des livreurs">
+                <button type="button" aria-pressed={driversView === "list"} onClick={() => setDriversView("list")} className={`min-h-10 rounded-xl px-3 text-sm font-semibold ${driversView === "list" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}>Liste</button>
+                <button type="button" aria-pressed={driversView === "map"} onClick={() => setDriversView("map")} className={`min-h-10 rounded-xl px-3 text-sm font-semibold ${driversView === "map" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground"}`}>Carte Korhogo</button>
+              </div>
+              {driversView === "map" ? (
+                <>
+                  <KorhogoMap
+                    height="min(58vh, 28rem)"
+                    markers={[
+                      ...new Map(orders
+                        .filter((order) => order.driver_code && order.gps_tracking_enabled && order.driver_lat !== null && order.driver_lng !== null)
+                        .map((order) => [order.driver_code!, {
+                          id: `driver-${order.driver_code}`,
+                          position: { lat: order.driver_lat!, lng: order.driver_lng! },
+                          label: `${order.driver_name || "Livreur"} · ${order.ref}`,
+                          kind: "driver" as const,
+                        }])).values(),
+                      ...unassignedOrders
+                        .filter((order) => order.lat !== null && order.lng !== null)
+                        .map((order) => ({ id: `order-${order.id}`, position: { lat: order.lat!, lng: order.lng! }, label: `À attribuer · ${order.ref}`, kind: "order" as const })),
+                    ]}
+                  />
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                    <span><i className="mr-1.5 inline-block size-2 rounded-full bg-[#203c30]" />Livreur suivi en GPS</span>
+                    <span><i className="mr-1.5 inline-block size-2 rounded-full bg-[#a5442d]" />Commande à attribuer</span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">La carte place les livreurs qui partagent le GPS d’une course et les livraisons à attribuer dont les coordonnées sont enregistrées.</p>
+                </>
+              ) : (
+                <div className="space-y-2">
+                  {indicatorDetails.rows.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">Aucun livreur disponible actuellement.</p>}
+                  {indicatorDetails.rows.map((driver) => (
+                    <article key={driver.code} className="flex items-center justify-between gap-3 rounded-2xl border bg-card p-3 sm:p-4">
+                      <span className="min-w-0 truncate font-semibold">{driver.name}</span>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-success/10 px-2.5 py-1 text-xs font-semibold text-success"><span className="size-2 rounded-full bg-success" aria-hidden="true" />Disponible</span>
+                    </article>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {!indicatorLoading && !indicatorError && indicatorDetails?.kind === "revenue" && (
@@ -9225,6 +9570,9 @@ function AdminOrders({
                       address: order.address,
                       lat: order.lat,
                       lng: order.lng,
+                      restaurantName: order.restaurant_name,
+                      restaurantLat: order.restaurant_lat ?? null,
+                      restaurantLng: order.restaurant_lng ?? null,
                       gpsTrackingEnabled: order.gps_tracking_enabled,
                       driverLat: order.driver_lat,
                       driverLng: order.driver_lng,
@@ -10196,7 +10544,140 @@ function ClientDeliveryClosureFlow({ orders, session }: { orders: Order[]; sessi
   return <DeliveryClosureDialog key={pendingOrder.dbId} order={pendingOrder} session={session} onDismiss={() => dismiss(pendingOrder.dbId!)} />;
 }
 
-function ClientTrack({ store, session }: { store: Store; session: Session }) {
+const VIVIS_SUPPORT_PHONE = "+2250103349989";
+const VIVIS_SUPPORT_WA_NUMBER = "2250103349989";
+const CLIENT_SUPPORT_SUBJECTS = ["Retard", "Article manquant", "Paiement", "Compte", "Autre"] as const;
+const CLIENT_SUPPORT_FAQ = [
+  { question: "Où est mon livreur ?", answer: "Ouvrez l’onglet Suivi pour voir l’état de votre commande et, lorsque le GPS est partagé, la position du livreur." },
+  { question: "Comment modifier mon quartier ?", answer: "Pour une prochaine commande, choisissez le quartier dans le panier. Vous pouvez aussi modifier vos adresses enregistrées depuis Profil → Mes adresses." },
+  { question: "Problème de paiement Wave / Espèces", answer: "Vérifiez le mode de paiement affiché sur la commande. Pour Wave, gardez votre référence de transfert; pour les espèces, réglez le montant indiqué à la livraison." },
+  { question: "Retrouver mon Code VIVIS", answer: "Votre Code VIVIS est disponible dans Profil → Compte. Ajoutez-le à votre message pour que l’équipe retrouve rapidement votre dossier." },
+] as const;
+
+function ClientSupportContent({
+  code,
+  customerName,
+  orders,
+  initialOrderId,
+}: {
+  code: string;
+  customerName: string;
+  orders: Order[];
+  initialOrderId: string | null;
+}) {
+  const [subject, setSubject] = useState<(typeof CLIENT_SUPPORT_SUBJECTS)[number]>("Retard");
+  const [selectedOrderId, setSelectedOrderId] = useState("");
+  const [description, setDescription] = useState("");
+  const [formError, setFormError] = useState("");
+  const [sendMessage, setSendMessage] = useState("");
+  const recentOrders = [...orders].sort((left, right) => Date.parse(right.receivedAt ?? "") - Date.parse(left.receivedAt ?? "")).slice(0, 12);
+  const selectedOrder = orders.find((order) => order.id === selectedOrderId);
+  const supportOrders = selectedOrder && !recentOrders.some((order) => order.id === selectedOrder.id)
+    ? [selectedOrder, ...recentOrders]
+    : recentOrders;
+
+  useEffect(() => {
+    setSelectedOrderId(initialOrderId ?? "");
+    setDescription("");
+    setFormError("");
+    setSendMessage("");
+  }, [initialOrderId]);
+
+  const orderLabel = selectedOrderId ? `Commande ${selectedOrderId}` : "Aucune commande sélectionnée";
+  const contactText = `Bonjour l’équipe VIVIS, je suis ${customerName} (Code VIVIS : ${code}).${selectedOrderId ? ` J’ai besoin d’aide pour la commande ${selectedOrderId}.` : " J’ai besoin d’aide."}`;
+  const contactUrl = `https://wa.me/${VIVIS_SUPPORT_WA_NUMBER}?text=${encodeURIComponent(contactText)}`;
+  const submitTicket = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const text = description.trim();
+    if (text.length < 5) {
+      setFormError("Décrivez le problème en quelques mots (5 caractères minimum).");
+      setSendMessage("");
+      return;
+    }
+    const ticketText = [
+      "Bonjour l’équipe VIVIS, je souhaite signaler un problème.",
+      `Client : ${customerName} · Code VIVIS : ${code}`,
+      `Sujet : ${subject}`,
+      `Commande : ${selectedOrderId || "Non concernée"}`,
+      `Détail : ${text}`,
+    ].join("\n");
+    window.open(`https://wa.me/${VIVIS_SUPPORT_WA_NUMBER}?text=${encodeURIComponent(ticketText)}`, "_blank", "noopener,noreferrer");
+    setFormError("");
+    setSendMessage("WhatsApp s’ouvre avec votre signalement. Vérifiez le message puis appuyez sur Envoyer.");
+  };
+
+  return (
+    <div className="client-support-panel">
+      <header className="client-support-header">
+        <DialogTitle className="client-support-title">Support &amp; Assistance</DialogTitle>
+        <DialogDescription className="client-support-description">Une question sur une commande, un paiement ou votre compte ? Notre équipe vous accompagne.</DialogDescription>
+        <div className="client-support-trust-row">
+          <span className="client-support-availability"><span aria-hidden="true" />Équipe disponible à Korhogo</span>
+          <span className="client-support-response">Réponse rapide</span>
+        </div>
+      </header>
+
+      <section className="client-support-section" aria-labelledby="client-support-contact-title">
+        <h3 id="client-support-contact-title" className="client-support-heading">Contact direct</h3>
+        <div className="client-support-contact-grid">
+          <a href={contactUrl} target="_blank" rel="noreferrer" className="client-support-whatsapp">
+            <MessageCircle aria-hidden="true" className="size-5" />WhatsApp
+          </a>
+          <a href={`tel:${VIVIS_SUPPORT_PHONE}`} className="client-support-call">
+            <Phone aria-hidden="true" className="size-5" />Appeler
+          </a>
+        </div>
+        <p className="client-support-hint">Le message WhatsApp inclut votre nom et votre Code VIVIS{selectedOrderId ? ` · ${orderLabel}` : ""}.</p>
+      </section>
+
+      <section className="client-support-section" aria-labelledby="client-support-faq-title">
+        <h3 id="client-support-faq-title" className="client-support-heading">Réponses rapides</h3>
+        <div className="client-support-faq-list">
+          {CLIENT_SUPPORT_FAQ.map((item) => (
+            <details key={item.question} className="client-support-faq-item">
+              <summary>{item.question}<ChevronDown aria-hidden="true" className="size-4 shrink-0" /></summary>
+              <p>{item.answer}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      <section className="client-support-section" aria-labelledby="client-support-ticket-title">
+        <h3 id="client-support-ticket-title" className="client-support-heading">Signaler un problème</h3>
+        <form className="client-support-form" onSubmit={submitTicket}>
+          <label>
+            Sujet du problème
+            <select value={subject} onChange={(event) => setSubject(event.target.value as (typeof CLIENT_SUPPORT_SUBJECTS)[number])}>
+              {CLIENT_SUPPORT_SUBJECTS.map((item) => <option key={item} value={item}>{item}</option>)}
+            </select>
+          </label>
+          <label>
+            Commande concernée <span>(facultatif)</span>
+            <select value={selectedOrderId} onChange={(event) => { setSelectedOrderId(event.target.value); setSendMessage(""); }}>
+              <option value="">Aucune commande</option>
+              {supportOrders.map((order) => (
+                <option key={order.id} value={order.id}>
+                  {order.id} · {ORDER_STATUS_LABELS[order.rawStatus ?? order.status] ?? order.status}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Expliquez brièvement votre problème
+            <textarea value={description} onChange={(event) => { setDescription(event.target.value); setFormError(""); setSendMessage(""); }} maxLength={500} rows={3} required placeholder="Ex. Mon livreur est en retard depuis…" />
+            <span className="client-support-counter">{description.length}/500</span>
+          </label>
+          {formError && <p role="alert" className="client-support-error">{formError}</p>}
+          {sendMessage && <p role="status" className="client-support-success">{sendMessage}</p>}
+          <button type="submit" className="client-support-submit"><MessageCircle aria-hidden="true" className="size-4" />Envoyer le signalement</button>
+          <p className="client-support-hint">Le signalement est préparé dans WhatsApp; l’envoi final se confirme dans l’application.</p>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function ClientTrack({ store, session, onSupport }: { store: Store; session: Session; onSupport: ((orderId: string) => void) | undefined }) {
   const labels = { bon: "Provisions", repas: "Repas", restaurant: "Restaurant", colis: "Colis", catalogue: "Catalogue", course: "Course" };
   const retry = () => { void session.refresh(); };
   return (
@@ -10248,6 +10729,13 @@ function ClientTrack({ store, session }: { store: Store; session: Session }) {
             <p className="mt-2 rounded-xl bg-accent/30 px-3 py-2 text-sm font-semibold">Code à donner au livreur : {o.deliveryConfirmationCode}</p>
           )}
           <Where o={o} />
+          {onSupport && (["bon", "en_attente", "en_livraison", "annulee"].includes(o.status) || o.rawStatus === "annulee") && (
+            <div className="mt-2 flex justify-end">
+              <button type="button" onClick={() => onSupport(o.id)} className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-border px-3 text-xs font-semibold text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                <LifeBuoy aria-hidden="true" className="size-3.5" />Aide
+              </button>
+            </div>
+          )}
           {o.status === "en_livraison" && o.restaurantStatus !== "livree" && o.driverCode && <CustomerDriverCard order={o} session={session} />}
           <RateOrder o={o} session={session} />
         </div>

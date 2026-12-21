@@ -10,7 +10,16 @@ const Dialog = DialogPrimitive.Root;
 
 const DialogTrigger = DialogPrimitive.Trigger;
 
-const DialogPortal = DialogPrimitive.Portal;
+type DialogPortalProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Portal>;
+
+const DialogPortal = ({ children, ...props }: DialogPortalProps) => (
+  <DialogPrimitive.Portal
+    {...props}
+    container={typeof document === "undefined" ? undefined : document.body}
+  >
+    {children}
+  </DialogPrimitive.Portal>
+);
 
 const DialogClose = DialogPrimitive.Close;
 
