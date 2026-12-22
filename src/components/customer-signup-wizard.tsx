@@ -7,9 +7,7 @@ import {
   CheckCircle2,
   Copy,
   LocateFixed,
-  Mail,
   MapPin,
-  Phone,
   ShoppingBag,
   Wallet,
   type LucideIcon,
@@ -27,6 +25,7 @@ import { ensureCustomerAccount } from "@/lib/access.functions";
 import { saveCustomerDeliveryLocation } from "@/lib/location.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { LegalConsentFields } from "@/components/legal-account-controls";
+import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
 
 const signupPendingKey = "vivis_signup_pending";
@@ -43,6 +42,23 @@ function readSignupLegalPending() {
 }
 
 type SignupStep = "intro" | "form" | "address" | "code";
+type SignupTouchedFields = {
+  familyName?: boolean;
+  givenName?: boolean;
+  phone?: boolean;
+  email?: boolean;
+  password?: boolean;
+  neighborhood?: boolean;
+  landmark?: boolean;
+};
+type SignupFieldErrors = {
+  familyName: string;
+  givenName: string;
+  phone: string;
+  email: string;
+  password: string;
+  legalConsent: string;
+};
 type SignupUser = {
   role: "client";
   name: string;
@@ -121,9 +137,39 @@ export function CustomerSignupWizard({
   const [positionBusy, setPositionBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [profileValidationAttempted, setProfileValidationAttempted] = useState(false);
+  const [addressValidationAttempted, setAddressValidationAttempted] = useState(false);
+  const [touchedFields, setTouchedFields] = useState<SignupTouchedFields>({});
   const [message, setMessage] = useState("");
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
+  const markTouched = (field: keyof SignupTouchedFields) => setTouchedFields((current) => ({ ...current, [field]: true }));
+  const profileFieldErrors: SignupFieldErrors = {
+    familyName: familyName.trim().length < 2 ? "Saisissez au moins 2 caractères pour le nom." : "",
+    givenName: givenName.trim().length < 2 ? "Saisissez au moins 2 caractères pour le prénom." : "",
+    phone: !/^\+225\d{10}$/.test(normalizeIvoryCoastPhone(phone)) ? "Numéro invalide : 10 chiffres requis après +225." : "",
+    email: !authReady && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? "Saisissez une adresse e-mail valide." : "",
+    password: !authReady && password.length < 6 ? "Le mot de passe doit contenir au moins 6 caractères." : "",
+    legalConsent: !legalConsent ? "Acceptez les informations juridiques pour créer votre compte." : "",
+  };
+  const profileIssues: FormValidationIssue[] = [
+    { id: "signup-wizard-family-name", label: "Nom", message: profileFieldErrors.familyName },
+    { id: "signup-wizard-given-name", label: "Prénom", message: profileFieldErrors.givenName },
+    { id: "signup-wizard-phone", label: "Téléphone", message: profileFieldErrors.phone },
+    ...(!authReady ? [
+      { id: "signup-wizard-email", label: "Adresse e-mail", message: profileFieldErrors.email },
+      { id: "signup-wizard-password", label: "Mot de passe", message: profileFieldErrors.password },
+    ] : []),
+    { id: "signup-wizard-legal-consent", label: "Consentement juridique", message: profileFieldErrors.legalConsent },
+  ].filter((issue) => Boolean(issue.message));
+  const addressFieldErrors: { neighborhood: string; landmark: string } = {
+    neighborhood: !neighborhood.trim() ? "Veuillez préciser votre quartier à Korhogo." : "",
+    landmark: !landmark.trim() ? "Ajoutez un point de repère pour faciliter la livraison." : "",
+  };
+  const addressIssues: FormValidationIssue[] = [
+    { id: "signup-wizard-neighborhood", label: "Quartier", message: addressFieldErrors.neighborhood },
+    { id: "signup-wizard-landmark", label: "Point de repère", message: addressFieldErrors.landmark },
+  ].filter((issue) => Boolean(issue.message));
 
   useEffect(() => {
     if (!open) return;
@@ -172,7 +218,8 @@ export function CustomerSignupWizard({
   const continueWithGoogle = async () => {
     if (busy) return;
     if (!legalConsent) {
-      setError("Acceptez les informations juridiques avant de continuer avec Google.");
+      setProfileValidationAttempted(true);
+      focusFirstInvalidField([{ id: "signup-wizard-legal-consent", label: "Consentement juridique", message: profileFieldErrors.legalConsent }]);
       return;
     }
     setError("");
@@ -197,19 +244,12 @@ export function CustomerSignupWizard({
     if (busy) return;
     setError("");
     setMessage("");
-    if (!legalConsent) {
-      setError("Acceptez les informations juridiques pour créer votre compte.");
+    setProfileValidationAttempted(true);
+    if (profileIssues.length > 0) {
+      focusFirstInvalidField(profileIssues);
       return;
     }
     const normalizedPhone = normalizeIvoryCoastPhone(phone);
-    if (!/^\+225\d{10}$/.test(normalizedPhone)) {
-      setError("Saisissez un numéro ivoirien au format +225 07 00 00 00 00.");
-      return;
-    }
-    if (familyName.trim().length < 2 || givenName.trim().length < 2) {
-      setError("Renseignez votre nom et votre prénom.");
-      return;
-    }
 
     const profile = {
       family_name: familyName.trim(),
@@ -315,12 +355,9 @@ export function CustomerSignupWizard({
     event.preventDefault();
     if (busy) return;
     setError("");
-    if (!neighborhood.trim()) {
-      setError("Indiquez votre quartier à Korhogo.");
-      return;
-    }
-    if (!landmark.trim()) {
-      setError("Ajoutez un point de repère pour faciliter la livraison.");
+    setAddressValidationAttempted(true);
+    if (addressIssues.length > 0) {
+      focusFirstInvalidField(addressIssues);
       return;
     }
     setBusy(true);
@@ -491,41 +528,36 @@ export function CustomerSignupWizard({
                 <h2 className="mt-1 text-2xl font-extrabold text-foreground">Créer mon compte</h2>
                 <p className="mt-1 text-sm text-muted-foreground">Vos informations servent à sécuriser vos commandes et vos livraisons.</p>
               </div>
-              <form className="flex flex-1 flex-col gap-3" onSubmit={(event) => void submitProfile(event)}>
+              <form noValidate className="flex flex-1 flex-col gap-3" onSubmit={(event) => void submitProfile(event)}>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="text-sm font-semibold">Nom
-                    <input autoComplete="family-name" required maxLength={40} value={familyName} onChange={(event) => setFamilyName(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
-                  </label>
-                  <label className="text-sm font-semibold">Prénom
-                    <input autoComplete="given-name" required maxLength={40} value={givenName} onChange={(event) => setGivenName(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
-                  </label>
+                  <FormFieldFeedback id="signup-wizard-family-name" label="Nom" required value={familyName} error={profileValidationAttempted || touchedFields.familyName ? profileFieldErrors.familyName : undefined} valid={familyName.trim().length >= 2}>
+                    <input autoComplete="family-name" required maxLength={40} value={familyName} onBlur={() => markTouched("familyName")} onChange={(event) => setFamilyName(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                  </FormFieldFeedback>
+                  <FormFieldFeedback id="signup-wizard-given-name" label="Prénom" required value={givenName} error={profileValidationAttempted || touchedFields.givenName ? profileFieldErrors.givenName : undefined} valid={givenName.trim().length >= 2}>
+                    <input autoComplete="given-name" required maxLength={40} value={givenName} onBlur={() => markTouched("givenName")} onChange={(event) => setGivenName(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                  </FormFieldFeedback>
                 </div>
-                <label className="text-sm font-semibold">Téléphone (+225)
-                  <span className="relative mt-1 block">
-                    <Phone aria-hidden="true" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                    <input autoComplete="tel" type="tel" inputMode="tel" required maxLength={24} placeholder="+225 07 00 00 00 00" value={phone} onChange={(event) => setPhone(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background pl-10 pr-3 font-normal" />
-                  </span>
-                </label>
-                <label className="text-sm font-semibold">Adresse e-mail
-                  <span className="relative mt-1 block">
-                    <Mail aria-hidden="true" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                    <input autoComplete="email" type="email" required readOnly={emailLocked} value={email} onChange={(event) => setEmail(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background pl-10 pr-3 font-normal read-only:bg-muted" />
-                  </span>
-                </label>
+                <FormFieldFeedback id="signup-wizard-phone" label="Téléphone (+225)" required value={phone} error={profileValidationAttempted || touchedFields.phone ? profileFieldErrors.phone : undefined} valid={/^\+225\d{10}$/.test(normalizeIvoryCoastPhone(phone))}>
+                  <input autoComplete="tel" type="tel" inputMode="tel" required maxLength={24} placeholder="+225 07 00 00 00 00" value={phone} onBlur={() => markTouched("phone")} onChange={(event) => setPhone(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                </FormFieldFeedback>
+                <FormFieldFeedback id="signup-wizard-email" label="Adresse e-mail" required={!authReady} value={email} error={!authReady && (profileValidationAttempted || touchedFields.email) ? profileFieldErrors.email : undefined} valid={Boolean(authReady || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))}>
+                  <input autoComplete="email" type="email" required={!authReady} readOnly={emailLocked} value={email} onBlur={() => markTouched("email")} onChange={(event) => setEmail(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal read-only:bg-muted" />
+                </FormFieldFeedback>
                 {!authReady && (
-                  <label className="text-sm font-semibold">Mot de passe
-                    <input autoComplete="new-password" type="password" minLength={6} required value={password} onChange={(event) => setPassword(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
-                  </label>
+                  <FormFieldFeedback id="signup-wizard-password" label="Mot de passe" required value={password} error={profileValidationAttempted || touchedFields.password ? profileFieldErrors.password : undefined} valid={password.length >= 6}>
+                    <input autoComplete="new-password" type="password" minLength={6} required value={password} onBlur={() => markTouched("password")} onChange={(event) => setPassword(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                  </FormFieldFeedback>
                 )}
-                <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} />
+                <LegalConsentFields idPrefix="signup-wizard-legal-consent" accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} error={profileValidationAttempted ? profileFieldErrors.legalConsent : undefined} />
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
                 {message && <p role="status" className="rounded-xl bg-primary/5 p-3 text-sm text-muted-foreground">{message}</p>}
+                {profileValidationAttempted && <FormValidationSummary issues={profileIssues} />}
                 {emailConfirmationPending ? (
                   <Button type="button" variant="outline" disabled={busy} onClick={() => void checkConfirmedSession()} className="mt-auto min-h-11 w-full">
                     J’ai confirmé mon e-mail
                   </Button>
                 ) : (
-                  <Button type="submit" disabled={busy || !legalConsent} className="mt-auto min-h-11 w-full">
+                  <Button type="submit" disabled={busy} className="mt-auto min-h-11 w-full">
                     {busy ? "Veuillez patienter…" : "Continuer"}
                   </Button>
                 )}
@@ -533,7 +565,7 @@ export function CustomerSignupWizard({
               {!authReady && !emailConfirmationPending && (
                 <>
                   <div className="my-4 flex items-center gap-3 text-xs text-muted-foreground"><span className="h-px flex-1 bg-border" />ou<span className="h-px flex-1 bg-border" /></div>
-                  <Button type="button" variant="outline" disabled={busy || !legalConsent} onClick={() => void continueWithGoogle()} className="min-h-11 w-full">
+                  <Button type="button" variant="outline" disabled={busy} onClick={() => void continueWithGoogle()} className="min-h-11 w-full">
                     <GoogleMark /> Continuer avec Google
                   </Button>
                 </>
@@ -551,26 +583,24 @@ export function CustomerSignupWizard({
                 <h2 className="mt-1 text-2xl font-extrabold text-foreground">Votre adresse à Korhogo</h2>
                 <p className="mt-1 text-sm text-muted-foreground">Votre quartier et votre repère aideront le livreur à vous trouver rapidement.</p>
               </div>
-              <form className="flex flex-1 flex-col gap-4" onSubmit={(event) => void submitAddress(event)}>
+              <form noValidate className="flex flex-1 flex-col gap-4" onSubmit={(event) => void submitAddress(event)}>
                 <Button type="button" variant="outline" disabled={positionBusy} onClick={useCurrentPosition} className="min-h-12 w-full justify-center rounded-2xl border-primary/30 bg-primary/5 text-primary hover:bg-primary/10">
                   <LocateFixed className="size-4" />
                   {positionBusy ? "Localisation en cours…" : position ? "Position GPS ajoutée" : "Utiliser ma position actuelle"}
                 </Button>
                 {positionMessage && <p role="status" className="text-sm text-muted-foreground">{positionMessage}</p>}
-                <label className="text-sm font-semibold">Quartier
-                  <span className="relative mt-1 block">
-                    <MapPin aria-hidden="true" className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-                    <input autoComplete="address-level3" required maxLength={80} placeholder="Ex. Koko, Commerce, Résidentiel 1" value={neighborhood} onChange={(event) => setNeighborhood(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background pl-10 pr-3 font-normal" />
-                  </span>
-                </label>
-                <label className="text-sm font-semibold">Point de repère
-                  <input required maxLength={100} placeholder="Ex. en face de la pharmacie" value={landmark} onChange={(event) => setLandmark(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
-                </label>
-                <label className="text-sm font-semibold">Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
-                  <input maxLength={120} placeholder="Ex. BP 412 Korhogo" value={postalAddress} onChange={(event) => setPostalAddress(event.target.value)} className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
-                </label>
+                <FormFieldFeedback id="signup-wizard-neighborhood" label="Quartier" required value={neighborhood} error={addressValidationAttempted || touchedFields.neighborhood ? addressFieldErrors.neighborhood : undefined} valid={Boolean(neighborhood.trim())}>
+                  <input autoComplete="address-level3" required maxLength={80} placeholder="Ex. Koko, Commerce, Résidentiel 1" value={neighborhood} onBlur={() => markTouched("neighborhood")} onChange={(event) => setNeighborhood(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                </FormFieldFeedback>
+                <FormFieldFeedback id="signup-wizard-landmark" label="Point de repère" required value={landmark} error={addressValidationAttempted || touchedFields.landmark ? addressFieldErrors.landmark : undefined} valid={Boolean(landmark.trim())}>
+                  <input required maxLength={100} placeholder="Ex. en face de la pharmacie" value={landmark} onBlur={() => markTouched("landmark")} onChange={(event) => setLandmark(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                </FormFieldFeedback>
+                <FormFieldFeedback id="signup-wizard-postal-address" label={<>Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span></>} value={postalAddress}>
+                  <input maxLength={120} placeholder="Ex. BP 412 Korhogo" value={postalAddress} onChange={(event) => setPostalAddress(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                </FormFieldFeedback>
                 {position && <p className="rounded-xl bg-muted px-3 py-2 text-xs text-muted-foreground">Coordonnées GPS enregistrées pour aider à la livraison.</p>}
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+                {addressValidationAttempted && <FormValidationSummary issues={addressIssues} />}
                 <div className="mt-auto flex items-center justify-between gap-3 pt-4">
                   <Button type="button" variant="outline" onClick={() => setStep("form")}><ArrowLeft className="size-4" /> Retour</Button>
                   <Button type="submit" disabled={busy}>

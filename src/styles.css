@@ -1538,3 +1538,114 @@ h3 {
     padding: 1.5rem 1.5rem 96px;
   }
 }
+
+.vivis-form-field {
+  min-width: 0;
+}
+
+.vivis-form-label-row {
+  display: flex;
+  min-height: 1.25rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  margin-bottom: .375rem;
+}
+
+.vivis-form-label {
+  min-width: 0;
+  color: var(--text-primary, var(--foreground));
+  font-size: .875rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.vivis-required-badge {
+  flex: none;
+  border: 1px solid rgba(185, 28, 28, .2);
+  border-radius: 999px;
+  background: #fff1f2;
+  padding: .125rem .5rem;
+  color: #991b1b;
+  font-size: .675rem;
+  font-weight: 750;
+  line-height: 1.25rem;
+}
+
+.vivis-form-control-wrap {
+  position: relative;
+}
+
+.vivis-form-control {
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.vivis-form-control[data-validation-state="invalid"] {
+  border-color: #ef4444 !important;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, .15) !important;
+}
+
+.vivis-form-control[data-validation-state="valid"] {
+  border-color: #19944b !important;
+  padding-right: 2.5rem;
+  box-shadow: 0 0 0 2px rgba(25, 148, 75, .11) !important;
+}
+
+.vivis-form-control:focus-visible {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+
+.vivis-valid-check {
+  position: absolute;
+  top: 50%;
+  right: .75rem;
+  width: 1.125rem;
+  height: 1.125rem;
+  transform: translateY(-50%);
+  color: #19944b;
+  pointer-events: none;
+}
+
+.vivis-field-error {
+  margin-top: .375rem;
+  color: #991b1b;
+  font-size: .75rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.vivis-validation-summary {
+  border: 1px solid rgba(239, 68, 68, .42);
+  border-radius: .875rem;
+  background: #fff1f2;
+  padding: .625rem .75rem;
+  color: #7f1d1d;
+  font-size: .75rem;
+  line-height: 1.45;
+}
+
+.dark .vivis-required-badge,
+[data-theme="night-delivery"] .vivis-required-badge {
+  border-color: rgba(252, 165, 165, .28);
+  background: rgba(127, 29, 29, .32);
+  color: #fecaca;
+}
+
+.dark .vivis-field-error,
+[data-theme="night-delivery"] .vivis-field-error {
+  color: #fca5a5;
+}
+
+.dark .vivis-validation-summary,
+[data-theme="night-delivery"] .vivis-validation-summary {
+  border-color: rgba(248, 113, 113, .5);
+  background: rgba(127, 29, 29, .26);
+  color: #fee2e2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vivis-form-control {
+    transition: none;
+  }
+}

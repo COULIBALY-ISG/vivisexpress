@@ -3,10 +3,20 @@ import { useServerFn } from "@tanstack/react-start";
 import { ensureCustomerAccount } from "@/lib/access.functions";
 import { supabase } from "@/integrations/supabase/client";
 import { LegalConsentFields } from "@/components/legal-account-controls";
+import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
 
 type AccountView = "login" | "signup";
 type AccountMethod = "email" | "phone";
+type AccountFieldErrors = {
+  familyName: string;
+  givenName: string;
+  phone: string;
+  email: string;
+  password: string;
+  otp: string;
+  legalConsent: string;
+};
 type AuthenticatedClient = {
   role: "client";
   name: string;
@@ -71,6 +81,8 @@ export function ClientAccountAuth({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
   const [message, setMessage] = useState("");
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const phoneInputRef = useRef<HTMLInputElement>(null);
@@ -97,7 +109,61 @@ export function ClientAccountAuth({
   const resetFeedback = () => {
     setError("");
     setMessage("");
+    setValidationAttempted(false);
+    setTouchedFields({});
   };
+
+  const markTouched = (field: string) => setTouchedFields((current) => ({ ...current, [field]: true }));
+  const shouldShowFieldError = (field: string) => validationAttempted || touchedFields[field];
+  const emailFieldErrors: AccountFieldErrors = {
+    familyName: !familyName.trim() ? "Saisissez votre nom." : "",
+    givenName: !givenName.trim() ? "Saisissez votre prénom." : "",
+    phone: !isValidInternationalPhone(phone)
+      ? "Numéro invalide : vérifiez l’indicatif et les chiffres après +225."
+      : "",
+    email: !email.trim()
+      ? "Saisissez votre adresse e-mail."
+      : !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())
+        ? "Saisissez une adresse e-mail valide."
+        : "",
+    password: !password
+      ? "Saisissez votre mot de passe."
+      : password.length < 6
+        ? "Le mot de passe doit contenir au moins 6 caractères."
+        : "",
+    otp: "",
+    legalConsent: !legalConsent ? "Acceptez les informations juridiques pour créer votre compte." : "",
+  };
+  const emailIssues: FormValidationIssue[] = [
+    ...(view === "signup" ? [
+      { id: "account-family-name", label: "Nom", message: emailFieldErrors.familyName },
+      { id: "account-given-name", label: "Prénom", message: emailFieldErrors.givenName },
+      { id: "account-phone", label: "Téléphone", message: emailFieldErrors.phone },
+      { id: "account-legal-consent", label: "Consentement juridique", message: emailFieldErrors.legalConsent },
+    ] : []),
+    { id: "account-email", label: "Adresse e-mail", message: emailFieldErrors.email },
+    { id: "account-password", label: "Mot de passe", message: emailFieldErrors.password },
+  ].filter((issue) => Boolean(issue.message));
+  const phoneFieldErrors: AccountFieldErrors = {
+    familyName: !familyName.trim() ? "Saisissez votre nom." : "",
+    givenName: !givenName.trim() ? "Saisissez votre prénom." : "",
+    email: "",
+    password: "",
+    phone: !isValidInternationalPhone(phone)
+      ? "Numéro invalide : vérifiez l’indicatif et les chiffres après +225."
+      : "",
+    otp: !otp.trim() ? "Saisissez le code reçu par SMS." : "",
+    legalConsent: !legalConsent ? "Acceptez les informations juridiques pour créer votre compte." : "",
+  };
+  const phoneIssues: FormValidationIssue[] = [
+    ...(view === "signup" && !otpSent ? [
+      { id: "account-family-name", label: "Nom", message: phoneFieldErrors.familyName },
+      { id: "account-given-name", label: "Prénom", message: phoneFieldErrors.givenName },
+      { id: "account-legal-consent", label: "Consentement juridique", message: phoneFieldErrors.legalConsent },
+    ] : []),
+    { id: "account-phone", label: "Téléphone", message: phoneFieldErrors.phone },
+    ...(otpSent ? [{ id: "account-otp", label: "Code SMS", message: phoneFieldErrors.otp }] : []),
+  ].filter((issue) => Boolean(issue.message));
 
   const completeSignIn = async (
     accessToken: string,
@@ -114,12 +180,10 @@ export function ClientAccountAuth({
     event.preventDefault();
     if (busy || cooldownSeconds > 0) return;
     resetFeedback();
-    if (view === "signup" && !legalConsent) {
-      setError("Acceptez les informations juridiques pour créer votre compte.");
-      return;
-    }
-    if (view === "signup" && !isValidInternationalPhone(phone)) {
-      setError("Saisissez un téléphone au format international, par exemple +225 07 00 00 00 00.");
+    setValidationAttempted(true);
+    const issues = view === "signup" ? emailIssues : emailIssues.filter((issue) => issue.id === "account-email" || issue.id === "account-password");
+    if (issues.length > 0) {
+      focusFirstInvalidField(issues);
       return;
     }
 
@@ -202,12 +266,10 @@ export function ClientAccountAuth({
     event.preventDefault();
     if (busy || cooldownSeconds > 0) return;
     resetFeedback();
-    if (view === "signup" && !otpSent && !legalConsent) {
-      setError("Acceptez les informations juridiques avant de demander le code de vérification.");
-      return;
-    }
-    if (!isValidInternationalPhone(phone)) {
-      setError("Saisissez un téléphone au format international, par exemple +225 07 00 00 00 00.");
+    setValidationAttempted(true);
+    const issues = phoneIssues;
+    if (issues.length > 0) {
+      focusFirstInvalidField(issues);
       return;
     }
 
@@ -324,33 +386,32 @@ export function ClientAccountAuth({
       </p>
 
       {method === "email" ? (
-        <form className="mt-5 space-y-3" onSubmit={submitEmail}>
+        <form noValidate className="mt-5 space-y-3" onSubmit={submitEmail}>
           {view === "signup" && (
             <>
-              <label className="block space-y-1 text-sm font-medium">
-                Nom
+              <FormFieldFeedback id="account-family-name" label="Nom" required value={familyName} error={shouldShowFieldError("familyName") ? emailFieldErrors.familyName : undefined} valid={Boolean(familyName.trim())}>
                 <input
                   autoComplete="family-name"
                   required
                   maxLength={40}
                   value={familyName}
                   onChange={(event) => setFamilyName(event.target.value)}
+                  onBlur={() => markTouched("familyName")}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
-              </label>
-              <label className="block space-y-1 text-sm font-medium">
-                Prénom
+              </FormFieldFeedback>
+              <FormFieldFeedback id="account-given-name" label="Prénom" required value={givenName} error={shouldShowFieldError("givenName") ? emailFieldErrors.givenName : undefined} valid={Boolean(givenName.trim())}>
                 <input
                   autoComplete="given-name"
                   required
                   maxLength={40}
                   value={givenName}
                   onChange={(event) => setGivenName(event.target.value)}
+                  onBlur={() => markTouched("givenName")}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
-              </label>
-              <label className="block space-y-1 text-sm font-medium">
-                Téléphone
+              </FormFieldFeedback>
+              <FormFieldFeedback id="account-phone" label="Téléphone" required value={phone} error={shouldShowFieldError("phone") ? emailFieldErrors.phone : undefined} valid={isValidInternationalPhone(phone)}>
                 <input
                   autoComplete="tel"
                   type="tel"
@@ -359,11 +420,11 @@ export function ClientAccountAuth({
                   required
                   value={phone}
                   onChange={(event) => setPhone(event.target.value)}
+                  onBlur={() => markTouched("phone")}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
-              </label>
-              <label className="block space-y-1 text-sm font-medium">
-                Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
+              </FormFieldFeedback>
+              <FormFieldFeedback id="account-postal-address" label={<>Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span></>} value={postalAddress}>
                 <input
                   autoComplete="street-address"
                   maxLength={120}
@@ -372,11 +433,10 @@ export function ClientAccountAuth({
                   onChange={(event) => setPostalAddress(event.target.value)}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
-              </label>
+              </FormFieldFeedback>
             </>
           )}
-          <label className="block space-y-1 text-sm font-medium">
-            Adresse e-mail
+          <FormFieldFeedback id="account-email" label="Adresse e-mail" required value={email} error={shouldShowFieldError("email") ? emailFieldErrors.email : undefined} valid={Boolean(email.trim() && !emailFieldErrors.email)}>
             <input
               autoComplete="email"
               type="email"
@@ -384,11 +444,11 @@ export function ClientAccountAuth({
               ref={emailInputRef}
               value={email}
               onChange={(event) => setEmail(event.target.value)}
+              onBlur={() => markTouched("email")}
               className="min-h-11 w-full rounded-xl border bg-background px-3 text-base"
             />
-          </label>
-          <label className="block space-y-1 text-sm font-medium">
-            Mot de passe
+          </FormFieldFeedback>
+          <FormFieldFeedback id="account-password" label="Mot de passe" required value={password} error={shouldShowFieldError("password") ? emailFieldErrors.password : undefined} valid={Boolean(password && password.length >= 6)}>
             <input
               autoComplete={view === "signup" ? "new-password" : "current-password"}
               type="password"
@@ -397,15 +457,17 @@ export function ClientAccountAuth({
               required
               value={password}
               onChange={(event) => setPassword(event.target.value)}
+              onBlur={() => markTouched("password")}
               className="min-h-11 w-full rounded-xl border bg-background px-3 text-base"
             />
-          </label>
+          </FormFieldFeedback>
           {view === "signup" && (
-            <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} />
+            <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} error={shouldShowFieldError("legalConsent") ? emailFieldErrors.legalConsent : undefined} />
           )}
+          {(validationAttempted || Object.values(touchedFields).some(Boolean)) && <FormValidationSummary issues={view === "signup" ? emailIssues : emailIssues.filter((issue) => issue.id === "account-email" || issue.id === "account-password")} />}
           <button
             type="submit"
-            disabled={busy || cooldownSeconds > 0 || (view === "signup" && !legalConsent)}
+            disabled={busy || cooldownSeconds > 0}
             className="min-h-11 w-full rounded-xl bg-primary px-4 font-bold text-primary-foreground disabled:opacity-60"
           >
             {busy
@@ -418,33 +480,32 @@ export function ClientAccountAuth({
           </button>
         </form>
       ) : (
-        <form className="mt-5 space-y-3" onSubmit={submitPhone}>
+        <form noValidate className="mt-5 space-y-3" onSubmit={submitPhone}>
           {view === "signup" && !otpSent && (
             <>
-              <label className="block space-y-1 text-sm font-medium">
-                Nom
+              <FormFieldFeedback id="account-family-name" label="Nom" required value={familyName} error={shouldShowFieldError("familyName") ? phoneFieldErrors.familyName : undefined} valid={Boolean(familyName.trim())}>
                 <input
                   autoComplete="family-name"
                   required
                   maxLength={40}
                   value={familyName}
                   onChange={(event) => setFamilyName(event.target.value)}
+                  onBlur={() => markTouched("familyName")}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
-              </label>
-              <label className="block space-y-1 text-sm font-medium">
-                Prénom
+              </FormFieldFeedback>
+              <FormFieldFeedback id="account-given-name" label="Prénom" required value={givenName} error={shouldShowFieldError("givenName") ? phoneFieldErrors.givenName : undefined} valid={Boolean(givenName.trim())}>
                 <input
                   autoComplete="given-name"
                   required
                   maxLength={40}
                   value={givenName}
                   onChange={(event) => setGivenName(event.target.value)}
+                  onBlur={() => markTouched("givenName")}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
-              </label>
-              <label className="block space-y-1 text-sm font-medium">
-                Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
+              </FormFieldFeedback>
+              <FormFieldFeedback id="account-postal-address" label={<>Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span></>} value={postalAddress}>
                 <input
                   autoComplete="street-address"
                   maxLength={120}
@@ -453,11 +514,10 @@ export function ClientAccountAuth({
                   onChange={(event) => setPostalAddress(event.target.value)}
                   className="min-h-11 w-full rounded-xl border bg-background px-3"
                 />
-              </label>
+              </FormFieldFeedback>
             </>
           )}
-          <label className="block space-y-1 text-sm font-medium">
-            Téléphone
+          <FormFieldFeedback id="account-phone" label="Téléphone" required value={phone} error={shouldShowFieldError("phone") ? phoneFieldErrors.phone : undefined} valid={isValidInternationalPhone(phone)}>
             <input
               ref={phoneInputRef}
               autoComplete="tel"
@@ -468,12 +528,12 @@ export function ClientAccountAuth({
               readOnly={otpSent}
               value={phone}
               onChange={(event) => setPhone(event.target.value)}
+              onBlur={() => markTouched("phone")}
               className="min-h-11 w-full rounded-xl border bg-background px-3 text-base read-only:bg-muted"
             />
-          </label>
+          </FormFieldFeedback>
           {otpSent && (
-            <label className="block space-y-1 text-sm font-medium">
-              Code reçu par SMS
+            <FormFieldFeedback id="account-otp" label="Code reçu par SMS" required value={otp} error={shouldShowFieldError("otp") ? phoneFieldErrors.otp : undefined} valid={Boolean(otp.trim())}>
               <input
                 autoComplete="one-time-code"
                 inputMode="numeric"
@@ -482,16 +542,18 @@ export function ClientAccountAuth({
                 required
                 value={otp}
                 onChange={(event) => setOtp(event.target.value)}
+                onBlur={() => markTouched("otp")}
                 className="min-h-11 w-full rounded-xl border bg-background px-3 tracking-widest"
               />
-            </label>
+            </FormFieldFeedback>
           )}
           {view === "signup" && !otpSent && (
-            <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} />
+            <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} error={shouldShowFieldError("legalConsent") ? phoneFieldErrors.legalConsent : undefined} />
           )}
+          {(validationAttempted || Object.values(touchedFields).some(Boolean)) && <FormValidationSummary issues={phoneIssues} />}
           <button
             type="submit"
-            disabled={busy || cooldownSeconds > 0 || (view === "signup" && !otpSent && !legalConsent)}
+            disabled={busy || cooldownSeconds > 0}
             className="min-h-11 w-full rounded-xl bg-primary px-4 font-bold text-primary-foreground disabled:opacity-60"
           >
             {busy

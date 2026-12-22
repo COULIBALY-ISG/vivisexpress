@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { addProduct, saveStock } from "@/lib/inventory.functions";
 import { fcfa, type Depot, type Product } from "@/lib/vivis";
 import { AccordionSection } from "@/components/accordion-section";
+import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 
 export function Inventory({ products, depots, code, only, loading, error, refresh }: { products: Product[]; depots: Depot[]; code: string; only?: string | undefined; loading: boolean; error: string; refresh: () => Promise<void> }) {
   const add = useServerFn(addProduct);
@@ -17,6 +18,15 @@ export function Inventory({ products, depots, code, only, loading, error, refres
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [failure, setFailure] = useState("");
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [touchedFields, setTouchedFields] = useState<{ name?: boolean; price?: boolean; unit?: boolean }>({});
+  const productIssues: FormValidationIssue[] = [
+    ...(!name.trim() ? [{ id: "inventory-product-name", label: "Nom du produit", message: "Saisissez le nom du produit." }] : []),
+    ...(!price.trim() || !Number.isFinite(Number(price)) || Number(price) < 0 ? [{ id: "inventory-product-price", label: "Prix", message: "Saisissez un prix valide, égal ou supérieur à 0 F CFA." }] : []),
+    ...(!unit.trim() ? [{ id: "inventory-product-unit", label: "Unité", message: "Précisez l’unité de vente." }] : []),
+  ];
+  const productIssueFor = (id: string) => productIssues.find((issue) => issue.id === id);
+  const showProductIssue = (field: keyof typeof touchedFields) => validationAttempted || Boolean(touchedFields[field]);
   const run = async (key: string, action: () => Promise<unknown>, success: string) => {
     setBusy(key); setFailure(""); setMessage("");
     try { await action(); await refresh(); setMessage(success); return true; }
@@ -30,16 +40,28 @@ export function Inventory({ products, depots, code, only, loading, error, refres
     {(failure || error) && <p role="alert" className="text-sm text-destructive">{failure || error}</p>}
     {error && <Button variant="outline" onClick={() => void refresh().catch(() => {})}>Réessayer</Button>}
     {message && <p role="status" className="text-sm text-primary">{message}</p>}
-    {open && <form className="space-y-3 border-b pb-4" onSubmit={async (e) => {
+    {open && <form noValidate className="space-y-3 border-b pb-4" onSubmit={async (e) => {
       e.preventDefault();
+      setValidationAttempted(true);
+      if (productIssues.length > 0) {
+        focusFirstInvalidField(productIssues);
+        return;
+      }
       const ok = await run("product", () => add({ data: { code, name, price: Number(price), unit } }), "Produit ajouté.");
-      if (ok) { setName(""); setPrice(""); setUnit(""); setOpen(false); }
+      if (ok) { setName(""); setPrice(""); setUnit(""); setTouchedFields({}); setValidationAttempted(false); setOpen(false); }
     }}>
-      <label className="block text-sm">Nom du produit<input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} className={input} /></label>
+      <FormFieldFeedback id="inventory-product-name" label="Nom du produit" required value={name} error={showProductIssue("name") ? productIssueFor("inventory-product-name")?.message : undefined} valid={Boolean(name.trim())}>
+        <input required maxLength={80} value={name} onBlur={() => setTouchedFields((current) => ({ ...current, name: true }))} onChange={(e) => setName(e.target.value)} className={input} />
+      </FormFieldFeedback>
       <div className="grid grid-cols-2 gap-3">
-        <label className="block text-sm">Prix (F CFA)<input required type="number" min={0} max={100000000} step={1} value={price} onChange={(e) => setPrice(e.target.value)} className={input} /></label>
-        <label className="block text-sm">Unité<input required maxLength={40} placeholder="sac, pack, casier…" value={unit} onChange={(e) => setUnit(e.target.value)} className={input} /></label>
+        <FormFieldFeedback id="inventory-product-price" label="Prix (F CFA)" required value={price} error={showProductIssue("price") ? productIssueFor("inventory-product-price")?.message : undefined} valid={Boolean(price.trim()) && Number.isFinite(Number(price)) && Number(price) >= 0}>
+          <input required type="number" min={0} max={100000000} step={1} value={price} onBlur={() => setTouchedFields((current) => ({ ...current, price: true }))} onChange={(e) => setPrice(e.target.value)} className={input} />
+        </FormFieldFeedback>
+        <FormFieldFeedback id="inventory-product-unit" label="Unité" required value={unit} error={showProductIssue("unit") ? productIssueFor("inventory-product-unit")?.message : undefined} valid={Boolean(unit.trim())}>
+          <input required maxLength={40} placeholder="sac, pack, casier…" value={unit} onBlur={() => setTouchedFields((current) => ({ ...current, unit: true }))} onChange={(e) => setUnit(e.target.value)} className={input} />
+        </FormFieldFeedback>
       </div>
+      {validationAttempted && <FormValidationSummary issues={productIssues} />}
       <div className="flex gap-2"><Button type="submit" disabled={!!busy}><Save />{busy === "product" ? "Enregistrement…" : "Ajouter le produit"}</Button><Button type="button" variant="ghost" onClick={() => setOpen(false)}><X />Annuler</Button></div>
     </form>}
     {!loading && !error && depots.filter((depot) => !only || depot.id === only).map((depot) => <AccordionSection key={depot.id} title={depot.name} className="border-t pt-3" headerClassName="text-sm" contentClassName="pt-2">

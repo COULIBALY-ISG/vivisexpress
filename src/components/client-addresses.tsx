@@ -7,8 +7,10 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { DELIVERY_ZONES } from "@/lib/delivery-pricing";
 import { deleteClientAddress, listClientAddresses, saveClientAddress, setDefaultClientAddress, type ClientAddress } from "@/lib/client-addresses.functions";
 import { listActiveDeliveryNeighborhoods } from "@/lib/admin-operations.functions";
+import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 
 type AddressIconType = ClientAddress["iconType"];
+type AddressTouchedFields = { label?: boolean; neighborhood?: boolean; landmark?: boolean };
 const ADDRESS_TYPES: { value: AddressIconType; label: string; icon: typeof Home }[] = [
   { value: "home", label: "Maison", icon: Home },
   { value: "work", label: "Bureau", icon: Briefcase },
@@ -40,6 +42,8 @@ export function ClientAddresses({ code }: { code: string }) {
   const [isDefault, setIsDefault] = useState(false);
   const [gpsMessage, setGpsMessage] = useState("");
   const [formError, setFormError] = useState("");
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [touchedFields, setTouchedFields] = useState<AddressTouchedFields>({});
   const [saving, setSaving] = useState(false);
 
   const refresh = async () => {
@@ -85,6 +89,8 @@ export function ClientAddresses({ code }: { code: string }) {
     setIsDefault(addresses.length === 0);
     setGpsMessage("");
     setFormError("");
+    setValidationAttempted(false);
+    setTouchedFields({});
     setFormOpen(true);
   };
 
@@ -98,21 +104,21 @@ export function ClientAddresses({ code }: { code: string }) {
     setIsDefault(address.isDefault);
     setGpsMessage("");
     setFormError("");
+    setValidationAttempted(false);
+    setTouchedFields({});
     setFormOpen(true);
   };
 
   const save = async () => {
     setFormError("");
-    if (!neighborhood.trim()) {
-      setFormError("Choisissez votre quartier.");
-      return;
-    }
-    if (!landmark.trim()) {
-      setFormError("Indiquez un point de repère précis.");
-      return;
-    }
-    if (iconType === "other" && !label.trim()) {
-      setFormError("Donnez un nom à cette adresse.");
+    setValidationAttempted(true);
+    const issues: FormValidationIssue[] = [
+      ...(iconType === "other" && !label.trim() ? [{ id: "client-address-label", label: "Nom de l’adresse", message: "Donnez un nom à cette adresse." }] : []),
+      ...(!neighborhood.trim() ? [{ id: "client-address-neighborhood", label: "Quartier", message: "Choisissez votre quartier." }] : []),
+      ...(!landmark.trim() ? [{ id: "client-address-landmark", label: "Point de repère", message: "Indiquez un point de repère précis." }] : []),
+    ];
+    if (issues.length > 0) {
+      focusFirstInvalidField(issues);
       return;
     }
     setSaving(true);
@@ -240,9 +246,9 @@ export function ClientAddresses({ code }: { code: string }) {
                 })}
               </div>
             </fieldset>
-            {iconType === "other" && <label className="block space-y-1.5 text-sm font-semibold">Nom de l’adresse<input autoFocus value={label} onChange={(event) => setLabel(event.target.value)} maxLength={60} placeholder="Ex. École, Famille" className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" /></label>}
-            <label className="block space-y-1.5 text-sm font-semibold">Quartier<select value={neighborhood} onChange={(event) => setNeighborhood(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal"><option value="">Choisissez votre quartier</option>{neighborhoodOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></label>
-            <label className="block space-y-1.5 text-sm font-semibold">Point de repère précis<input value={landmark} onChange={(event) => setLandmark(event.target.value)} required maxLength={180} placeholder="Ex. en face de la boulangerie, portail vert…" className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" /></label>
+            {iconType === "other" && <FormFieldFeedback id="client-address-label" label="Nom de l’adresse" required value={label} error={validationAttempted || touchedFields.label ? (!label.trim() ? "Donnez un nom à cette adresse." : undefined) : undefined} valid={Boolean(label.trim())}><input autoFocus value={label} onBlur={() => setTouchedFields((current) => ({ ...current, label: true }))} onChange={(event) => setLabel(event.target.value)} maxLength={60} placeholder="Ex. École, Famille" className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" /></FormFieldFeedback>}
+            <FormFieldFeedback id="client-address-neighborhood" label="Quartier" required value={neighborhood} error={validationAttempted || touchedFields.neighborhood ? (!neighborhood.trim() ? "Choisissez votre quartier." : undefined) : undefined} valid={Boolean(neighborhood.trim())}><select required value={neighborhood} onBlur={() => setTouchedFields((current) => ({ ...current, neighborhood: true }))} onChange={(event) => setNeighborhood(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal"><option value="">Choisissez votre quartier</option>{neighborhoodOptions.map((option) => <option key={option} value={option}>{option}</option>)}</select></FormFieldFeedback>
+            <FormFieldFeedback id="client-address-landmark" label="Point de repère précis" required value={landmark} error={validationAttempted || touchedFields.landmark ? (!landmark.trim() ? "Indiquez un point de repère précis." : undefined) : undefined} valid={Boolean(landmark.trim())}><input value={landmark} onBlur={() => setTouchedFields((current) => ({ ...current, landmark: true }))} onChange={(event) => setLandmark(event.target.value)} required maxLength={180} placeholder="Ex. en face de la boulangerie, portail vert…" className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" /></FormFieldFeedback>
             <div className="space-y-2">
               <Button type="button" variant="outline" className="min-h-11 w-full" onClick={useCurrentPosition}><Navigation className="size-4" />Enregistrer ma position GPS actuelle</Button>
               {gpsMessage && <p role="status" className="text-xs text-muted-foreground">{gpsMessage}</p>}
@@ -250,6 +256,11 @@ export function ClientAddresses({ code }: { code: string }) {
             </div>
             <label className="flex min-h-11 items-center gap-3 rounded-xl border px-3 py-2 text-sm font-medium"><input type="checkbox" checked={isDefault} onChange={(event) => setIsDefault(event.target.checked)} className="size-4 accent-primary" />Définir comme adresse par défaut</label>
             {formError && <p role="alert" className="rounded-xl bg-destructive/10 p-3 text-sm text-destructive">{formError}</p>}
+            {validationAttempted && <FormValidationSummary issues={[
+              ...(iconType === "other" && !label.trim() ? [{ id: "client-address-label", label: "Nom de l’adresse" }] : []),
+              ...(!neighborhood.trim() ? [{ id: "client-address-neighborhood", label: "Quartier" }] : []),
+              ...(!landmark.trim() ? [{ id: "client-address-landmark", label: "Point de repère" }] : []),
+            ]} />}
             <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end"><Button type="button" variant="outline" onClick={() => setFormOpen(false)}>Annuler</Button><Button type="button" disabled={saving} onClick={() => void save()}>{saving ? "Enregistrement…" : "Enregistrer l’adresse"}</Button></div>
           </div>
         </DialogContent>

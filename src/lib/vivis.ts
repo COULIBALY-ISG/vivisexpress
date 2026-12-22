@@ -185,6 +185,8 @@ export type Order = {
   driverSharePercent?: number | null;
   pickupAddress?: string | null;
   pickupContact?: string | null;
+  parcelDirection?: "send" | "receive" | null;
+  pickupScheduledAt?: string | null;
   deliveryContact?: string | null;
   paymentMode?: PaymentTiming | null;
   paymentMethod?: PaymentMethod | null;

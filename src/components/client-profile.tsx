@@ -8,6 +8,7 @@ import {
   saveCustomerProfile,
   saveCustomerProfilePhoto,
 } from "@/lib/customer-profile.functions";
+import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary } from "@/components/form-feedback";
 
 type CustomerProfile = {
   name: string;
@@ -85,6 +86,8 @@ export function ClientProfilePage({
   const [savingPhoto, setSavingPhoto] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const [error, setError] = useState("");
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [nameTouched, setNameTouched] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -107,7 +110,12 @@ export function ClientProfilePage({
 
   const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (saving || name.trim().length < 2) return;
+    if (saving) return;
+    setValidationAttempted(true);
+    if (name.trim().length < 2) {
+      focusFirstInvalidField([{ id: "client-profile-name", label: "Nom affiché", message: "Saisissez au moins 2 caractères." }]);
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -214,33 +222,30 @@ export function ClientProfilePage({
             </Button>
           </div>
 
-          <form onSubmit={(event) => void submit(event)} className="space-y-4">
-            <label className="block text-sm font-semibold">
-              Nom affiché
+          <form noValidate onSubmit={(event) => void submit(event)} className="space-y-4">
+            <FormFieldFeedback id="client-profile-name" label="Nom affiché" required value={name} error={validationAttempted || nameTouched ? (name.trim().length < 2 ? "Saisissez au moins 2 caractères." : undefined) : undefined} valid={name.trim().length >= 2}>
               <input
                 value={name}
                 onChange={(event) => setName(event.target.value)}
+                onBlur={() => setNameTouched(true)}
                 maxLength={80}
                 minLength={2}
                 required
                 autoComplete="name"
                 className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 py-2.5 font-normal text-foreground"
               />
-            </label>
+            </FormFieldFeedback>
             {profile.email && (
-              <label className="block text-sm font-semibold text-muted-foreground">
-                Adresse e-mail
+              <FormFieldFeedback id="client-profile-email" label="Adresse e-mail" value={profile.email} valid>
                 <input value={profile.email} readOnly className="mt-1 min-h-11 w-full rounded-xl border bg-muted px-3 py-2.5 font-normal text-foreground" />
-              </label>
+              </FormFieldFeedback>
             )}
             {profile.phone && (
-              <label className="block text-sm font-semibold text-muted-foreground">
-                Téléphone de contact
+              <FormFieldFeedback id="client-profile-phone" label="Téléphone de contact" value={profile.phone} valid>
                 <input value={profile.phone} readOnly className="mt-1 min-h-11 w-full rounded-xl border bg-muted px-3 py-2.5 font-normal text-foreground" />
-              </label>
+              </FormFieldFeedback>
             )}
-            <label className="block text-sm font-semibold">
-              Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span>
+            <FormFieldFeedback id="client-profile-postal-address" label={<>Adresse postale <span className="font-normal text-muted-foreground">(facultatif)</span></>} value={postalAddress}>
               <input
                 value={postalAddress}
                 onChange={(event) => setPostalAddress(event.target.value)}
@@ -249,9 +254,10 @@ export function ClientProfilePage({
                 placeholder="Ex. BP 412 Korhogo"
                 className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 py-2.5 font-normal text-foreground"
               />
-            </label>
+            </FormFieldFeedback>
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-            <Button type="submit" disabled={saving || name.trim().length < 2} className="w-full">
+            {validationAttempted && name.trim().length < 2 && <FormValidationSummary issues={[{ id: "client-profile-name", label: "Nom affiché" }]} />}
+            <Button type="submit" disabled={saving} className="w-full">
               {saving ? "Enregistrement…" : "Enregistrer les modifications"}
             </Button>
           </form>

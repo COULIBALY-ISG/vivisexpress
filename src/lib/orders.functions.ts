@@ -403,7 +403,7 @@ export const listOrders = createServerFn({ method: "POST" })
         recentSince = !recentSince || recentSince < midnight ? midnight : recentSince;
       }
       if (recentSince) {
-        q = q.or(`created_at.gte.${recentSince},status.in.(nouvelle,restaurant_recue,acceptee,chauffeur_assigne,retiree,livree,bon)`);
+        q = q.or(`created_at.gte.${recentSince},status.in.(planifiee,nouvelle,restaurant_recue,acceptee,chauffeur_assigne,retiree,livree,bon)`);
       }
     }
     let rows: Awaited<ReturnType<typeof q.range>>["data"];
@@ -1296,6 +1296,8 @@ export const createParcel = createServerFn({ method: "POST" })
     pickupContact: z.string().trim().min(1).max(80),
     deliveryAddress: z.string().trim().min(1).max(200),
     deliveryContact: z.string().trim().min(1).max(80),
+    parcelDirection: z.enum(["send", "receive"]).default("send"),
+    pickupScheduledAt: z.string().datetime().nullable().default(null),
     lat: z.number().min(-90).max(90).nullable().default(null),
     lng: z.number().min(-180).max(180).nullable().default(null),
   }).refine(({ lat, lng }) => (lat === null) === (lng === null), "Coordonnées GPS incomplètes").parse(d))
@@ -1303,6 +1305,9 @@ export const createParcel = createServerFn({ method: "POST" })
     const me = await identify(data.code);
     if (me.role !== "particulier" && me.role !== "client") {
       throw new Error("Réservé aux clients");
+    }
+    if (data.pickupScheduledAt && Date.parse(data.pickupScheduledAt) < Date.now() + 15 * 60_000) {
+      throw new Error("Choisissez une heure de ramassage au moins 15 minutes à l’avance");
     }
     const { data: created, error } = await me.db.rpc("create_customer_parcel_order", {
       _code: me.code,
@@ -1315,6 +1320,8 @@ export const createParcel = createServerFn({ method: "POST" })
       _delivery_contact: data.deliveryContact,
       _lat: data.lat,
       _lng: data.lng,
+      _parcel_direction: data.parcelDirection,
+      _pickup_scheduled_at: data.pickupScheduledAt,
     });
     if (error || !created || typeof created !== "object" || Array.isArray(created)) {
       throw new Error(error?.message ?? "Impossible d'envoyer la demande de livraison");

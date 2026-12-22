@@ -1078,6 +1078,7 @@ export type Database = {
           mode: string;
           motif_annulation: string | null;
           paid_at: string | null;
+          parcel_direction: string | null;
           paiement_mode: string;
           paiement_statut: string;
           payment_method: string | null;
@@ -1085,6 +1086,7 @@ export type Database = {
           payment_reference: string | null;
           pickup_address: string | null;
           pickup_contact: string | null;
+          pickup_scheduled_at: string | null;
           rated_at: string | null;
           rating: number | null;
           ref: string;
@@ -1149,6 +1151,7 @@ export type Database = {
           mode?: string;
           motif_annulation?: string | null;
           paid_at?: string | null;
+          parcel_direction?: string | null;
           paiement_mode?: string;
           paiement_statut?: string;
           payment_method?: string | null;
@@ -1156,6 +1159,7 @@ export type Database = {
           payment_reference?: string | null;
           pickup_address?: string | null;
           pickup_contact?: string | null;
+          pickup_scheduled_at?: string | null;
           rated_at?: string | null;
           rating?: number | null;
           ref: string;
@@ -1219,6 +1223,7 @@ export type Database = {
           mode?: string;
           motif_annulation?: string | null;
           paid_at?: string | null;
+          parcel_direction?: string | null;
           paiement_mode?: string;
           paiement_statut?: string;
           payment_method?: string | null;
@@ -1226,6 +1231,7 @@ export type Database = {
           payment_reference?: string | null;
           pickup_address?: string | null;
           pickup_contact?: string | null;
+          pickup_scheduled_at?: string | null;
           rated_at?: string | null;
           rating?: number | null;
           ref?: string;
@@ -2007,11 +2013,17 @@ export type Database = {
           _fee: number;
           _lat: number | null;
           _lng: number | null;
+          _parcel_direction: string;
           _pickup_address: string;
           _pickup_contact: string;
+          _pickup_scheduled_at: string | null;
           _request_key: string;
         };
         Returns: Json;
+      };
+      activate_scheduled_parcel_orders: {
+        Args: Record<PropertyKey, never>;
+        Returns: number;
       };
       assign_order_to_driver: {
         Args: { _driver_code: string; _order_id: string };

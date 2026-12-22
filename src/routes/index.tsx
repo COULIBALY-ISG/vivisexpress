@@ -72,6 +72,7 @@ import { PublicServices } from "@/components/public-services";
 import { StartupSplash } from "@/components/startup-splash";
 import { AccordionGroup, AccordionSection, ManagementMenuGrid, type ManagementMenuTone } from "@/components/accordion-section";
 import { ClientAccountAuth } from "@/components/client-account-auth";
+import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 import { SavedAccountsPanel } from "@/components/saved-accounts-panel";
 import { ClientProfilePage } from "@/components/client-profile";
 import { ClientAddresses } from "@/components/client-addresses";
@@ -148,7 +149,7 @@ import { supabase } from "@/integrations/supabase/client";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { restaurantCategoryLabel } from "@/lib/restaurant-categories";
 import { BUSINESS_CATEGORIES, businessCategoryLabel, businessSpecialtyLabel, businessSpecialtyPlaceholder, type BusinessCategoryId, type BusinessSpecialtyId } from "@/lib/business-categories";
-import { Bell, BarChart3, Bike, Boxes, CakeSlice, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LifeBuoy, LogOut, MapPin, MessageCircle, Package, Phone, Pizza, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, ShoppingCart, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
+import { Bell, BarChart3, Bike, Boxes, CakeSlice, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LifeBuoy, LogOut, MapPin, MessageCircle, Package, Phone, Pizza, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, ShoppingCart, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
   orderTotal, paymentDescription, splitFee, splitOrderFee,
@@ -1253,6 +1254,8 @@ function RestaurantBrowse({
   const [cart, setCart] = useState<Record<string, number>>({});
   const [cartRestaurantId, setCartRestaurantId] = useState<string | null>(null);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [checkoutAttempted, setCheckoutAttempted] = useState(false);
+  const [checkoutTouched, setCheckoutTouched] = useState<Record<string, boolean>>({});
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string[]>>({});
   const [dishDetailsOpenId, setDishDetailsOpenId] = useState<string | null>(null);
   const [pendingCartNavigation, setPendingCartNavigation] = useState<PendingCartNavigation | null>(null);
@@ -1268,7 +1271,7 @@ function RestaurantBrowse({
   const [position, setPosition] = useState<{ lat: number; lng: number } | null>(null);
   const [positionMessage, setPositionMessage] = useState("");
   const [paymentTiming, setPaymentTiming] = useState<PaymentTiming>("livraison");
-  const [deliveryPaymentMethod, setDeliveryPaymentMethod] = useState<PaymentMethod>("especes");
+  const [deliveryPaymentMethod, setDeliveryPaymentMethod] = useState<PaymentMethod | null>(null);
   const [paymentReference, setPaymentReference] = useState("");
   const [deliveryFeeChoice, setDeliveryFeeChoice] = useState(1000);
   const [customDeliveryFee, setCustomDeliveryFee] = useState("");
@@ -1734,10 +1737,46 @@ function RestaurantBrowse({
   );
   const directPaymentMethod = restaurantPaymentMethod(selected?.mobile_money_fournisseur);
   const directPaymentAvailable = Boolean(directPaymentMethod && selected?.mobile_money_numero?.trim());
-  const checkoutDisabled = busy || !selected?.ouvert || deliveryFeeInvalid || !deliveryNeighborhoodsLoaded
-    || !!deliveryNeighborhoodLoadError || deliveryQuotePending || !neighborhood.trim()
-    || !address.trim() || !phone.trim() || unavailableCartCount > 0
-    || (!ownRestaurantMode && paymentTiming === "prepayes" && !directPaymentAvailable);
+  const checkoutPhone = phone.replace(/[\s()-]/g, "");
+  const checkoutPhoneError = !phone.trim()
+    ? "Saisissez le téléphone du client."
+    : /^\+225/.test(checkoutPhone) && !/^\+225\d{10}$/.test(checkoutPhone)
+      ? "Numéro invalide : 10 chiffres requis après +225."
+      : !/^\+[1-9]\d{7,14}$/.test(checkoutPhone)
+        ? "Saisissez un numéro international valide, par exemple +225 07 00 00 00 00."
+        : "";
+  const checkoutValidationIssues: FormValidationIssue[] = [
+    ...(!deliveryNeighborhoodsLoaded
+      ? [{ id: "checkout-neighborhood", label: "Quartier de livraison", message: "Les quartiers de livraison sont encore en cours de chargement." }]
+      : !neighborhood.trim()
+      ? [{ id: "checkout-neighborhood", label: "Quartier de livraison", message: "Veuillez préciser votre quartier." }]
+      : deliveryNeighborhoods.length > 0 && !matchingDeliveryNeighborhood
+        ? [{ id: "checkout-neighborhood", label: "Quartier de livraison", message: "Choisissez un quartier dans la liste desservie." }]
+        : []),
+    ...(deliveryNeighborhoodLoadError
+      ? [{ id: "checkout-neighborhood", label: "Quartier de livraison", message: deliveryNeighborhoodLoadError }]
+      : []),
+    ...(deliveryNeighborhoods.length > 0 && matchingDeliveryNeighborhood && deliveryQuotePending
+      ? [{ id: "checkout-neighborhood", label: "Tarif de livraison", message: deliveryQuoteError || "Attendez le calcul du tarif de livraison." }]
+      : []),
+    ...(!address.trim()
+      ? [{ id: "checkout-landmark", label: "Adresse ou point de repère", message: "Indiquez un point de repère pour la livraison." }]
+      : []),
+    ...(checkoutPhoneError
+      ? [{ id: "checkout-phone", label: "Téléphone du client", message: checkoutPhoneError }]
+      : []),
+    ...(!ownRestaurantMode && paymentTiming === "livraison" && !deliveryPaymentMethod
+      ? [{ id: "checkout-payment-method", label: "Moyen de paiement", message: "Sélectionnez Espèces ou Wave." }]
+      : []),
+    ...(saveAddressAfterOrder && checkoutAddressIconType === "other" && !checkoutAddressLabel.trim()
+      ? [{ id: "checkout-address-label", label: "Nom de l’adresse", message: "Donnez un nom à l’adresse enregistrée." }]
+      : []),
+    ...(deliveryFeeInvalid
+      ? [{ id: "checkout-custom-fee", label: "Frais de livraison", message: "Saisissez un montant entre 0 et 100 000 F." }]
+      : []),
+  ];
+  const checkoutIssueFor = (id: string) => checkoutValidationIssues.find((issue) => issue.id === id);
+  const showCheckoutIssue = (id: string) => checkoutAttempted || Boolean(checkoutTouched[id]);
   const featuredDishes = menu.dishes.filter((dish) => dish.mis_en_avant);
   const menuCategoryById = new Map(menu.categories.map((category) => [category.id, category.nom]));
   const categorizedMenuSections: RestaurantMenuSection[] = RESTAURANT_MENU_CATEGORY_GROUPS.flatMap((group) => {
@@ -1945,28 +1984,13 @@ function RestaurantBrowse({
       toast.error("Connectez-vous pour commander.");
       return;
     }
-    if (!neighborhood.trim()) {
-      toast.error("Saisissez le nom du quartier pour compléter l’adresse de livraison.");
+    setCheckoutAttempted(true);
+    if (checkoutValidationIssues.length > 0) {
+      focusFirstInvalidField(checkoutValidationIssues);
       return;
     }
     const deliveryAddress = composeDeliveryAddress(neighborhood, address);
-    if (!selected || !deliveryAddress || !phone.trim() || total <= 0) return;
-    if (saveAddressAfterOrder && checkoutAddressIconType === "other" && !checkoutAddressLabel.trim()) {
-      toast.error("Donnez un nom à l’adresse que vous souhaitez enregistrer.");
-      return;
-    }
-    if (deliveryNeighborhoods.length > 0 && !matchingDeliveryNeighborhood) {
-      toast.error("Aucun tarif actif n’est configuré pour ce quartier.");
-      return;
-    }
-    if (matchingDeliveryNeighborhood && (!deliveryQuoteMatches || deliveryQuoteBusy || deliveryQuoteError)) {
-      toast.error(deliveryQuoteError || "Attendez le calcul du tarif de livraison.");
-      return;
-    }
-    if (deliveryFeeInvalid) {
-      toast.error("Les frais de livraison doivent être compris entre 0 et 100 000 F.");
-      return;
-    }
+    if (!selected || !deliveryAddress || total <= 0) return;
     if (!selected.ouvert) {
       toast.error("Ce restaurant est fermé");
       return;
@@ -1995,7 +2019,7 @@ function RestaurantBrowse({
         ? "especes" as const
         : paymentTiming === "prepayes"
           ? directPaymentMethod ?? "wave" as const
-          : deliveryPaymentMethod,
+          : deliveryPaymentMethod ?? "especes",
       ...(paymentTiming === "prepayes" && !ownRestaurantMode && paymentReference.trim()
         ? { paymentReference: paymentReference.trim() }
         : {}),
@@ -2603,7 +2627,13 @@ function RestaurantBrowse({
     </Card>
     {cartFloatingBar}
     {selected && cartItemCount > 0 && (
-        <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
+        <Dialog open={checkoutOpen} onOpenChange={(open) => {
+          setCheckoutOpen(open);
+          if (!open) {
+            setCheckoutAttempted(false);
+            setCheckoutTouched({});
+          }
+        }}>
           <DialogContent className="fixed inset-x-0 bottom-0 top-auto left-0 z-50 flex max-h-[92dvh] w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-t-3xl border bg-background p-0 shadow-2xl sm:left-[50%] sm:top-[50%] sm:bottom-auto sm:max-w-2xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-3xl">
             <div className="shrink-0 border-b bg-card px-4 py-4 pr-12 sm:px-6">
               <DialogTitle className="text-lg font-bold">Mon panier &amp; commande</DialogTitle>
@@ -2681,12 +2711,13 @@ function RestaurantBrowse({
                     {!selectedSavedAddressId && <p className="text-xs text-muted-foreground">Saisissez l’adresse de cette commande ci-dessous.</p>}
                   </div>
                 )}
-                <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
-                  <span>Quartier de livraison</span>
+                <FormFieldFeedback id="checkout-neighborhood" label="Quartier de livraison" required value={neighborhood} error={showCheckoutIssue("checkout-neighborhood") ? checkoutIssueFor("checkout-neighborhood")?.message : undefined} valid={Boolean(neighborhood.trim() && matchingDeliveryNeighborhood && deliveryNeighborhoodsLoaded && !deliveryQuotePending)}>
                   {deliveryNeighborhoods.length > 0 ? (
                     <select
+                      required
                       value={neighborhood}
                       onChange={(event) => { setSelectedSavedAddressId(null); setNeighborhood(event.target.value); }}
+                      onBlur={() => setCheckoutTouched((current) => ({ ...current, "checkout-neighborhood": true }))}
                       className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
                       <option value="">Choisissez votre quartier</option>
@@ -2696,14 +2727,16 @@ function RestaurantBrowse({
                     </select>
                   ) : (
                     <input
+                      required
                       value={neighborhood}
                       onChange={(event) => { setSelectedSavedAddressId(null); setNeighborhood(event.target.value); }}
+                      onBlur={() => setCheckoutTouched((current) => ({ ...current, "checkout-neighborhood": true }))}
                       maxLength={100}
                       placeholder="Korhogo - Quartier Commerce"
                       className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     />
                   )}
-                </label>
+                </FormFieldFeedback>
                 {deliveryNeighborhoodLoadError && <p role="alert" className="text-xs text-destructive">{deliveryNeighborhoodLoadError}</p>}
                 {deliveryNeighborhoods.length > 0 && (
                   <div className="rounded-xl bg-secondary/70 px-3 py-2 text-xs text-secondary-foreground">
@@ -2722,16 +2755,17 @@ function RestaurantBrowse({
                     ) : <p>Choisissez un quartier pour calculer les frais de livraison.</p>}
                   </div>
                 )}
-                <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
-                  <span>Adresse ou repère</span>
+                <FormFieldFeedback id="checkout-landmark" label="Adresse ou repère" required value={address} error={showCheckoutIssue("checkout-landmark") ? checkoutIssueFor("checkout-landmark")?.message : undefined} valid={Boolean(address.trim())}>
                   <input
+                    required
                     value={address}
                     onChange={(event) => { setSelectedSavedAddressId(null); setAddress(event.target.value); }}
+                    onBlur={() => setCheckoutTouched((current) => ({ ...current, "checkout-landmark": true }))}
                     maxLength={180}
                     placeholder="Ex. en face de la pharmacie du Centre"
                     className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   />
-                </label>
+                </FormFieldFeedback>
                 <button
                   type="button"
                   onClick={() => { setSelectedSavedAddressId(null); locateDeliveryAddress(); }}
@@ -2773,24 +2807,25 @@ function RestaurantBrowse({
                             </button>
                           ))}
                         </div>
-                        {checkoutAddressIconType === "other" && <input value={checkoutAddressLabel} onChange={(event) => setCheckoutAddressLabel(event.target.value)} maxLength={60} placeholder="Nom de l’adresse, ex. Famille" className="min-h-10 w-full rounded-xl border bg-background px-3 text-sm" />}
+                        {checkoutAddressIconType === "other" && <FormFieldFeedback id="checkout-address-label" label="Nom de l’adresse" required value={checkoutAddressLabel} error={showCheckoutIssue("checkout-address-label") ? checkoutIssueFor("checkout-address-label")?.message : undefined} valid={Boolean(checkoutAddressLabel.trim())}><input required value={checkoutAddressLabel} onChange={(event) => setCheckoutAddressLabel(event.target.value)} onBlur={() => setCheckoutTouched((current) => ({ ...current, "checkout-address-label": true }))} maxLength={60} placeholder="Nom de l’adresse, ex. Famille" className="min-h-10 w-full rounded-xl border bg-background px-3 text-sm" /></FormFieldFeedback>}
                       </div>
                     )}
                   </div>
                 )}
-                <label className="block space-y-1.5 text-xs font-semibold text-muted-foreground">
-                  <span>Téléphone du client</span>
+                <FormFieldFeedback id="checkout-phone" label="Téléphone du client" required value={phone} error={showCheckoutIssue("checkout-phone") ? checkoutIssueFor("checkout-phone")?.message : undefined} valid={!checkoutPhoneError}>
                   <input
                     type="tel"
                     inputMode="tel"
                     autoComplete="tel"
+                    required
                     value={phone}
                     onChange={(event) => setPhone(event.target.value)}
+                    onBlur={() => setCheckoutTouched((current) => ({ ...current, "checkout-phone": true }))}
                     maxLength={24}
                     placeholder="+225 07 00 00 00 00"
                     className="min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   />
-                </label>
+                </FormFieldFeedback>
               </section>
 
               {!ownRestaurantMode ? (
@@ -2813,17 +2848,23 @@ function RestaurantBrowse({
                   </div>
                   {paymentTiming === "livraison" ? (
                     <div className="space-y-2 rounded-xl border bg-card p-3">
-                      <p className="text-xs font-semibold text-muted-foreground">Choisissez le moyen de paiement à la livraison</p>
-                      <div className="grid grid-cols-2 gap-2">
-                        {(["especes", "wave"] as const).map((method) => (
-                          <button
-                            key={method}
-                            type="button"
-                            aria-pressed={deliveryPaymentMethod === method}
-                            onClick={() => setDeliveryPaymentMethod(method)}
-                            className={`min-h-10 rounded-xl border px-3 text-sm font-semibold ${deliveryPaymentMethod === method ? "border-primary bg-primary/10 text-primary" : "bg-background"}`}
-                          >{PAYMENT_METHOD_LABELS[method]}</button>
-                        ))}
+                      <div data-field-state={deliveryPaymentMethod ? "valid" : showCheckoutIssue("checkout-payment-method") ? "invalid" : "idle"} className="space-y-2 rounded-xl">
+                        <div className="flex items-center justify-between gap-3">
+                          <p id="checkout-payment-method-label" className="text-xs font-semibold text-muted-foreground">Choisissez le moyen de paiement à la livraison</p>
+                          {!deliveryPaymentMethod && <span className="vivis-required-badge">Requis</span>}
+                        </div>
+                        <div role="group" aria-labelledby="checkout-payment-method-label" aria-describedby={showCheckoutIssue("checkout-payment-method") ? "checkout-payment-method-error" : undefined} aria-invalid={showCheckoutIssue("checkout-payment-method") && !deliveryPaymentMethod} className={`grid grid-cols-2 gap-2 rounded-xl ${deliveryPaymentMethod ? "border border-[#19944B] p-1.5" : showCheckoutIssue("checkout-payment-method") ? "rounded-xl border border-[#EF4444] p-1.5 shadow-[0_0_0_3px_rgba(239,68,68,0.15)]" : ""}`}>
+                          {(["especes", "wave"] as const).map((method) => (
+                            <button
+                              key={method}
+                              type="button"
+                              aria-pressed={deliveryPaymentMethod === method}
+                              onClick={() => { setDeliveryPaymentMethod(method); setCheckoutTouched((current) => ({ ...current, "checkout-payment-method": true })); }}
+                              className={`min-h-10 rounded-xl border px-3 text-sm font-semibold ${deliveryPaymentMethod === method ? "border-primary bg-primary/10 text-primary" : "bg-background"}`}
+                            >{PAYMENT_METHOD_LABELS[method]}</button>
+                          ))}
+                        </div>
+                        {showCheckoutIssue("checkout-payment-method") && !deliveryPaymentMethod && <p id="checkout-payment-method-error" role="alert" className="vivis-field-error">{checkoutIssueFor("checkout-payment-method")?.message}</p>}
                       </div>
                       <p className="text-xs text-muted-foreground">Remettez le montant au livreur, qui confirmera l’encaissement.</p>
                       {deliveryPaymentMethod === "wave" && <p className="text-xs text-muted-foreground">Le livreur vérifiera le paiement Wave; la référence est facultative.</p>}
@@ -2832,8 +2873,7 @@ function RestaurantBrowse({
                     <div className="space-y-2 rounded-xl border bg-card p-3 text-sm">
                       <p className="font-semibold">Transférez au restaurant par {directPaymentMethod ? PAYMENT_METHOD_LABELS[directPaymentMethod] : "Mobile Money"}</p>
                       <p className="font-mono font-bold">{selected.mobile_money_numero}</p>
-                      <label className="block text-xs font-semibold text-muted-foreground">
-                        {directPaymentMethod === "wave" ? "Référence Wave (facultative)" : "Référence du paiement (facultative)"}
+                      <FormFieldFeedback id="checkout-payment-reference" label={directPaymentMethod === "wave" ? "Référence Wave (facultative)" : "Référence du paiement (facultative)"} value={paymentReference}>
                         <input
                           value={paymentReference}
                           onChange={(event) => setPaymentReference(event.target.value)}
@@ -2841,7 +2881,7 @@ function RestaurantBrowse({
                           placeholder="Facultatif"
                           className="mt-1 min-h-11 w-full rounded-xl border bg-background px-3 text-sm font-normal text-foreground"
                         />
-                      </label>
+                      </FormFieldFeedback>
                       <p className="text-xs text-muted-foreground">Le restaurant vérifiera le transfert avant de préparer la commande. La référence est facultative.</p>
                     </div>
                   )}
@@ -2854,7 +2894,7 @@ function RestaurantBrowse({
                     {[500, 1000].map((amount) => (
                       <button key={amount} type="button" onClick={() => { setDeliveryFeeChoice(amount); setCustomDeliveryFee(""); }} className={`min-h-10 rounded-xl text-sm font-semibold ${!customDeliveryFee && deliveryFeeChoice === amount ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{fcfa(amount)}</button>
                     ))}
-                    <input aria-label="Autres frais de livraison en F CFA" value={customDeliveryFee} onChange={(event) => setCustomDeliveryFee(event.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" placeholder="Autre" className="min-w-0 rounded-xl border bg-background px-2 text-sm" />
+                    <FormFieldFeedback id="checkout-custom-fee" label="Autres frais" value={customDeliveryFee} error={showCheckoutIssue("checkout-custom-fee") ? checkoutIssueFor("checkout-custom-fee")?.message : undefined} valid={!deliveryFeeInvalid && Boolean(customDeliveryFee)}><input aria-label="Autres frais de livraison en F CFA" value={customDeliveryFee} onChange={(event) => setCustomDeliveryFee(event.target.value.replace(/\D/g, "").slice(0, 6))} onBlur={() => setCheckoutTouched((current) => ({ ...current, "checkout-custom-fee": true }))} inputMode="numeric" placeholder="Autre" className="min-w-0 rounded-xl border bg-background px-2 text-sm" /></FormFieldFeedback>
                   </div>
                   {deliveryFeeInvalid && <p role="alert" className="text-xs text-destructive">Saisissez un montant entre 0 et 100 000 F.</p>}
                 </section>
@@ -2878,11 +2918,14 @@ function RestaurantBrowse({
               <div className="flex justify-between text-sm"><span>Frais de livraison</span><strong>{!code ? "Après connexion" : deliveryNeighborhoods.length > 0 ? deliveryQuoteMatches ? fcfa(deliveryQuote!.fee) : "À calculer" : fcfa(delivery)}</strong></div>
               <div className="flex justify-between text-base"><strong>Total client</strong><strong>{!code || (deliveryNeighborhoods.length > 0 && !deliveryQuoteMatches) ? "À confirmer" : fcfa(total + delivery)}</strong></div>
               {code ? (
+                <>
+                <FormValidationSummary issues={checkoutValidationIssues} />
                 <Button
-                  disabled={checkoutDisabled || total <= 0}
+                  disabled={busy}
                   onClick={submit}
                   className="min-h-12 w-full text-base font-bold"
                 >{busy ? "Envoi…" : `Commander · ${fcfa(total + (deliveryQuoteMatches ? deliveryQuote!.fee : delivery))}`}</Button>
+                </>
               ) : (
                 <Button disabled={!onLogin} onClick={onLogin} className="min-h-12 w-full text-base font-bold">
                   Se connecter pour commander
@@ -3048,6 +3091,8 @@ function RestaurantDesk({
   const [customPreparation, setCustomPreparation] = useState("");
   const [dishPhoto, setDishPhoto] = useState<CompressedDishPhoto | null>(null);
   const [dishFormError, setDishFormError] = useState("");
+  const [dishValidationAttempted, setDishValidationAttempted] = useState(false);
+  const [dishTouchedFields, setDishTouchedFields] = useState<Record<string, boolean>>({});
   const [editingDishId, setEditingDishId] = useState<string | null>(null);
   const dishEditCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const [optionName, setOptionName] = useState("");
@@ -3095,6 +3140,8 @@ function RestaurantDesk({
     setCustomPreparation("");
     setDishPhoto(null);
     setDishFormError("");
+    setDishValidationAttempted(false);
+    setDishTouchedFields({});
     setEditingDishId(null);
     setDishFormOpen(false);
     setOptionName("");
@@ -3117,6 +3164,8 @@ function RestaurantDesk({
     };
   }, [editingDishId]);
   const editDish = (dish: RestaurantDish) => {
+    setDishValidationAttempted(false);
+    setDishTouchedFields({});
     setEditingDishId(dish.id);
     setDishName(dish.nom);
     setDishPrice(String(dish.prix));
@@ -3819,18 +3868,21 @@ function RestaurantDesk({
       else groups.push({ id: groupId, title, dishes: [dish] });
       return groups;
     }, []);
+    const dishValidationIssues: FormValidationIssue[] = [
+      ...(!dishName.trim() ? [{ id: "restaurant-dish-name", label: "Nom du plat", message: "Saisissez le nom du plat." }] : []),
+      ...(!dishPrice || !Number.isInteger(Number(dishPrice)) || Number(dishPrice) <= 0 ? [{ id: "restaurant-dish-price", label: "Prix", message: "Saisissez un prix supérieur à 0 F CFA." }] : []),
+      ...(!Number.isInteger(preparationMinutes) || preparationMinutes < 1 || preparationMinutes > 240 ? [{ id: dishPreparation === "custom" ? "restaurant-dish-custom-preparation" : "restaurant-dish-preparation", label: "Temps de préparation", message: "Indiquez un temps entre 1 et 240 minutes." }] : []),
+      ...(dishCategory === "__new__" && !newDishCategory.trim() ? [{ id: "restaurant-dish-new-category", label: "Nouvelle catégorie", message: "Saisissez le nom de la catégorie." }] : []),
+      ...(promotionError ? [{ id: "restaurant-dish-promotion-price", label: "Promotion", message: promotionError }] : []),
+    ];
+    const dishIssueFor = (id: string) => dishValidationIssues.find((issue) => issue.id === id);
+    const showDishIssue = (id: string) => dishValidationAttempted || Boolean(dishTouchedFields[id]);
+    const markDishTouched = (id: string) => setDishTouchedFields((current) => ({ ...current, [id]: true }));
     const addDish = async () => {
       const category = dishCategory === "__new__" ? newDishCategory : dishCategory;
-      if (
-        !dishName.trim() ||
-        !dishPrice ||
-        !Number.isInteger(preparationMinutes) ||
-        preparationMinutes < 1 ||
-        preparationMinutes > 240 ||
-        (dishCategory === "__new__" && !newDishCategory.trim())
-      ) return;
-      if (promotionError) {
-        setDishFormError(promotionError);
+      setDishValidationAttempted(true);
+      if (dishValidationIssues.length > 0) {
+        focusFirstInvalidField(dishValidationIssues);
         return;
       }
       setDishFormError("");
@@ -3975,29 +4027,29 @@ function RestaurantDesk({
             {dishFormOpen && (
               <div className="space-y-3 border-t p-3">
                 <div className="grid grid-cols-[1fr_110px] gap-2">
-                  <label className="text-xs font-semibold text-muted-foreground">Nom du plat
-                    <input value={dishName} onChange={(e) => setDishName(e.target.value)} maxLength={80} placeholder="Ex. Poulet braisé" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                  </label>
-                  <label className="text-xs font-semibold text-muted-foreground">Prix (FCFA)
-                    <input value={dishPrice} onChange={(e) => setDishPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="2500" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                  </label>
+                  <FormFieldFeedback id="restaurant-dish-name" label="Nom du plat" required value={dishName} error={showDishIssue("restaurant-dish-name") ? dishIssueFor("restaurant-dish-name")?.message : undefined} valid={Boolean(dishName.trim())}>
+                    <input required value={dishName} onBlur={() => markDishTouched("restaurant-dish-name")} onChange={(e) => setDishName(e.target.value)} maxLength={80} placeholder="Ex. Poulet braisé" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </FormFieldFeedback>
+                  <FormFieldFeedback id="restaurant-dish-price" label="Prix (FCFA)" required value={dishPrice} error={showDishIssue("restaurant-dish-price") ? dishIssueFor("restaurant-dish-price")?.message : undefined} valid={Boolean(dishPrice && Number(dishPrice) > 0)}>
+                    <input required value={dishPrice} onBlur={() => markDishTouched("restaurant-dish-price")} onChange={(e) => setDishPrice(e.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="2500" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </FormFieldFeedback>
                 </div>
                 <div className="rounded-2xl border border-rose-200 bg-rose-50/60 p-3">
                   <p className="mb-2 text-sm font-bold text-rose-800">Réduction / promotion</p>
                   <div className="grid gap-2 sm:grid-cols-3">
-                    <label className="text-xs font-semibold text-muted-foreground">
-                      Prix promotionnel (FCFA)
+                    <FormFieldFeedback id="restaurant-dish-promotion-price" label="Prix promotionnel (FCFA)" value={dishPromotionPrice} error={showDishIssue("restaurant-dish-promotion-price") ? promotionError || undefined : undefined} valid={Boolean(dishPromotionPrice && !promotionError)}>
                       <input
                         value={dishPromotionPrice}
                         onChange={(event) => {
                           setDishPromotionPrice(event.target.value.replace(/\D/g, ""));
                           setDishFormError("");
                         }}
+                        onBlur={() => markDishTouched("restaurant-dish-promotion-price")}
                         inputMode="numeric"
                         placeholder="Facultatif"
                         className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground"
                       />
-                    </label>
+                    </FormFieldFeedback>
                     <label className="text-xs font-semibold text-muted-foreground">
                       Début de l’offre
                       <input
@@ -4034,11 +4086,11 @@ function RestaurantDesk({
                   </span>
                 </label>
                 {dishFormError && <p role="alert" className="text-sm text-destructive">{dishFormError}</p>}
-                <label className="block text-xs font-semibold text-muted-foreground">Description
+                <FormFieldFeedback id="restaurant-dish-description" label="Description" value={dishDescription}>
                   <textarea value={dishDescription} onChange={(e) => setDishDescription(e.target.value)} maxLength={500} placeholder="Décrivez le plat et sa préparation" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                </label>
+                </FormFieldFeedback>
                 <div className="grid grid-cols-[1fr_120px] gap-2">
-                  <label className="text-xs font-semibold text-muted-foreground">Catégorie
+                  <FormFieldFeedback id="restaurant-dish-category" label="Catégorie" value={dishCategory} valid={Boolean(dishCategory && dishCategory !== "__new__")}>
                     <select value={dishCategory} onChange={(e) => setDishCategory(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
                       <option value="">Sans catégorie</option>
                       {availableDishCategoriesByGroup.map((group) => <optgroup key={group.id} label={group.title}>
@@ -4049,35 +4101,35 @@ function RestaurantDesk({
                       </optgroup>}
                       <option value="__new__">Créer une catégorie</option>
                     </select>
-                  </label>
-                  <label className="text-xs font-semibold text-muted-foreground">Préparation
+                  </FormFieldFeedback>
+                  <FormFieldFeedback id="restaurant-dish-preparation" label="Préparation" required value={dishPreparation} error={showDishIssue("restaurant-dish-preparation") ? dishIssueFor("restaurant-dish-preparation")?.message : undefined} valid={dishPreparation !== "custom" || (Number.isInteger(preparationMinutes) && preparationMinutes >= 1 && preparationMinutes <= 240)}>
                     <select value={dishPreparation} onChange={(e) => setDishPreparation(e.target.value)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground">
                       {[10, 15, 20, 30, 45, 60].map((minutes) => <option key={minutes} value={minutes}>{minutes} min</option>)}
                       <option value="custom">Autre</option>
                     </select>
-                  </label>
+                  </FormFieldFeedback>
                 </div>
                 {dishCategory === "__new__" && (
-                  <label className="block text-xs font-semibold text-muted-foreground">Nouvelle catégorie
-                    <input value={newDishCategory} onChange={(e) => setNewDishCategory(e.target.value)} maxLength={80} placeholder="Ex. Plats du jour" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                  </label>
+                  <FormFieldFeedback id="restaurant-dish-new-category" label="Nouvelle catégorie" required value={newDishCategory} error={showDishIssue("restaurant-dish-new-category") ? dishIssueFor("restaurant-dish-new-category")?.message : undefined} valid={Boolean(newDishCategory.trim())}>
+                    <input required value={newDishCategory} onBlur={() => markDishTouched("restaurant-dish-new-category")} onChange={(e) => setNewDishCategory(e.target.value)} maxLength={80} placeholder="Ex. Plats du jour" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </FormFieldFeedback>
                 )}
                 {dishPreparation === "custom" && (
-                  <label className="block text-xs font-semibold text-muted-foreground">Temps en minutes (1 à 240)
-                    <input value={customPreparation} onChange={(e) => setCustomPreparation(e.target.value.replace(/\D/g, "").slice(0, 3))} type="number" min={1} max={240} inputMode="numeric" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                  </label>
+                  <FormFieldFeedback id="restaurant-dish-custom-preparation" label="Temps en minutes (1 à 240)" required value={customPreparation} error={showDishIssue("restaurant-dish-custom-preparation") ? dishIssueFor("restaurant-dish-custom-preparation")?.message : undefined} valid={Number.isInteger(preparationMinutes) && preparationMinutes >= 1 && preparationMinutes <= 240}>
+                    <input required value={customPreparation} onBlur={() => markDishTouched("restaurant-dish-custom-preparation")} onChange={(e) => setCustomPreparation(e.target.value.replace(/\D/g, "").slice(0, 3))} type="number" min={1} max={240} inputMode="numeric" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
+                  </FormFieldFeedback>
                 )}
-                <label className="block text-xs font-semibold text-muted-foreground">Ingrédients et allergènes
+                <FormFieldFeedback id="restaurant-dish-ingredients" label="Ingrédients et allergènes" value={dishIngredients}>
                   <textarea value={dishIngredients} onChange={(e) => setDishIngredients(e.target.value)} maxLength={500} placeholder="Ex. poulet, tomate, arachides" rows={2} className="mt-1 w-full resize-y rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                </label>
-                <label className="block text-xs font-semibold text-muted-foreground">Taille ou portion
+                </FormFieldFeedback>
+                <FormFieldFeedback id="restaurant-dish-portion" label="Taille ou portion" value={dishPortion}>
                   <input value={dishPortion} onChange={(e) => setDishPortion(e.target.value)} list="restaurant-dish-portions" maxLength={80} placeholder="Ex. 1 personne, 350 g" className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm text-foreground" />
-                  <datalist id="restaurant-dish-portions">
-                    <option value="1 personne" />
-                    <option value="2 personnes" />
-                    <option value="À partager" />
-                  </datalist>
-                </label>
+                </FormFieldFeedback>
+                <datalist id="restaurant-dish-portions">
+                  <option value="1 personne" />
+                  <option value="2 personnes" />
+                  <option value="À partager" />
+                </datalist>
                 <div>
                   <p className="mb-1 text-xs font-semibold text-muted-foreground">Photo du plat (facultative)</p>
                   <label
@@ -4129,19 +4181,11 @@ function RestaurantDesk({
                     <p className="text-xs text-muted-foreground">Photo actuelle, choisissez une nouvelle photo pour la remplacer.</p>
                   </div>
                 )}
+                <FormValidationSummary issues={dishValidationAttempted ? dishValidationIssues : []} />
                 <button
-                  disabled={
-                    busy === "dish" ||
-                    !dishName.trim() ||
-                    !dishPrice ||
-                    !Number.isInteger(preparationMinutes) ||
-                    preparationMinutes < 1 ||
-                    preparationMinutes > 240 ||
-                    !!promotionError ||
-                    (dishCategory === "__new__" && !newDishCategory.trim())
-                  }
+                  disabled={busy === "dish"}
                   onClick={addDish}
-                  className="w-full rounded-xl bg-primary py-2.5 font-bold text-primary-foreground disabled:opacity-50"
+                  className="w-full rounded-xl bg-primary py-2.5 font-bold text-primary-foreground disabled:cursor-wait disabled:opacity-50"
                 >
                   {busy === "dish" ? "Enregistrement…" : editingDishId ? "Enregistrer les modifications" : "Ajouter le plat"}
                 </button>
@@ -5011,17 +5055,19 @@ function BusinessClassificationFields({
   specialty,
   onCategoryChange,
   onSpecialtyChange,
+  validationErrors = {},
 }: {
   category: BusinessCategoryId | "";
   specialty: BusinessSpecialtyId | "";
   onCategoryChange: (category: BusinessCategoryId | "") => void;
   onSpecialtyChange: (specialty: BusinessSpecialtyId | "") => void;
+  validationErrors?: { category?: string | undefined; specialty?: string | undefined } | undefined;
 }) {
   const specialties = BUSINESS_CATEGORIES.find((item) => item.id === category)?.specialties ?? [];
+  const id = useId();
   return (
     <div className="grid gap-2 sm:grid-cols-2">
-      <label className="block text-xs font-semibold text-muted-foreground">
-        Catégorie principale
+      <FormFieldFeedback id={`${id}-category`} label="Catégorie principale" required value={category} error={validationErrors.category} valid={Boolean(category)}>
         <select
           required
           value={category}
@@ -5031,9 +5077,8 @@ function BusinessClassificationFields({
           <option value="">Choisir une catégorie</option>
           {BUSINESS_CATEGORIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>
-      </label>
-      <label className="block text-xs font-semibold text-muted-foreground">
-        Spécialité du commerce
+      </FormFieldFeedback>
+      <FormFieldFeedback id={`${id}-specialty`} label="Spécialité du commerce" required value={specialty} error={validationErrors.specialty} valid={Boolean(specialty)}>
         <select
           required
           disabled={!category}
@@ -5044,7 +5089,7 @@ function BusinessClassificationFields({
           <option value="">{category ? "Choisir une spécialité" : "Choisir d’abord une catégorie"}</option>
           {specialties.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>
-      </label>
+      </FormFieldFeedback>
     </div>
   );
 }
@@ -5810,6 +5855,20 @@ function AdminRestaurants({ admin }: { admin: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [restaurantFormOpen, setRestaurantFormOpen] = useState(false);
+  const [restaurantFormAttempted, setRestaurantFormAttempted] = useState(false);
+  const [restaurantFormTouched, setRestaurantFormTouched] = useState<Record<string, boolean>>({});
+  const restaurantFormIssues: FormValidationIssue[] = [
+    ...(!name.trim() ? [{ id: "admin-restaurant-name", label: "Nom du commerce", message: "Saisissez le nom du commerce." }] : []),
+    ...(!managerName.trim() ? [{ id: "admin-restaurant-manager", label: "Responsable", message: "Saisissez le nom du responsable." }] : []),
+    ...(!businessCategory ? [{ id: "admin-restaurant-category", label: "Catégorie", message: "Choisissez une catégorie de commerce." }] : []),
+    ...(!businessSpecialty ? [{ id: "admin-restaurant-specialty", label: "Spécialité", message: "Choisissez une spécialité." }] : []),
+    ...(!quarter ? [{ id: "admin-restaurant-quarter", label: "Quartier", message: "Choisissez un quartier." }] : []),
+    ...(quarter === "Autre" && !otherQuarter.trim() ? [{ id: "admin-restaurant-other-quarter", label: "Autre quartier", message: "Précisez le quartier." }] : []),
+    ...(!Number.isFinite(Number(commission)) || Number(commission) < 0 || Number(commission) > 15 ? [{ id: "admin-restaurant-commission", label: "Commission", message: "Saisissez une commission entre 0 % et 15 %." }] : []),
+  ];
+  const restaurantIssueFor = (id: string) => restaurantFormIssues.find((issue) => issue.id === id);
+  const showRestaurantIssue = (id: string) => restaurantFormAttempted || Boolean(restaurantFormTouched[id]);
+  const touchRestaurantField = (id: string) => setRestaurantFormTouched((current) => ({ ...current, [id]: true }));
   const refresh = async () => {
     try { setRows(await load({ data: { code: admin } })); setError(""); }
     catch (e) { setError(e instanceof Error ? e.message : "Chargement impossible"); }
@@ -5849,12 +5908,12 @@ function AdminRestaurants({ admin }: { admin: string }) {
   };
 
   const submit = async () => {
-    if (!name.trim() || !managerName.trim() || !businessCategory || !businessSpecialty || !quarter || (quarter === "Autre" && !otherQuarter.trim())) return;
-    const commissionValue = Number(commission);
-    if (!Number.isFinite(commissionValue) || commissionValue < 0 || commissionValue > 15) {
-      setError("La commission doit être comprise entre 0 % et 15 %.");
+    setRestaurantFormAttempted(true);
+    if (restaurantFormIssues.length > 0) {
+      focusFirstInvalidField(restaurantFormIssues);
       return;
     }
+    const commissionValue = Number(commission);
     setBusy(true);
     try {
       const result = await create({ data: {
@@ -5887,7 +5946,10 @@ function AdminRestaurants({ admin }: { admin: string }) {
           <span className="management-menu-label"><Plus aria-hidden="true" className="management-menu-icon" />Ajouter un commerce / restaurant</span>
           <ChevronRight aria-hidden="true" className="size-5 shrink-0" />
       </button>
-      <Dialog open={restaurantFormOpen} onOpenChange={setRestaurantFormOpen}>
+      <Dialog open={restaurantFormOpen} onOpenChange={(open) => {
+        setRestaurantFormOpen(open);
+        if (!open) { setRestaurantFormAttempted(false); setRestaurantFormTouched({}); }
+      }}>
         <DialogContent className="max-h-[92dvh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto rounded-3xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle>Ajouter un commerce / restaurant</DialogTitle>
@@ -5895,7 +5957,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
           </DialogHeader>
           <div id="admin-restaurant-create-form" className="space-y-3">
             <div className="space-y-2">
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nom du commerce" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+              <FormFieldFeedback id="admin-restaurant-name" label="Nom du commerce" required value={name} error={showRestaurantIssue("admin-restaurant-name") ? restaurantIssueFor("admin-restaurant-name")?.message : undefined} valid={Boolean(name.trim())}><input required value={name} onBlur={() => touchRestaurantField("admin-restaurant-name")} onChange={(e) => setName(e.target.value)} placeholder="Nom du commerce" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
               <BusinessClassificationFields
                 category={businessCategory}
                 specialty={businessSpecialty}
@@ -5904,19 +5966,23 @@ function AdminRestaurants({ admin }: { admin: string }) {
                   setBusinessSpecialty(value ? defaultBusinessSpecialty(value) : "");
                 }}
                 onSpecialtyChange={setBusinessSpecialty}
+                validationErrors={{
+                  category: showRestaurantIssue("admin-restaurant-category") ? restaurantIssueFor("admin-restaurant-category")?.message : undefined,
+                  specialty: showRestaurantIssue("admin-restaurant-specialty") ? restaurantIssueFor("admin-restaurant-specialty")?.message : undefined,
+                }}
               />
-              <input value={managerName} onChange={(e) => setManagerName(e.target.value)} placeholder="Nom du gérant" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              <label className="block text-xs font-semibold text-muted-foreground">Quartier
+              <FormFieldFeedback id="admin-restaurant-manager" label="Nom du gérant" required value={managerName} error={showRestaurantIssue("admin-restaurant-manager") ? restaurantIssueFor("admin-restaurant-manager")?.message : undefined} valid={Boolean(managerName.trim())}><input required value={managerName} onBlur={() => touchRestaurantField("admin-restaurant-manager")} onChange={(e) => setManagerName(e.target.value)} placeholder="Nom du gérant" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
+              <FormFieldFeedback id="admin-restaurant-quarter" label="Quartier" required value={quarter} error={showRestaurantIssue("admin-restaurant-quarter") ? restaurantIssueFor("admin-restaurant-quarter")?.message : undefined} valid={Boolean(quarter)}>
                 <select required value={quarter} onChange={(e) => setQuarter(e.target.value)} className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-sm text-foreground">
                   <option value="">Choisir un quartier</option>
                   {["Quartier 14", "Cocody", "Sinistré", "Petit Paris", "Koko", "Soba", "Résidentiel", "Téguéré", "Haoussabougou", "Natio Kobadara", "Autre"].map((item) => <option key={item} value={item}>{item}</option>)}
                 </select>
-              </label>
-              {quarter === "Autre" && <input value={otherQuarter} onChange={(e) => setOtherQuarter(e.target.value)} placeholder="Préciser le quartier" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" />}
-              <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Adresse" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              <input value={postalAddress} onChange={(e) => setPostalAddress(e.target.value)} placeholder="Adresse postale · Ex. BP 412 Korhogo (facultatif)" maxLength={120} className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              <input value={landmark} onChange={(e) => setLandmark(e.target.value)} placeholder="Repère local" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
-              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Téléphone" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
+              </FormFieldFeedback>
+              {quarter === "Autre" && <FormFieldFeedback id="admin-restaurant-other-quarter" label="Préciser le quartier" required value={otherQuarter} error={showRestaurantIssue("admin-restaurant-other-quarter") ? restaurantIssueFor("admin-restaurant-other-quarter")?.message : undefined} valid={Boolean(otherQuarter.trim())}><input required value={otherQuarter} onBlur={() => touchRestaurantField("admin-restaurant-other-quarter")} onChange={(e) => setOtherQuarter(e.target.value)} placeholder="Préciser le quartier" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>}
+              <FormFieldFeedback id="admin-restaurant-address" label="Adresse" value={address}><input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Adresse" className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
+              <FormFieldFeedback id="admin-restaurant-postal-address" label="Adresse postale (facultatif)" value={postalAddress}><input value={postalAddress} onChange={(e) => setPostalAddress(e.target.value)} placeholder="Ex. BP 412 Korhogo" maxLength={120} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
+              <FormFieldFeedback id="admin-restaurant-landmark" label="Repère local" value={landmark}><input value={landmark} onChange={(e) => setLandmark(e.target.value)} placeholder="Repère local" className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
+              <FormFieldFeedback id="admin-restaurant-phone" label="Téléphone" value={phone}><input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Téléphone" className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
               <div className="grid grid-cols-2 gap-2">
                 <input value={latitude} onChange={(e) => setLatitude(e.target.value)} inputMode="decimal" placeholder="Latitude GPS" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
                 <input value={longitude} onChange={(e) => setLongitude(e.target.value)} inputMode="decimal" placeholder="Longitude GPS" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
@@ -5928,17 +5994,18 @@ function AdminRestaurants({ admin }: { admin: string }) {
                 <input value={moneyNumber} onChange={(e) => setMoneyNumber(e.target.value)} inputMode="tel" placeholder="Numéro de reversement" className="w-full rounded-xl border bg-muted px-3 py-2.5" />
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <label className="text-xs text-muted-foreground">Commission %
+                <FormFieldFeedback id="admin-restaurant-commission" label="Commission %" required value={commission} error={showRestaurantIssue("admin-restaurant-commission") ? restaurantIssueFor("admin-restaurant-commission")?.message : undefined} valid={Number.isFinite(Number(commission)) && Number(commission) >= 0 && Number(commission) <= 15}>
                   <input type="number" min={0} max={15} step="0.1" required value={commission} onChange={(e) => { setCommission(e.target.value); setError(""); }} inputMode="decimal" aria-label="Commission entre 0 et 15 %" className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-foreground" />
-                  <span className="mt-1 block">Valeur autorisée : 0 à 15 %</span>
-                </label>
+                </FormFieldFeedback>
+                <span className="mt-1 block text-xs text-muted-foreground">Valeur autorisée : 0 à 15 %</span>
                 <label className="text-xs text-muted-foreground">Reversement
                   <select value={payout} onChange={(e) => setPayout(e.target.value as typeof payout)} className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-foreground">
                     <option value="hebdomadaire">Hebdomadaire</option><option value="quotidien">Quotidien</option>
                   </select>
                 </label>
               </div>
-              <Button disabled={busy || !name.trim() || !managerName.trim() || !businessCategory || !businessSpecialty || !quarter || (quarter === "Autre" && !otherQuarter.trim())} onClick={submit} className="w-full">{busy ? "Création…" : "Créer le commerce"}</Button>
+              <FormValidationSummary issues={restaurantFormAttempted ? restaurantFormIssues : []} />
+              <Button disabled={busy} onClick={submit} className="w-full">{busy ? "Création…" : "Créer le commerce"}</Button>
             </div>
             {createdCode && (
               <button onClick={() => navigator.clipboard.writeText(createdCode).then(() => toast.success("Code copié"))} className="mt-3 w-full rounded-xl bg-success p-3 text-left font-bold text-success-foreground">
@@ -6202,7 +6269,7 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     lines: row.lines,
     mode: row.mode === "bloquee" ? "bloquee" : "modifiable",
     status: row.status === "bon" ? "bon"
-      : ["nouvelle", "restaurant_recue"].includes(row.status) ? "en_attente"
+      : ["planifiee", "nouvelle", "restaurant_recue"].includes(row.status) ? "en_attente"
       : row.status === "livree" ? "livree"
       : ["acceptee", "chauffeur_assigne", "retiree"].includes(row.status) ? "en_livraison"
       : row.status === "annulee" ? "annulee" : "payee",
@@ -6243,6 +6310,8 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     driverSharePercent: row.delivery_driver_share_percent,
     pickupAddress: row.pickup_address,
     pickupContact: row.pickup_contact,
+    parcelDirection: row.parcel_direction as "send" | "receive" | null,
+    pickupScheduledAt: row.pickup_scheduled_at,
     deliveryContact: row.delivery_contact,
     paymentMode: row.paiement_mode as PaymentTiming,
     paymentMethod: row.payment_method as PaymentMethod | null,
@@ -8593,9 +8662,10 @@ function amounts(o: Order, tiers: Tier[], products: Product[]) {
 }
 
 function Where({ o }: { o: Order }) {
-  if (!o.address && !o.pickupAddress && o.lat == null && !o.deliveryContact && !o.deliveryAddressLabel && !o.deliveryQuartier && !o.deliveryLandmark) return null;
+  if (!o.address && !o.pickupAddress && o.lat == null && !o.deliveryContact && !o.deliveryAddressLabel && !o.deliveryQuartier && !o.deliveryLandmark && !o.pickupScheduledAt && !o.parcelDirection) return null;
   return (
     <div className="mt-2 space-y-1.5 text-xs">
+      {o.kind === "colis" && (o.parcelDirection || o.pickupScheduledAt) && <p className="flex items-start gap-1 font-medium text-primary"><Clock3 aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" /><span><b>{o.parcelDirection === "receive" ? "Me faire livrer" : "Envoi de colis"}</b>{o.pickupScheduledAt ? ` · Ramassage prévu le ${new Date(o.pickupScheduledAt).toLocaleString("fr-CI", { timeZone: "Africa/Abidjan", dateStyle: "medium", timeStyle: "short" })}` : " · Dès que possible"}</span></p>}
       {o.pickupAddress && <p className="flex items-start gap-1"><MapPin className="mt-0.5 size-3.5 shrink-0" /><span><b>Ramassage :</b> {o.pickupAddress}{o.pickupContact ? ` · ${o.pickupContact}` : ""}</span></p>}
       {o.address && <p className="flex items-start gap-1"><MapPin className="mt-0.5 size-3.5 shrink-0" /><span><b>Livraison :</b> {([o.deliveryAddressLabel, o.deliveryQuartier, o.deliveryLandmark].filter(Boolean).join(" · ") || o.address)}{o.deliveryContact && o.kind !== "repas" ? ` · ${o.deliveryContact}` : ""}</span></p>}
       {o.kind === "repas" && o.deliveryContact && <a href={`tel:${o.deliveryContact.replace(/\s/g, "")}`} className="flex items-center gap-1 font-semibold text-primary">📞 Client : {o.deliveryContact}</a>}
@@ -9724,7 +9794,7 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
     let loaded = false;
     setAdminOrders([]);
     setHistoryActions({});
-    const targetCode = historyTarget;
+    const targetCode = historyTarget === "__ALL__" ? "__ADMIN__" : historyTarget;
     const refreshHistory = async () => {
       if (!active || fetching) return;
       fetching = true;
@@ -9757,14 +9827,15 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
     return () => { active = false; window.clearInterval(timer); };
   }, [admin, historyTarget, loadHistoryActions, loadHistoryOrders, session.code]);
   const changeHistoryAction = async (order: Order, action: "active" | "archived" | "deleted") => {
-    if (!order.dbId || (admin && historyTarget === "__ALL__")) return;
+    if (!order.dbId) return;
+    const actionTarget = admin && historyTarget === "__ALL__" ? "__ADMIN__" : historyTarget;
     try {
       await saveHistoryAction({
         data: {
           code: session.code,
           orderId: order.dbId,
           action,
-          ...(admin ? { targetCode: historyTarget } : {}),
+          ...(admin ? { targetCode: actionTarget } : {}),
         },
       });
       setHistoryActions((current) => ({ ...current, [order.dbId!]: action }));
@@ -9802,7 +9873,7 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
     }
     const savedAction = o.dbId ? historyActions[o.dbId] : undefined;
     if (historyFilter === "deleted") return savedAction === "deleted";
-    const action = admin && historyTarget === "__ALL__" ? undefined : savedAction;
+    const action = savedAction;
     const today = abidjanDateKey(new Date());
     const orderDay = o.createdAt ? abidjanDateKey(o.createdAt) : "";
     const isOldOrder = !orderDay || orderDay < today;
@@ -9947,7 +10018,7 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
               </DropdownMenu>}
             </div>
           )}
-          {user.role !== "client" && user.role !== "livreur" && o.dbId && (!admin || historyTarget !== "__ALL__") && (
+          {user.role !== "client" && user.role !== "livreur" && o.dbId && (
             <div className="mt-2 flex gap-2">
               {historyActions[o.dbId] === "archived"
                 || historyActions[o.dbId] === "deleted"
@@ -9956,12 +10027,12 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
               <Button size="sm" variant="ghost" className="text-destructive"
                 onClick={() => {
                   const targetName = admin
-                    ? historyTarget === "__ADMIN__" ? "votre historique administrateur" : `l’historique de ${historyDrivers.find((d) => d.code === historyTarget)?.name ?? "ce livreur"}`
+                    ? historyTarget === "__ADMIN__" || historyTarget === "__ALL__" ? "votre historique administrateur" : `l’historique de ${historyDrivers.find((d) => d.code === historyTarget)?.name ?? "ce livreur"}`
                     : "votre historique";
                   if (window.confirm(`Retirer cette commande de ${targetName} ? La commande et sa trace administrative resteront conservées.`))
                     void changeHistoryAction(o, "deleted");
                 }}>
-                {admin ? "Retirer de cet historique" : "Masquer de mon historique"}
+                {admin ? <><Trash2 aria-hidden="true" className="size-4" />Supprimer de l’historique</> : <><EyeOff aria-hidden="true" className="size-4" />Masquer de mon historique</>}
               </Button>
             </div>
           )}
@@ -10122,12 +10193,35 @@ function LaunchCourse({ session, done }: { session: Session; done: () => void })
 function ParcelForm({ session, done }: { session: Session; done: () => void }) {
   const create = useServerFn(createParcel);
   const requestKey = useRef<{ signature: string; key: string } | null>(null);
+  const [parcelDirection, setParcelDirection] = useState<"send" | "receive">("send");
+  const [pickupTiming, setPickupTiming] = useState<"now" | "later">("now");
+  const [pickupScheduledLocal, setPickupScheduledLocal] = useState("");
+  const [minPickupDateTime, setMinPickupDateTime] = useState("");
   const [description, setDescription] = useState("");
   const [pickupAddress, setPickupAddress] = useState(""); const [pickupContact, setPickupContact] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState(""); const [deliveryContact, setDeliveryContact] = useState("");
   const [fee, setFee] = useState(1000); const [custom, setCustom] = useState("");
   const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
   const [geo, setGeo] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [touchedFields, setTouchedFields] = useState<Record<string, boolean>>({});
+  const formatLocalDateTime = (date: Date) => {
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  };
+  const scheduledPickupTimestamp = pickupScheduledLocal ? new Date(pickupScheduledLocal).getTime() : Number.NaN;
+  const scheduledPickupInvalid = pickupTiming === "later" && (!pickupScheduledLocal || !Number.isFinite(scheduledPickupTimestamp) || scheduledPickupTimestamp < Date.now() + 15 * 60_000);
+  const validationIssues: FormValidationIssue[] = [
+    ...(!description.trim() ? [{ id: "parcel-description", label: "Contenu", message: "Décrivez le colis ou la marchandise." }] : []),
+    ...(!pickupAddress.trim() ? [{ id: "parcel-pickup-address", label: "Lieu de ramassage", message: "Indiquez le lieu de ramassage." }] : []),
+    ...(!pickupContact.trim() ? [{ id: "parcel-pickup-contact", label: "Contact expéditeur", message: "Indiquez le contact expéditeur." }] : []),
+    ...(!deliveryAddress.trim() ? [{ id: "parcel-delivery-address", label: "Lieu de livraison", message: "Indiquez le lieu de livraison." }] : []),
+    ...(!deliveryContact.trim() ? [{ id: "parcel-delivery-contact", label: "Contact destinataire", message: "Indiquez le contact destinataire." }] : []),
+    ...(scheduledPickupInvalid ? [{ id: "parcel-scheduled-pickup", label: "Heure de ramassage", message: "Choisissez une date et une heure au moins 15 minutes à l’avance." }] : []),
+  ];
+  const parcelIssueFor = (id: string) => validationIssues.find((issue) => issue.id === id);
+  const showParcelIssue = (id: string) => validationAttempted || Boolean(touchedFields[id]);
+  const touchParcelField = (id: string) => setTouchedFields((current) => ({ ...current, [id]: true }));
   const finalFee = custom ? Math.max(0, parseInt(custom, 10) || 0) : fee;
   const input = "w-full rounded-xl border bg-muted px-3 py-2.5";
   const locate = () => {
@@ -10139,9 +10233,11 @@ function ParcelForm({ session, done }: { session: Session; done: () => void }) {
   };
   const submit = async () => {
     setErr("");
-    if (!description.trim()) return setErr("Décrivez le colis ou la marchandise.");
-    if (!pickupAddress.trim() || !pickupContact.trim()) return setErr("Indiquez le lieu de ramassage et le contact expéditeur.");
-    if (!deliveryAddress.trim() || !deliveryContact.trim()) return setErr("Indiquez le lieu de livraison et le contact destinataire.");
+    setValidationAttempted(true);
+    if (validationIssues.length > 0) {
+      focusFirstInvalidField(validationIssues);
+      return;
+    }
     const requestData = {
       code: session.code,
       description: description.trim(),
@@ -10150,6 +10246,8 @@ function ParcelForm({ session, done }: { session: Session; done: () => void }) {
       pickupContact: pickupContact.trim(),
       deliveryAddress: deliveryAddress.trim(),
       deliveryContact: deliveryContact.trim(),
+      parcelDirection,
+      pickupScheduledAt: pickupTiming === "later" ? new Date(pickupScheduledLocal).toISOString() : null,
       lat: pos?.lat ?? null,
       lng: pos?.lng ?? null,
     };
@@ -10162,28 +10260,57 @@ function ParcelForm({ session, done }: { session: Session; done: () => void }) {
     try {
       await create({ data: { ...requestData, requestKey: idempotencyKey } });
       setDescription(""); setPickupAddress(""); setPickupContact(""); setDeliveryAddress(""); setDeliveryContact(""); setPos(null); setGeo(""); setCustom("");
+      setParcelDirection("send"); setPickupTiming("now"); setPickupScheduledLocal(""); setMinPickupDateTime(""); setTouchedFields({}); setValidationAttempted(false);
       requestKey.current = null;
       await session.refresh(); done();
     } catch (e) { setErr((e as Error).message || "Erreur, réessayez."); } finally { setBusy(false); }
   };
   return (
     <>
-      <Card title="Envoyer un colis ou une marchandise">
-        <label className="text-xs font-semibold text-muted-foreground">Contenu à transporter</label>
-        <input value={description} onChange={(e) => setDescription(e.target.value)} maxLength={200} placeholder="ex. Un carton de vêtements" className={input} />
+      <Card title="Organiser une livraison">
+        <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-muted p-1.5" role="group" aria-label="Type de livraison">
+          <button type="button" aria-pressed={parcelDirection === "send"} onClick={() => setParcelDirection("send")} className={`flex min-h-14 items-center justify-center gap-2 rounded-xl px-2 py-3 text-center text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${parcelDirection === "send" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-card/70 hover:text-foreground"}`}>
+            <Package aria-hidden="true" className="size-5 shrink-0" />J’envoie un colis
+          </button>
+          <button type="button" aria-pressed={parcelDirection === "receive"} onClick={() => setParcelDirection("receive")} className={`flex min-h-14 items-center justify-center gap-2 rounded-xl px-2 py-3 text-center text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${parcelDirection === "receive" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:bg-card/70 hover:text-foreground"}`}>
+            <ShoppingCart aria-hidden="true" className="size-5 shrink-0" />Me faire livrer
+          </button>
+        </div>
+
+        <section className="mt-5" aria-labelledby="parcel-pickup-timing-title">
+          <h3 id="parcel-pickup-timing-title" className="mb-2 text-base font-bold">Quand récupérer vos colis ?</h3>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" aria-pressed={pickupTiming === "now"} onClick={() => setPickupTiming("now")} className={`flex min-h-12 items-center justify-center gap-2 rounded-2xl border px-3 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${pickupTiming === "now" ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-card text-muted-foreground hover:bg-muted"}`}>
+              <Clock3 aria-hidden="true" className="size-5 shrink-0" />Maintenant
+            </button>
+            <button type="button" aria-pressed={pickupTiming === "later"} onClick={() => {
+              setPickupTiming("later");
+              // Leave a one-minute margin because datetime-local values are precise to the minute.
+              setMinPickupDateTime(formatLocalDateTime(new Date(Date.now() + 16 * 60_000)));
+            }} className={`flex min-h-12 items-center justify-center gap-2 rounded-2xl border px-3 py-2.5 text-sm font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${pickupTiming === "later" ? "border-primary/40 bg-primary/10 text-primary" : "border-border bg-card text-muted-foreground hover:bg-muted"}`}>
+              <CalendarDays aria-hidden="true" className="size-5 shrink-0" />Plus tard
+            </button>
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">{pickupTiming === "now" ? "La demande est transmise aux livreurs dès l’envoi." : "Choisissez l’heure souhaitée ; elle sera communiquée au livreur."}</p>
+          {pickupTiming === "later" && <div className="mt-3">
+            <FormFieldFeedback id="parcel-scheduled-pickup" label="Date et heure de ramassage" required value={pickupScheduledLocal} error={showParcelIssue("parcel-scheduled-pickup") && scheduledPickupInvalid ? parcelIssueFor("parcel-scheduled-pickup")?.message : undefined} valid={!scheduledPickupInvalid}>
+              <input type="datetime-local" required min={minPickupDateTime} value={pickupScheduledLocal} onBlur={() => touchParcelField("parcel-scheduled-pickup")} onChange={(event) => setPickupScheduledLocal(event.target.value)} className={input} />
+            </FormFieldFeedback>
+          </div>}
+        </section>
+
+        <div className="mt-4">
+        <FormFieldFeedback id="parcel-description" label={parcelDirection === "send" ? "Contenu à transporter" : "Colis ou article à recevoir"} required value={description} error={showParcelIssue("parcel-description") ? parcelIssueFor("parcel-description")?.message : undefined} valid={Boolean(description.trim())}><input required value={description} onBlur={() => touchParcelField("parcel-description")} onChange={(e) => setDescription(e.target.value)} maxLength={200} placeholder={parcelDirection === "send" ? "ex. Un carton de vêtements" : "ex. Une commande récupérée au marché"} className={input} /></FormFieldFeedback>
+        </div>
         <div className="mt-4 rounded-2xl bg-secondary p-3">
-          <p className="mb-2 text-sm font-bold text-secondary-foreground">1. Ramassage</p>
-          <label className="text-xs font-semibold text-muted-foreground">Lieu de départ</label>
-          <input value={pickupAddress} onChange={(e) => setPickupAddress(e.target.value)} maxLength={200} placeholder="ex. Soba, près du marché" className={input} />
-          <label className="mt-2 block text-xs font-semibold text-muted-foreground">Contact expéditeur</label>
-          <input value={pickupContact} onChange={(e) => setPickupContact(e.target.value)} maxLength={80} placeholder="Nom et téléphone" className={input} />
+          <p className="mb-2 text-sm font-bold text-secondary-foreground">1. {parcelDirection === "send" ? "Ramassage du colis" : "Point de retrait du colis"}</p>
+          <FormFieldFeedback id="parcel-pickup-address" label={parcelDirection === "send" ? "Lieu de départ" : "Lieu où se trouve le colis"} required value={pickupAddress} error={showParcelIssue("parcel-pickup-address") ? parcelIssueFor("parcel-pickup-address")?.message : undefined} valid={Boolean(pickupAddress.trim())}><input required value={pickupAddress} onBlur={() => touchParcelField("parcel-pickup-address")} onChange={(e) => setPickupAddress(e.target.value)} maxLength={200} placeholder="ex. Soba, près du marché" className={input} /></FormFieldFeedback>
+          <div className="mt-2"><FormFieldFeedback id="parcel-pickup-contact" label={parcelDirection === "send" ? "Contact expéditeur" : "Contact au point de retrait"} required value={pickupContact} error={showParcelIssue("parcel-pickup-contact") ? parcelIssueFor("parcel-pickup-contact")?.message : undefined} valid={Boolean(pickupContact.trim())}><input required value={pickupContact} onBlur={() => touchParcelField("parcel-pickup-contact")} onChange={(e) => setPickupContact(e.target.value)} maxLength={80} placeholder="Nom et téléphone" className={input} /></FormFieldFeedback></div>
         </div>
         <div className="mt-3 rounded-2xl bg-secondary p-3">
-          <p className="mb-2 text-sm font-bold text-secondary-foreground">2. Livraison</p>
-          <label className="text-xs font-semibold text-muted-foreground">Lieu d’arrivée</label>
-          <input value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} maxLength={200} placeholder="ex. Koko, face pharmacie" className={input} />
-          <label className="mt-2 block text-xs font-semibold text-muted-foreground">Contact destinataire</label>
-          <input value={deliveryContact} onChange={(e) => setDeliveryContact(e.target.value)} maxLength={80} placeholder="Nom et téléphone" className={input} />
+          <p className="mb-2 text-sm font-bold text-secondary-foreground">2. {parcelDirection === "send" ? "Livraison au destinataire" : "Votre adresse de livraison"}</p>
+          <FormFieldFeedback id="parcel-delivery-address" label={parcelDirection === "send" ? "Lieu d’arrivée" : "Où souhaitez-vous recevoir le colis ?"} required value={deliveryAddress} error={showParcelIssue("parcel-delivery-address") ? parcelIssueFor("parcel-delivery-address")?.message : undefined} valid={Boolean(deliveryAddress.trim())}><input required value={deliveryAddress} onBlur={() => touchParcelField("parcel-delivery-address")} onChange={(e) => setDeliveryAddress(e.target.value)} maxLength={200} placeholder="ex. Koko, face pharmacie" className={input} /></FormFieldFeedback>
+          <div className="mt-2"><FormFieldFeedback id="parcel-delivery-contact" label={parcelDirection === "send" ? "Contact destinataire" : "Votre nom et votre téléphone"} required value={deliveryContact} error={showParcelIssue("parcel-delivery-contact") ? parcelIssueFor("parcel-delivery-contact")?.message : undefined} valid={Boolean(deliveryContact.trim())}><input required value={deliveryContact} onBlur={() => touchParcelField("parcel-delivery-contact")} onChange={(e) => setDeliveryContact(e.target.value)} maxLength={80} placeholder="Nom et téléphone" className={input} /></FormFieldFeedback></div>
           <button onClick={locate} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-card py-2.5 text-sm font-semibold"><Navigation className="size-4" />Partager la position de livraison</button>
           {geo && <p className="mt-1 text-xs text-muted-foreground">{geo}</p>}
         </div>
@@ -10196,6 +10323,7 @@ function ParcelForm({ session, done }: { session: Session; done: () => void }) {
         </div>
         <div className="mt-4 flex justify-between border-t pt-3 text-lg"><span className="font-bold">Total à payer</span><b>{fcfa(finalFee)}</b></div>
         {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+        {validationAttempted && <FormValidationSummary issues={validationIssues} />}
         <button disabled={busy} onClick={submit} className="mt-3 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60">{busy ? "Envoi…" : "Rechercher un livreur"}</button>
       </Card>
     </>
@@ -10570,6 +10698,8 @@ function ClientSupportContent({
   const [description, setDescription] = useState("");
   const [formError, setFormError] = useState("");
   const [sendMessage, setSendMessage] = useState("");
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [descriptionTouched, setDescriptionTouched] = useState(false);
   const recentOrders = [...orders].sort((left, right) => Date.parse(right.receivedAt ?? "") - Date.parse(left.receivedAt ?? "")).slice(0, 12);
   const selectedOrder = orders.find((order) => order.id === selectedOrderId);
   const supportOrders = selectedOrder && !recentOrders.some((order) => order.id === selectedOrder.id)
@@ -10588,10 +10718,12 @@ function ClientSupportContent({
   const contactUrl = `https://wa.me/${VIVIS_SUPPORT_WA_NUMBER}?text=${encodeURIComponent(contactText)}`;
   const submitTicket = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setValidationAttempted(true);
     const text = description.trim();
     if (text.length < 5) {
       setFormError("Décrivez le problème en quelques mots (5 caractères minimum).");
       setSendMessage("");
+      focusFirstInvalidField([{ id: "client-support-description", label: "Description du problème", message: "Décrivez le problème en quelques mots (5 caractères minimum)." }]);
       return;
     }
     const ticketText = [
@@ -10644,15 +10776,13 @@ function ClientSupportContent({
 
       <section className="client-support-section" aria-labelledby="client-support-ticket-title">
         <h3 id="client-support-ticket-title" className="client-support-heading">Signaler un problème</h3>
-        <form className="client-support-form" onSubmit={submitTicket}>
-          <label>
-            Sujet du problème
-            <select value={subject} onChange={(event) => setSubject(event.target.value as (typeof CLIENT_SUPPORT_SUBJECTS)[number])}>
+        <form noValidate className="client-support-form" onSubmit={submitTicket}>
+          <FormFieldFeedback id="client-support-subject" label="Sujet du problème" required value={subject} valid={Boolean(subject)}>
+            <select required value={subject} onChange={(event) => setSubject(event.target.value as (typeof CLIENT_SUPPORT_SUBJECTS)[number])}>
               {CLIENT_SUPPORT_SUBJECTS.map((item) => <option key={item} value={item}>{item}</option>)}
             </select>
-          </label>
-          <label>
-            Commande concernée <span>(facultatif)</span>
+          </FormFieldFeedback>
+          <FormFieldFeedback id="client-support-order" label={<>Commande concernée <span>(facultatif)</span></>} value={selectedOrderId}>
             <select value={selectedOrderId} onChange={(event) => { setSelectedOrderId(event.target.value); setSendMessage(""); }}>
               <option value="">Aucune commande</option>
               {supportOrders.map((order) => (
@@ -10661,14 +10791,14 @@ function ClientSupportContent({
                 </option>
               ))}
             </select>
-          </label>
-          <label>
-            Expliquez brièvement votre problème
-            <textarea value={description} onChange={(event) => { setDescription(event.target.value); setFormError(""); setSendMessage(""); }} maxLength={500} rows={3} required placeholder="Ex. Mon livreur est en retard depuis…" />
-            <span className="client-support-counter">{description.length}/500</span>
-          </label>
+          </FormFieldFeedback>
+          <FormFieldFeedback id="client-support-description" label="Expliquez brièvement votre problème" required value={description} error={(validationAttempted || descriptionTouched) && description.trim().length < 5 ? "Décrivez le problème en quelques mots (5 caractères minimum)." : undefined} valid={description.trim().length >= 5}>
+            <textarea value={description} onBlur={() => setDescriptionTouched(true)} onChange={(event) => { setDescription(event.target.value); setFormError(""); setSendMessage(""); }} maxLength={500} rows={3} required placeholder="Ex. Mon livreur est en retard depuis…" />
+          </FormFieldFeedback>
+          <span className="client-support-counter">{description.length}/500</span>
           {formError && <p role="alert" className="client-support-error">{formError}</p>}
           {sendMessage && <p role="status" className="client-support-success">{sendMessage}</p>}
+          {validationAttempted && <FormValidationSummary issues={description.trim().length < 5 ? [{ id: "client-support-description", label: "Description du problème", message: "Décrivez le problème en quelques mots (5 caractères minimum)." }] : []} />}
           <button type="submit" className="client-support-submit"><MessageCircle aria-hidden="true" className="size-4" />Envoyer le signalement</button>
           <p className="client-support-hint">Le signalement est préparé dans WhatsApp; l’envoi final se confirme dans l’application.</p>
         </form>
@@ -10709,7 +10839,8 @@ function ClientTrack({ store, session, onSupport }: { store: Store; session: Ses
           )}
           {o.kind === "colis" && o.rawStatus && (
             <p aria-live="polite" className="mt-2 rounded-xl bg-muted px-3 py-2 text-xs font-medium">
-              {o.rawStatus === "nouvelle" ? "Votre demande attend un livreur."
+              {o.rawStatus === "planifiee" ? "Votre ramassage est programmé. Le livreur sera prévenu à l’heure prévue."
+                : o.rawStatus === "nouvelle" ? "Votre demande attend un livreur."
                 : o.rawStatus === "acceptee" ? "Le livreur se dirige vers le point de ramassage."
                 : o.rawStatus === "retiree" ? "Le colis a été ramassé et est en route vers le destinataire."
                 : o.rawStatus === "livree" ? "Colis remis au destinataire. Paiement à confirmer."
@@ -10749,6 +10880,12 @@ function PurchaseOrderForm({ session, done }: { session: Session; done: () => vo
   const [items, setItems] = useState([{ name: "", qty: "" }]);
   const [address, setAddress] = useState(""); const [pos, setPos] = useState<{ lat: number; lng: number } | null>(null);
   const [geo, setGeo] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const list = items.map((item) => ({ name: item.name.trim(), qty: item.qty.trim() || "1" })).filter((item) => item.name);
+  const validationIssues: FormValidationIssue[] = [
+    ...(list.length === 0 ? [{ id: "purchase-item-0", label: "Article à commander", message: "Ajoutez au moins un article." }] : []),
+    ...(!address.trim() && !pos ? [{ id: "purchase-address", label: "Lieu de livraison", message: "Indiquez le lieu ou partagez la position." }] : []),
+  ];
   const set = (i: number, k: "name" | "qty", v: string) => setItems((xs) => xs.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
   const locate = () => {
     if (!navigator.geolocation) { setGeo("Position non disponible sur ce téléphone"); return; }
@@ -10759,9 +10896,11 @@ function PurchaseOrderForm({ session, done }: { session: Session; done: () => vo
   };
   const submit = async () => {
     setErr("");
-    const list = items.map((x) => ({ name: x.name.trim(), qty: x.qty.trim() || "1" })).filter((x) => x.name);
-    if (list.length === 0) return setErr("Ajoutez au moins un article.");
-    if (!address.trim() && !pos) return setErr("Indiquez le lieu ou partagez la position.");
+    setValidationAttempted(true);
+    if (validationIssues.length > 0) {
+      focusFirstInvalidField(validationIssues);
+      return;
+    }
     setBusy(true);
     try {
       await send({ data: { code: session.code, items: list, address: address.trim(), lat: pos?.lat ?? null, lng: pos?.lng ?? null } });
@@ -10775,19 +10914,19 @@ function PurchaseOrderForm({ session, done }: { session: Session; done: () => vo
       <p className="-mt-2 mb-3 text-xs text-muted-foreground">Listez ce dont votre restaurant a besoin. Le distributeur prépare la facture puis un livreur vous livre.</p>
       <div className="space-y-2">
         {items.map((x, i) => (
-          <div key={i} className="flex gap-2">
+          <div key={i} className="grid grid-cols-[5rem_minmax(0,1fr)_auto] items-end gap-2">
             <input value={x.qty} onChange={(e) => set(i, "qty", e.target.value)} maxLength={20} placeholder="Qté" className={`${input} w-20`} />
-            <input value={x.name} onChange={(e) => set(i, "name", e.target.value)} maxLength={60} placeholder="ex. Casier Flag" className={`${input} flex-1`} />
+            <FormFieldFeedback id={`purchase-item-${i}`} label={`Article ${i + 1}`} required={i === 0} value={x.name} error={validationAttempted && i === 0 && !x.name.trim() ? "Ajoutez au moins un article." : undefined} valid={Boolean(x.name.trim())}><input value={x.name} onChange={(e) => set(i, "name", e.target.value)} maxLength={60} placeholder="ex. Casier Flag" className={`${input} flex-1`} /></FormFieldFeedback>
             {items.length > 1 && <button onClick={() => setItems((xs) => xs.filter((_, j) => j !== i))} aria-label="Retirer" className="px-1 text-muted-foreground"><Trash2 className="size-4" /></button>}
           </div>
         ))}
       </div>
       <button onClick={() => setItems((xs) => [...xs, { name: "", qty: "" }])} className="mt-2 flex items-center gap-1 text-sm font-semibold text-primary"><Plus className="size-4" />Ajouter un article</button>
-      <label className="mt-4 block text-xs font-semibold text-muted-foreground">Lieu de livraison</label>
-      <input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder="ex. Maquis Le Poro, Soba" className={`${input} w-full`} />
+      <FormFieldFeedback id="purchase-address" label="Lieu de livraison" required={!pos} value={address} error={validationAttempted && !address.trim() && !pos ? "Indiquez le lieu ou partagez la position." : undefined} valid={Boolean(address.trim() || pos)}><input value={address} onChange={(e) => setAddress(e.target.value)} maxLength={200} placeholder="ex. Maquis Le Poro, Soba" className={`${input} w-full`} /></FormFieldFeedback>
       <button onClick={locate} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-secondary py-2.5 text-sm font-semibold text-secondary-foreground"><Navigation className="size-4" />Partager ma position</button>
       {geo && <p className="mt-1 text-xs text-muted-foreground">{geo}</p>}
       {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
+      {validationAttempted && <FormValidationSummary issues={validationIssues} />}
       <button disabled={busy} onClick={submit} className="mt-4 w-full rounded-2xl bg-primary py-3.5 font-bold text-primary-foreground disabled:opacity-60">{busy ? "Envoi…" : "Envoyer au distributeur"}</button>
     </Card>
   );

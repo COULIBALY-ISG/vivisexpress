@@ -13,19 +13,27 @@ export function LegalConsentFields({
   onAcceptedChange,
   marketingOptIn,
   onMarketingChange,
+  error,
+  idPrefix = "account-legal-consent",
 }: {
   accepted: boolean;
   onAcceptedChange: (accepted: boolean) => void;
   marketingOptIn: boolean;
   onMarketingChange: (accepted: boolean) => void;
+  error?: string | undefined;
+  idPrefix?: string;
 }) {
+  const checkboxId = idPrefix;
+  const errorId = `${idPrefix}-error`;
   return (
-    <fieldset className="space-y-3 rounded-2xl border bg-muted/30 p-3 text-sm">
+    <fieldset aria-invalid={Boolean(error)} className={`space-y-3 rounded-2xl border bg-muted/30 p-3 text-sm ${error ? "border-[#EF4444] shadow-[0_0_0_3px_rgba(239,68,68,0.15)]" : ""}`}>
       <legend className="px-1 text-xs font-bold uppercase tracking-wide text-muted-foreground">Informations et consentement</legend>
       <label className="flex items-start gap-3 leading-5">
-        <input type="checkbox" required checked={accepted} onChange={(event) => onAcceptedChange(event.target.checked)} className="mt-1 size-4 shrink-0 accent-primary" />
-        <span>{legalConsentText}</span>
+        <input id={checkboxId} type="checkbox" required checked={accepted} aria-invalid={Boolean(error)} aria-describedby={error ? errorId : undefined} onChange={(event) => onAcceptedChange(event.target.checked)} className="mt-1 size-4 shrink-0 accent-primary" />
+        <span className="min-w-0 flex-1">{legalConsentText}</span>
+        {!accepted && <span className="vivis-required-badge">Requis</span>}
       </label>
+      {error && <p id={errorId} role="alert" className="vivis-field-error">{error}</p>}
       <label className="flex items-start gap-3 leading-5 text-muted-foreground">
         <input type="checkbox" checked={marketingOptIn} onChange={(event) => onMarketingChange(event.target.checked)} className="mt-1 size-4 shrink-0 accent-primary" />
         <span>J’accepte de recevoir des offres promotionnelles et actualités de VIVIS EXPRESS par notification ou SMS <span className="font-semibold">(facultatif)</span>.</span>
