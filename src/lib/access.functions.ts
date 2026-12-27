@@ -5,7 +5,7 @@ import { businessCodeInitials, personCodeInitials } from "@/lib/access-code-form
 import { createRegisteredAccessCode } from "@/lib/access-code-generator";
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
 
-const ROLES = ["distributeur", "fournisseur", "livreur", "client", "restaurant", "restaurateur", "restaurateur_equipe", "particulier"] as const;
+const ROLES = ["ceo", "distributeur", "fournisseur", "livreur", "client", "restaurant", "restaurateur", "restaurateur_equipe", "particulier"] as const;
 
 function metadataText(metadata: Record<string, unknown>, key: string) {
   const value = metadata[key];
@@ -16,35 +16,121 @@ function normalizedPhone(phone: string) {
   return phone.replace(/[\s()-]/g, "");
 }
 
-async function isAdmin(code: string) {
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const expected = process.env["ADMIN_CODE"];
-  // A missing admin login must not block ordinary access-code authentication.
-  if (!expected) return false;
-  const a = createHash("sha256").update(code).digest();
-  const b = createHash("sha256").update(expected).digest();
-  return timingSafeEqual(a, b);
-}
-
-async function requireAdmin(code: string) {
-  if (!(await isAdmin(code))) throw new Error("Accès refusé");
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  return supabaseAdmin;
+async function requireAdmin(_code?: string) {
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession();
+  if (identity.role !== "admin") throw new Error("Accès administrateur requis");
+  return identity.db;
 }
 
 export const loginWithCode = createServerFn({ method: "POST" })
   .inputValidator((d) => z.object({ code: z.string().trim().min(1).max(64) }).parse(d))
   .handler(async ({ data }) => {
+    const { accessCodeAttemptPrefix, beginAuthenticationAttempt, createAppSession, finishAuthenticationAttempt, revokeCurrentAppSession, verifyAccessCode } = await import("@/lib/auth-session.server");
     const code = data.code.toUpperCase();
-    if (await isAdmin(data.code)) return { ok: true as const, role: "admin" as const, name: "Administrateur" };
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: row, error } = await supabaseAdmin.from("access_codes").select("role,name,active").eq("code", code).maybeSingle();
-    if (error) {
-      console.error("[Access code login] Supabase lookup failed", error.message);
-      return { ok: false as const, error: "Le code n’a pas pu être vérifié. Réessayez dans quelques instants." };
+    const attempt = await beginAuthenticationAttempt(accessCodeAttemptPrefix(code), "code_login");
+    if (!attempt.allowed || !attempt.attempt_id) {
+      return { ok: false as const, error: "Trop de tentatives échouées. Réessayez dans 15 minutes." };
     }
-    if (!row || !row.active) return { ok: false as const };
-    return { ok: true as const, role: row.role as (typeof ROLES)[number], name: row.name };
+    let finished = false;
+    let sessionCreated = false;
+    try {
+      const account = await verifyAccessCode(code);
+      if (!account) {
+        await finishAuthenticationAttempt(attempt.attempt_id, false, "invalid_credentials");
+        finished = true;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { ok: false as const };
+      }
+      await createAppSession({ accountCode: account.accountCode, role: account.role });
+      sessionCreated = true;
+      await finishAuthenticationAttempt(attempt.attempt_id, true);
+      finished = true;
+      return {
+        ok: true as const,
+        role: account.role as (typeof ROLES)[number],
+        name: account.name,
+        code: account.accountCode,
+      };
+    } catch (error) {
+      if (sessionCreated) await revokeCurrentAppSession().catch(() => {});
+      if (!finished) await finishAuthenticationAttempt(attempt.attempt_id, false, "verification_error").catch(() => {});
+      throw error;
+    }
+  });
+
+export const getCurrentSession = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({}).parse(value))
+  .handler(async () => {
+    const { getCurrentAppIdentity } = await import("@/lib/auth-session.server");
+    const identity = await getCurrentAppIdentity();
+    return {
+      role: identity.role as (typeof ROLES)[number] | "admin",
+      name: identity.name,
+      code: identity.code,
+    };
+  });
+
+export const logoutCurrentSession = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({}).parse(value))
+  .handler(async () => {
+    const { revokeCurrentAppSession } = await import("@/lib/auth-session.server");
+    await revokeCurrentAppSession();
+    return { ok: true };
+  });
+
+export const beginAdminAuthenticationAttempt = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    email: z.string().trim().email().max(254),
+    attemptType: z.enum(["admin_login", "admin_mfa"]),
+  }).parse(value))
+  .handler(async ({ data }) => {
+    const { beginAuthenticationAttempt } = await import("@/lib/auth-session.server");
+    const attempt = await beginAuthenticationAttempt(data.email.toLowerCase(), data.attemptType);
+    return attempt.allowed && attempt.attempt_id
+      ? { allowed: true as const, attemptId: attempt.attempt_id }
+      : { allowed: false as const, attemptId: null };
+  });
+
+export const failAdminAuthenticationAttempt = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    attemptId: z.string().uuid(),
+    reason: z.enum(["invalid_credentials", "invalid_mfa", "verification_error"]),
+  }).parse(value))
+  .handler(async ({ data }) => {
+    const { failAdminAuthenticationAttempt: failAttempt } = await import("@/lib/auth-session.server");
+    await failAttempt(data.attemptId, data.reason);
+    return { ok: true };
+  });
+
+export const completeAdminPasswordAttempt = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    attemptId: z.string().uuid(),
+    email: z.string().trim().email().max(254),
+    accessToken: z.string().min(1).max(8192),
+  }).parse(value))
+  .handler(async ({ data }) => {
+    const { completeAdminPasswordAttempt: completeAttempt } = await import("@/lib/auth-session.server");
+    await completeAttempt(data.attemptId, data.email, data.accessToken);
+    return { ok: true };
+  });
+
+export const completeAdminMfaLogin = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({
+    accessToken: z.string().min(1).max(8192),
+    attemptId: z.string().uuid(),
+    email: z.string().trim().email().max(254),
+  }).parse(value))
+  .handler(async ({ data }) => {
+    const { completeAdminMfaAttempt, createAppSession, revokeCurrentAppSession } = await import("@/lib/auth-session.server");
+    const authUserId = await completeAdminMfaAttempt(data.attemptId, data.email, data.accessToken);
+    try {
+      await createAppSession({ authUserId, role: "admin", aal: "aal2" });
+    } catch (sessionError) {
+      await revokeCurrentAppSession().catch(() => {});
+      throw sessionError;
+    }
+    return { role: "admin" as const, name: "Administrateur", code: "ADMIN" };
   });
 
 export const ensureCustomerAccount = createServerFn({ method: "POST" })
@@ -159,6 +245,7 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
         }
       }
 
+      await (await import("@/lib/auth-session.server")).createAppSession({ accountCode: code, role: "client" });
       metric("customer.account_identity.resolved", 1, { outcome: "success" });
       return { role: "client" as const, name, code };
     } catch (error) {
@@ -170,19 +257,88 @@ export const ensureCustomerAccount = createServerFn({ method: "POST" })
   });
 
 export const listCodes = createServerFn({ method: "POST" })
-  .inputValidator((d) => z.object({ admin: z.string() }).parse(d))
+  .inputValidator((d) => z.object({ admin: z.string().trim().min(1).max(64) }).parse(d))
   .handler(async ({ data }) => {
     const db = await requireAdmin(data.admin);
-    const { data: rows, error } = await db.from("access_codes").select("*").order("created_at", { ascending: false });
+    const { data: rows, error } = await db.from("access_codes")
+      .select("code,role,name,active,available,daily_late_pickups,is_suspended_until,business_category,business_specialty,manager_name,postal_address,account_phone,driver_phone,restaurant_id,created_at")
+      .order("created_at", { ascending: false });
     if (error) throw new Error(error.message);
-    return rows;
+    const restaurantIds = [...new Set((rows ?? [])
+      .filter((row: { restaurant_id?: string | null }) => Boolean(row.restaurant_id))
+      .map((row: { restaurant_id?: string | null }) => row.restaurant_id as string))];
+    const restaurantPhones = new Map<string, string>();
+    if (restaurantIds.length > 0) {
+      const { data: restaurants, error: restaurantError } = await db.from("restaurants")
+        .select("id,telephone")
+        .in("id", restaurantIds);
+      if (restaurantError) throw new Error(restaurantError.message);
+      for (const restaurant of restaurants ?? []) {
+        if (restaurant.telephone) restaurantPhones.set(restaurant.id, restaurant.telephone);
+      }
+    }
+    const { data: credentials, error: credentialsError } = await db.from("access_code_credentials")
+      .select("account_code,code_prefix,last_used_at,code_ciphertext")
+      .eq("active", true);
+    if (credentialsError) throw new Error("Impossible de charger les informations sécurisées des codes d’accès.");
+    const byAccount = new Map<string, { code_prefix: string; last_used_at: string | null; can_reveal: boolean }>(
+      (credentials ?? []).map((credential: { account_code: string; code_prefix: string; last_used_at: string | null; code_ciphertext: string | null }) => [
+        credential.account_code,
+        { code_prefix: credential.code_prefix, last_used_at: credential.last_used_at, can_reveal: Boolean(credential.code_ciphertext) },
+      ]),
+    );
+    return (rows ?? []).map((row: {
+      code: string;
+      role: string;
+      name: string;
+      active: boolean;
+      available: boolean;
+      daily_late_pickups: number;
+      is_suspended_until: string | null;
+      business_category?: string | null;
+      business_specialty?: string | null;
+      manager_name?: string | null;
+      postal_address?: string | null;
+      account_phone?: string | null;
+      driver_phone?: string | null;
+      restaurant_id?: string | null;
+      created_at: string;
+    }) => {
+      const credential = byAccount.get(row.code);
+      const prefix = credential?.code_prefix ?? row.code.slice(0, 7);
+      const { account_phone, driver_phone, restaurant_id, ...codeRow } = row;
+      return {
+        ...codeRow,
+        codeDisplay: `${prefix}${"•".repeat(20)}`,
+        codeCanBeRevealed: credential?.can_reveal ?? false,
+        lastUsedAt: credential?.last_used_at ?? null,
+        phone: account_phone?.trim() || driver_phone?.trim() || (restaurant_id ? restaurantPhones.get(restaurant_id)?.trim() : null) || null,
+      };
+    });
+  });
+
+export const revealAccessCode = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ admin: z.string().trim().min(1).max(64), accountCode: z.string().trim().min(1).max(64) }).parse(d))
+  .handler(async ({ data }) => {
+    const db = await requireAdmin(data.admin);
+    const { data: credential, error } = await db.from("access_code_credentials")
+      .select("code_ciphertext,code_nonce,code_auth_tag")
+      .eq("account_code", data.accountCode)
+      .eq("active", true)
+      .maybeSingle();
+    if (error || !credential) throw new Error("Code d’accès introuvable ou désactivé.");
+    if (!credential.code_ciphertext || !credential.code_nonce || !credential.code_auth_tag) {
+      throw new Error("Ce code ancien ne peut pas être révélé. Régénérez-le pour pouvoir le consulter.");
+    }
+    const { decryptAccessCodeCredential } = await import("@/lib/auth-session.server");
+    return { accessCode: decryptAccessCodeCredential(credential) };
   });
 
 export const createCode = createServerFn({ method: "POST" })
   .inputValidator((d) =>
     z
       .object({
-        admin: z.string(),
+        admin: z.string().trim().min(1).max(64),
         role: z
           .enum(ROLES)
           .refine((role) => !["restaurateur", "restaurateur_equipe"].includes(role)),
@@ -220,6 +376,7 @@ export const createCode = createServerFn({ method: "POST" })
       name,
       initials,
     });
+    const credential = await (await import("@/lib/auth-session.server")).issueAccessCodeCredential(db, code, data.role, name);
     if (data.postalAddress) {
       const { error } = await db.from("access_codes")
         .update({ postal_address: data.postalAddress })
@@ -229,20 +386,60 @@ export const createCode = createServerFn({ method: "POST" })
         throw new Error("Impossible d’enregistrer l’adresse postale. Vérifiez que la migration des profils est appliquée.");
       }
     }
-    return { code };
+    return { code, accessCode: credential.code, codePrefix: credential.prefix };
+  });
+
+export const regenerateAccessCode = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ admin: z.string().trim().min(1).max(64).optional(), accountCode: z.string().trim().min(1).max(64) }).parse(d))
+  .handler(async ({ data }) => {
+    const db = await requireAdmin(data.admin);
+    const { data: account, error } = await db.from("access_codes")
+      .select("code,role,name,active")
+      .eq("code", data.accountCode)
+      .maybeSingle();
+    if (error || !account || !account.active) throw new Error("Compte introuvable ou désactivé.");
+    const credential = await (await import("@/lib/auth-session.server")).issueAccessCodeCredential(db, account.code, account.role, account.name);
+    return { accountCode: account.code, accessCode: credential.code, codePrefix: credential.prefix };
+  });
+
+export const regenerateAllAccessCodes = createServerFn({ method: "POST" })
+  .inputValidator((d) => z.object({ admin: z.string().trim().min(1).max(64) }).parse(d))
+  .handler(async ({ data }) => {
+    const db = await requireAdmin(data.admin);
+    const { data: accounts, error } = await db.from("access_codes")
+      .select("code,role,name")
+      .eq("active", true)
+      .order("created_at", { ascending: true });
+    if (error) throw new Error("Impossible de charger les codes actifs à régénérer.");
+    const activeAccounts = (accounts ?? []) as Array<{ code: string; role: string; name: string }>;
+    const { issueAccessCodeCredentialsBatch } = await import("@/lib/auth-session.server");
+    const generated = await issueAccessCodeCredentialsBatch(db, activeAccounts);
+    const byAccount = new Map(generated.map((credential) => [credential.accountCode, credential.code]));
+    return activeAccounts.map((account) => ({
+      accountCode: account.code,
+      role: account.role,
+      name: account.name,
+      accessCode: byAccount.get(account.code) ?? "",
+    }));
   });
 
 export const setCodeActive = createServerFn({ method: "POST" })
-  .inputValidator((d) => z.object({ admin: z.string(), code: z.string(), active: z.boolean() }).parse(d))
+  .inputValidator((d) => z.object({ admin: z.string().trim().min(1).max(64), code: z.string().trim().min(1).max(64), active: z.boolean() }).parse(d))
   .handler(async ({ data }) => {
     const db = await requireAdmin(data.admin);
     const { error } = await db.from("access_codes").update({ active: data.active }).eq("code", data.code);
     if (error) throw new Error(error.message);
+    if (!data.active) {
+      const { error: credentialError } = await db.from("access_code_credentials").update({ active: false }).eq("account_code", data.code);
+      if (credentialError) throw new Error("Compte désactivé, mais la révocation de son code a échoué.");
+      const { error: sessionError } = await db.from("short_sessions").update({ revoked: true }).eq("account_code", data.code);
+      if (sessionError) throw new Error("Compte désactivé, mais la révocation de ses sessions a échoué.");
+    }
     return { ok: true };
   });
 
 export const deleteCode = createServerFn({ method: "POST" })
-  .inputValidator((d) => z.object({ admin: z.string(), code: z.string().trim().min(1).max(64) }).parse(d))
+  .inputValidator((d) => z.object({ admin: z.string().trim().min(1).max(64), code: z.string().trim().min(1).max(64) }).parse(d))
   .handler(async ({ data }) => {
     const db = await requireAdmin(data.admin);
     const { error } = await db.from("access_codes").delete().eq("code", data.code);

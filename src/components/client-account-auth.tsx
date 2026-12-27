@@ -5,6 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { LegalConsentFields } from "@/components/legal-account-controls";
 import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
+import { SecretVisibilityButton } from "@/components/secret-visibility-button";
 
 type AccountView = "login" | "signup";
 type AccountMethod = "email" | "phone";
@@ -76,7 +77,9 @@ export function ClientAccountAuth({
   const [marketingOptIn, setMarketingOptIn] = useState(false);
   const [email, setEmail] = useState(initialMethod === "email" ? initialIdentifier : "");
   const [password, setPassword] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [otp, setOtp] = useState("");
+  const [otpVisible, setOtpVisible] = useState(true);
   const [otpSent, setOtpSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
@@ -449,17 +452,20 @@ export function ClientAccountAuth({
             />
           </FormFieldFeedback>
           <FormFieldFeedback id="account-password" label="Mot de passe" required value={password} error={shouldShowFieldError("password") ? emailFieldErrors.password : undefined} valid={Boolean(password && password.length >= 6)}>
-            <input
-              autoComplete={view === "signup" ? "new-password" : "current-password"}
-              type="password"
-              ref={passwordInputRef}
-              minLength={6}
-              required
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              onBlur={() => markTouched("password")}
-              className="min-h-11 w-full rounded-xl border bg-background px-3 text-base"
-            />
+            <div className="relative mt-1">
+              <input
+                autoComplete={view === "signup" ? "new-password" : "current-password"}
+                type={passwordVisible ? "text" : "password"}
+                ref={passwordInputRef}
+                minLength={6}
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                onBlur={() => markTouched("password")}
+                className="min-h-11 w-full rounded-xl border bg-background px-3 pr-12 text-base"
+              />
+              <SecretVisibilityButton visible={passwordVisible} onToggle={() => setPasswordVisible((value) => !value)} label="le mot de passe" className="absolute right-1 top-1/2 -translate-y-1/2" />
+            </div>
           </FormFieldFeedback>
           {view === "signup" && (
             <LegalConsentFields accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} error={shouldShowFieldError("legalConsent") ? emailFieldErrors.legalConsent : undefined} />
@@ -534,17 +540,21 @@ export function ClientAccountAuth({
           </FormFieldFeedback>
           {otpSent && (
             <FormFieldFeedback id="account-otp" label="Code reçu par SMS" required value={otp} error={shouldShowFieldError("otp") ? phoneFieldErrors.otp : undefined} valid={Boolean(otp.trim())}>
-              <input
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={8}
-                required
-                value={otp}
-                onChange={(event) => setOtp(event.target.value)}
-                onBlur={() => markTouched("otp")}
-                className="min-h-11 w-full rounded-xl border bg-background px-3 tracking-widest"
-              />
+              <div className="relative mt-1">
+                <input
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  type={otpVisible ? "text" : "password"}
+                  pattern="[0-9]*"
+                  maxLength={8}
+                  required
+                  value={otp}
+                  onChange={(event) => setOtp(event.target.value)}
+                  onBlur={() => markTouched("otp")}
+                  className="min-h-11 w-full rounded-xl border bg-background px-3 pr-12 tracking-widest"
+                />
+                <SecretVisibilityButton visible={otpVisible} onToggle={() => setOtpVisible((value) => !value)} label="le code SMS" className="absolute right-1 top-1/2 -translate-y-1/2" />
+              </div>
             </FormFieldFeedback>
           )}
           {view === "signup" && !otpSent && (

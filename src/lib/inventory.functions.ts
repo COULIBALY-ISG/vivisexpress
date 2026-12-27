@@ -5,15 +5,8 @@ import type { Database } from "@/integrations/supabase/types";
 
 const codeSchema = z.string().trim().min(1).max(64);
 async function identify(code: string) {
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const expected = process.env["ADMIN_CODE"];
-  const hash = (value: string) => createHash("sha256").update(value).digest();
-  const admin = expected && timingSafeEqual(hash(code), hash(expected));
-  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-  if (admin) return { db, role: "admin" };
-  const { data, error } = await db.from("access_codes").select("role,active").eq("code", code.toUpperCase()).maybeSingle();
-  if (error || !data?.active) throw new Error("Code invalide ou désactivé");
-  return { db, role: data.role };
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  return identifyAppSession(code.toUpperCase());
 }
 
 export const getInventory = createServerFn({ method: "POST" })
@@ -29,7 +22,7 @@ export const getInventory = createServerFn({ method: "POST" })
       products: [...PRODUCTS, ...(products.data ?? [])],
       depots: DEPOTS.map((depot) => ({ ...depot, stock: {
         ...depot.stock,
-        ...Object.fromEntries((stocks.data ?? []).filter((row) => row.depot_id === depot.id).map((row) => [row.product_id, row.quantity])),
+        ...Object.fromEntries((stocks.data ?? []).filter((row: any) => row.depot_id === depot.id).map((row: any) => [row.product_id, row.quantity])),
       } })),
     };
   });

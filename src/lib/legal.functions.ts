@@ -10,12 +10,9 @@ async function getDb() {
 }
 
 async function isAdminCode(code: string) {
-  const expected = process.env["ADMIN_CODE"];
-  if (!expected) return false;
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const actual = createHash("sha256").update(code.trim().toUpperCase()).digest();
-  const configured = createHash("sha256").update(expected.trim().toUpperCase()).digest();
-  return timingSafeEqual(actual, configured);
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  try { return (await identifyAppSession(code.trim().toUpperCase())).role === "admin"; }
+  catch { return false; }
 }
 
 async function resolveActiveAccount(db: any, code: string, accessToken?: string) {
@@ -28,9 +25,11 @@ async function resolveActiveAccount(db: any, code: string, accessToken?: string)
     if (error || !row || row.code !== code) throw new Error("Ce compte ne correspond pas à la session ouverte.");
     return { row, authUserId: authData.user.id };
   }
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code);
   const { data: row, error } = await db.from("access_codes")
     .select("code,role,name,active,auth_user_id,restaurant_id,legal_terms_version,legal_privacy_version,legal_consent_at,marketing_opt_in")
-    .eq("code", code).eq("active", true).maybeSingle();
+    .eq("code", identity.code).eq("active", true).maybeSingle();
   if (error) {
     const schemaMissing = ["42703", "42P01", "PGRST202", "PGRST204"].includes(error.code);
     throw new Error(schemaMissing
@@ -84,17 +83,16 @@ export const recordLegalConsent = createServerFn({ method: "POST" })
 type FneActor = { issuerType: "vivis" | "restaurant"; restaurantId: string | null; role: string };
 
 async function resolveFneActor(db: any, code: string, scope: "vivis" | "restaurant"): Promise<FneActor> {
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code);
   if (scope === "vivis") {
-    if (!(await isAdminCode(code))) throw new Error("Seul l’administrateur peut modifier les réglages FNE de VIVIS.");
+    if (identity.role !== "admin") throw new Error("Seul l’administrateur peut modifier les réglages FNE de VIVIS.");
     return { issuerType: "vivis", restaurantId: null, role: "admin" };
   }
-  const { data: row, error } = await db.from("access_codes")
-    .select("role,restaurant_id,active")
-    .eq("code", code).eq("active", true).maybeSingle();
-  if (error || !row || !["restaurant", "restaurateur"].includes(row.role) || !row.restaurant_id) {
+  if (!["restaurant", "restaurateur"].includes(identity.role) || !identity.restaurantId) {
     throw new Error("Accès au réglage FNE du commerce refusé.");
   }
-  return { issuerType: "restaurant", restaurantId: row.restaurant_id, role: row.role };
+  return { issuerType: "restaurant", restaurantId: identity.restaurantId, role: identity.role };
 }
 
 export const getFneIssuerSettings = createServerFn({ method: "POST" })
@@ -142,6 +140,14 @@ export const requestAccountDeletion = createServerFn({ method: "POST" })
   }).parse(value))
   .handler(async ({ data }) => {
     const db = await getDb();
+    let authenticatedUser: { id: string } | null = null;
+    if (data.accessToken) {
+      const { data: authData, error: authError } = await db.auth.getUser(data.accessToken);
+      if (authError || !authData.user) throw new Error("Votre session a expiré. Reconnectez-vous.");
+      authenticatedUser = authData.user;
+    }
+    const appIdentity = authenticatedUser ? null : await (await import("@/lib/auth-session.server")).identifyAppSession(data.code);
+    if (appIdentity && appIdentity.code !== data.code) throw new Error("La session ne correspond pas au compte à supprimer.");
     const { data: account, error: accountError } = await db.from("access_codes")
       .select("code,role,active,auth_user_id,customer_profile_photo_path,driver_profile_photo_path,driver_identity_document_path,driver_license_document_path")
       .eq("code", data.code).maybeSingle();
@@ -152,6 +158,9 @@ export const requestAccountDeletion = createServerFn({ method: "POST" })
         .select("id,auth_user_id,status").eq("account_code", data.code)
         .eq("status", "auth_cleanup_pending").order("requested_at", { ascending: false }).limit(1).maybeSingle();
       if (error || !pending) throw new Error("Ce code VIVIS ne correspond à aucune demande à terminer.");
+      if (!authenticatedUser || authenticatedUser.id !== pending.auth_user_id) {
+        throw new Error("Reconnectez-vous au compte client à fermer pour terminer sa suppression.");
+      }
       if (pending.auth_user_id) {
         const { error: authDeleteError } = await db.auth.admin.deleteUser(pending.auth_user_id);
         if (authDeleteError && !/user not found|not found/i.test(authDeleteError.message)) {
@@ -165,11 +174,10 @@ export const requestAccountDeletion = createServerFn({ method: "POST" })
       return { deleted: true as const };
     }
 
-    if (data.accessToken) {
-      const { data: authData, error: authError } = await db.auth.getUser(data.accessToken);
-      if (authError || !authData.user || authData.user.id !== account.auth_user_id) {
-        throw new Error("La session ne correspond pas au compte à supprimer.");
-      }
+    if (authenticatedUser) {
+      if (authenticatedUser.id !== account.auth_user_id) throw new Error("La session ne correspond pas au compte à supprimer.");
+    } else if (!appIdentity || appIdentity.role === "admin" || appIdentity.code !== account.code) {
+      throw new Error("La session ne correspond pas au compte à supprimer.");
     }
     const { data: removal, error: removalError } = await db.rpc("anonymize_vivis_account", { _code: data.code });
     const result = Array.isArray(removal) ? removal[0] : removal;

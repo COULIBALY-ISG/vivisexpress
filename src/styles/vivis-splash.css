@@ -1,0 +1,252 @@
+.vivis-splash {
+  position: fixed;
+  z-index: 2147483000;
+  inset: 0;
+  display: grid;
+  min-height: 100vh;
+  min-height: 100svh;
+  min-height: 100dvh;
+  overflow: hidden;
+  place-items: center;
+  background:
+    radial-gradient(ellipse at 50% 44%, rgb(35 74 53 / 13%), transparent 34%),
+    #0e1113;
+  color: #f4f8f5;
+  opacity: 1;
+  transition: opacity 260ms ease;
+  isolation: isolate;
+}
+
+.vivis-splash--exiting {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.vivis-splash__brand {
+  display: flex;
+  width: min(calc(100vw - 2rem), 42rem);
+  flex-direction: column;
+  align-items: center;
+  transform: translateY(-3.5vh);
+  text-align: center;
+}
+
+.vivis-splash__lockup {
+  position: relative;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow: visible;
+  padding-left: clamp(2.15rem, 7vw, 3.6rem);
+}
+
+.vivis-splash__wordmark {
+  display: block;
+  width: max-content;
+  max-width: calc(100vw - 4.5rem);
+  margin: 0;
+  padding-right: 0.16em;
+  overflow: visible;
+  color: #34c77b;
+  font-family: Sora, Manrope, ui-sans-serif, system-ui, sans-serif;
+  max-width: 100%;
+  font-size: clamp(3.65rem, 15.2vw, 9.1rem);
+  font-weight: 800;
+  letter-spacing: -0.07em;
+  line-height: 0.92;
+  white-space: nowrap;
+  text-transform: uppercase;
+  text-shadow: 0 0 1.6rem rgb(46 168 98 / 18%);
+  animation:
+    vivis-wordmark-in 740ms 110ms cubic-bezier(0.18, 0.88, 0.28, 1.18) both,
+    vivis-wordmark-glow 1.8s 900ms ease-in-out infinite alternate;
+}
+
+.vivis-splash__speed-lines {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  display: flex;
+  width: clamp(1.65rem, 5.5vw, 2.75rem);
+  flex-direction: column;
+  align-items: flex-end;
+  gap: clamp(0.32rem, 1.2vw, 0.55rem);
+  transform: translateY(-50%);
+}
+
+.vivis-splash__speed-line {
+  display: block;
+  height: clamp(0.19rem, 0.72vw, 0.34rem);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #238d53, #42d487);
+  box-shadow: 0 0 0.8rem rgb(52 199 123 / 14%);
+  transform-origin: right center;
+  animation: vivis-speed-in 410ms cubic-bezier(0.2, 0.85, 0.25, 1) both;
+}
+
+.vivis-splash__speed-line--long {
+  width: 100%;
+  animation-delay: 20ms;
+}
+
+.vivis-splash__speed-line--medium {
+  width: 74%;
+  animation-delay: 75ms;
+}
+
+.vivis-splash__speed-line--short {
+  width: 47%;
+  animation-delay: 130ms;
+}
+
+.vivis-splash__tagline {
+  margin: clamp(1rem, 4vw, 1.55rem) 0 0;
+  padding-left: 0.27em;
+  color: rgb(234 243 237 / 78%);
+  font-family: Manrope, ui-sans-serif, system-ui, sans-serif;
+  font-size: clamp(0.66rem, 2.35vw, 0.96rem);
+  font-weight: 600;
+  letter-spacing: 0.28em;
+  line-height: 1.5;
+  text-transform: uppercase;
+  animation: vivis-tagline-in 560ms 460ms ease both;
+}
+
+.vivis-splash__spinner {
+  position: absolute;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + clamp(3.8rem, 12vh, 7.25rem));
+  left: 50%;
+  width: 3.75rem;
+  height: 3.75rem;
+  transform: translateX(-50%);
+  animation: vivis-spinner-rotate 1.08s linear infinite;
+}
+
+.vivis-splash__dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0.39rem;
+  height: 0.39rem;
+  margin: -0.195rem;
+  border-radius: 50%;
+  background: #34c77b;
+  transform: rotate(var(--vivis-dot-angle)) translateY(-1.55rem);
+}
+
+.vivis-splash__sound-toggle {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 1.1rem);
+  right: max(1.1rem, env(safe-area-inset-right, 0px));
+  display: inline-flex;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  place-items: center;
+  border: 1px solid rgb(239 248 242 / 13%);
+  border-radius: 50%;
+  background: rgb(255 255 255 / 3%);
+  color: rgb(234 243 237 / 72%);
+  cursor: pointer;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+  padding: 0 0.85rem;
+}
+
+.vivis-splash__sound-toggle--needs-gesture {
+  border-radius: 999px;
+  border-color: rgb(52 199 123 / 35%);
+  background: rgb(20 54 37 / 72%);
+  color: #a8f0c8;
+}
+
+.vivis-splash__sound-toggle span {
+  font: 700 0.78rem/1 Manrope, ui-sans-serif, system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.vivis-splash__sound-toggle:hover {
+  border-color: rgb(52 199 123 / 45%);
+  background: rgb(52 199 123 / 9%);
+  color: #52d88d;
+}
+
+.vivis-splash__sound-toggle:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.vivis-splash__sound-toggle:focus-visible {
+  outline: 2px solid #52d88d;
+  outline-offset: 3px;
+}
+
+.vivis-splash__sound-toggle svg {
+  width: 1.05rem;
+  height: 1.05rem;
+  stroke-width: 1.7;
+}
+
+@keyframes vivis-speed-in {
+  from { opacity: 0; transform: translateX(-2.4rem) scaleX(0.42); }
+  to { opacity: 1; transform: translateX(0) scaleX(1); }
+}
+
+@keyframes vivis-wordmark-in {
+  0% { opacity: 0; filter: drop-shadow(0 0 0 rgb(46 168 98 / 0%)); transform: translateY(0.7rem) scale(0.91); }
+  76% { opacity: 1; filter: drop-shadow(0 0 0.85rem rgb(46 168 98 / 18%)); transform: translateY(-0.08rem) scale(1.035); }
+  100% { opacity: 1; filter: drop-shadow(0 0 0.55rem rgb(46 168 98 / 13%)); transform: translateY(0) scale(1); }
+}
+
+@keyframes vivis-wordmark-glow {
+  from { text-shadow: 0 0 0.55rem rgb(46 168 98 / 13%); }
+  to { text-shadow: 0 0 1.45rem rgb(46 168 98 / 38%); }
+}
+
+@keyframes vivis-tagline-in {
+  from { opacity: 0; transform: translateY(0.4rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes vivis-spinner-rotate {
+  to { transform: translateX(-50%) rotate(360deg); }
+}
+
+@media (max-width: 420px) {
+  .vivis-splash__brand {
+    width: calc(100vw - 1.25rem);
+  }
+
+  .vivis-splash__lockup {
+    padding-left: 2rem;
+  }
+
+  .vivis-splash__wordmark {
+    font-size: clamp(3.6rem, 17vw, 4.9rem);
+  }
+
+  .vivis-splash__tagline {
+    font-size: clamp(0.6rem, 3.1vw, 0.8rem);
+    letter-spacing: 0.16em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vivis-splash,
+  .vivis-splash__wordmark,
+  .vivis-splash__speed-line,
+  .vivis-splash__tagline,
+  .vivis-splash__spinner,
+  .vivis-splash__sound-toggle {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .vivis-splash__wordmark,
+  .vivis-splash__speed-line,
+  .vivis-splash__tagline {
+    opacity: 1;
+    transform: none;
+  }
+}

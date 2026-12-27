@@ -16,65 +16,156 @@ type ClaimedWebhook = {
   created_at: string;
 };
 
-function isPrivateIpv4(address: string) {
-  const parts = address.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
-  const [a = 0, b = 0, c = 0] = parts;
-  return a === 0 || a === 10 || a === 127 || a >= 224
-    || (a === 100 && b >= 64 && b <= 127)
-    || (a === 169 && b === 254)
-    || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && (b === 0 || b === 168))
-    || (a === 198 && (b === 18 || b === 19 || b === 51))
-    || (a === 203 && b === 0 && c === 113);
+export function ipv4ToUint32(address: string): number | null {
+  const parts = address.split(".");
+  if (parts.length !== 4) return null;
+  const octets = parts.map((part) => (/^\d{1,3}$/.test(part) ? Number(part) : NaN));
+  if (octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return null;
+  return ((octets[0]! * 256 + octets[1]!) * 256 + octets[2]!) * 256 + octets[3]!;
 }
 
-function isPrivateIp(address: string) {
-  const family = isIP(address);
-  if (family === 4) return isPrivateIpv4(address);
+function ipv4InCidr(address: number, network: number, prefixLength: number) {
+  const divisor = 2 ** (32 - prefixLength);
+  return Math.floor(address / divisor) === Math.floor(network / divisor);
+}
+
+const BLOCKED_IPV4_CIDRS: ReadonlyArray<readonly [number, number]> = [
+  [0x00000000, 8], // This network
+  [0x0a000000, 8], // Private use
+  [0x64400000, 10], // Shared address space
+  [0x7f000000, 8], // Loopback
+  [0xa9fe0000, 16], // Link local
+  [0xac100000, 12], // Private use
+  [0xc0000000, 24], // IETF protocol assignments
+  [0xc0000200, 24], // Documentation
+  [0xc0586300, 24], // Deprecated 6to4 relay anycast
+  [0xc0a80000, 16], // Private use
+  [0xc01fc400, 24], // AS112 special use
+  [0xc034c100, 24], // AMT special use
+  [0xc0af3000, 24], // AS112 special use
+  [0xc6120000, 15], // Benchmarking
+  [0xc6336400, 24], // Documentation
+  [0xcb007100, 24], // Documentation
+  [0xe0000000, 4], // Multicast
+  [0xf0000000, 4], // Reserved for future use
+];
+
+export function isBlockedIpv4Uint32(address: number) {
+  return !Number.isInteger(address) || address < 0 || address > 0xffff_ffff
+    || BLOCKED_IPV4_CIDRS.some(([network, prefix]) => ipv4InCidr(address, network, prefix));
+}
+
+export function ipv6ToBigInt(address: string): bigint | null {
+  let normalized = address.toLowerCase();
+  if (!normalized || normalized.includes("%")) return null;
+
+  if (normalized.includes(".")) {
+    const tailStart = normalized.lastIndexOf(":");
+    if (tailStart < 0) return null;
+    const ipv4Tail = ipv4ToUint32(normalized.slice(tailStart + 1));
+    if (ipv4Tail === null) return null;
+    normalized = `${normalized.slice(0, tailStart + 1)}${(ipv4Tail >>> 16).toString(16)}:${(ipv4Tail & 0xffff).toString(16)}`;
+  }
+
+  const compressionAt = normalized.indexOf("::");
+  if (compressionAt !== normalized.lastIndexOf("::")) return null;
+  let groups: string[];
+  if (compressionAt >= 0) {
+    const left = normalized.slice(0, compressionAt);
+    const right = normalized.slice(compressionAt + 2);
+    const leftGroups = left ? left.split(":") : [];
+    const rightGroups = right ? right.split(":") : [];
+    const missing = 8 - leftGroups.length - rightGroups.length;
+    if (missing < 1) return null;
+    groups = [...leftGroups, ...Array.from({ length: missing }, () => "0"), ...rightGroups];
+  } else {
+    groups = normalized.split(":");
+    if (groups.length !== 8) return null;
+  }
+  if (groups.length !== 8 || groups.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return null;
+
+  return groups.reduce((value, group) => (value << 16n) | BigInt(`0x${group}`), 0n);
+}
+
+function ipv6MatchesPrefix(address: bigint, network: string, prefixLength: number) {
+  const networkValue = ipv6ToBigInt(network);
+  if (networkValue === null) return false;
+  const shift = BigInt(128 - prefixLength);
+  return (address >> shift) === (networkValue >> shift);
+}
+
+export function isPrivateOrReservedIp(address: string) {
+  const normalized = address.replace(/^\[|\]$/g, "");
+  const family = isIP(normalized);
+  if (family === 4) {
+    const parsed = ipv4ToUint32(normalized);
+    return parsed === null || isBlockedIpv4Uint32(parsed);
+  }
   if (family !== 6) return true;
-  const normalized = address.toLowerCase();
-  if (normalized === "::" || normalized === "::1"
-    || normalized.startsWith("fc") || normalized.startsWith("fd")
-    || /^fe[89ab]/.test(normalized) || normalized.startsWith("ff")) return true;
-  const mapped = /::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(normalized);
-  return mapped ? isPrivateIpv4(mapped[1]!) : false;
+
+  const parsed = ipv6ToBigInt(normalized);
+  if (parsed === null) return true;
+  const mappedPrefix = ipv6ToBigInt("::ffff:0:0");
+  if (mappedPrefix !== null && ipv6MatchesPrefix(parsed, "::ffff:0:0", 96)) {
+    return isBlockedIpv4Uint32(Number(parsed & 0xffff_ffffn));
+  }
+
+  // Reject obsolete IPv4-translatable addresses and IPv4-embedded translation prefixes.
+  if (ipv6MatchesPrefix(parsed, "::ffff:0:0:0", 96)
+    || ipv6MatchesPrefix(parsed, "64:ff9b::", 96)
+    || ipv6MatchesPrefix(parsed, "64:ff9b:1::", 48)) return true;
+
+  const deniedPrefixes: ReadonlyArray<readonly [string, number]> = [
+    ["::", 96], // Unspecified, loopback, and IPv4-compatible forms
+    ["100::", 64], // Discard-only
+    ["2001::", 23], // IETF special-purpose assignments, including Teredo and ORCHID
+    ["2002::", 16], // 6to4
+    ["3fff::", 20], // Documentation
+    ["fc00::", 7], // Unique local
+    ["fe80::", 10], // Link local
+    ["ff00::", 8], // Multicast
+  ];
+  if (deniedPrefixes.some(([network, prefix]) => ipv6MatchesPrefix(parsed, network, prefix))) return true;
+
+  // Public IPv6 unicast is allocated from 2000::/3. Other ranges are non-global.
+  return !ipv6MatchesPrefix(parsed, "2000::", 3);
 }
 
 async function assertPublicHttpsDestination(value: string) {
   const url = new URL(value);
   if (url.protocol !== "https:" || url.username || url.password) throw new Error("URL de webhook invalide");
-  const hostname = url.hostname.toLowerCase();
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
     throw new Error("Destination locale interdite");
   }
   if (isIP(hostname)) {
-    if (isPrivateIp(hostname)) throw new Error("Destination réseau privé interdite");
-    return { url, address: hostname };
+    if (isPrivateOrReservedIp(hostname)) throw new Error("Destination réseau privé interdite");
+    return { url, hostname, address: hostname };
   }
   const addresses = await lookup(hostname, { all: true, verbatim: true });
-  if (!addresses.length || addresses.some((address) => isPrivateIp(address.address))) {
+  if (!addresses.length || addresses.some((address) => isPrivateOrReservedIp(address.address))) {
     throw new Error("Destination réseau privé interdite");
   }
-  return { url, address: addresses[0]!.address };
+  return { url, hostname, address: addresses[0]!.address };
 }
 
-function postSignedWebhook(destination: { url: URL; address: string }, headers: Record<string, string>, body: string) {
+function postSignedWebhook(destination: { url: URL; hostname: string; address: string }, headers: Record<string, string>, body: string) {
   return new Promise<number>((resolve, reject) => {
     const family = isIP(destination.address);
     const req = httpsRequest({
       protocol: "https:",
-      hostname: destination.url.hostname,
+      hostname: destination.hostname,
       port: destination.url.port || 443,
       path: `${destination.url.pathname}${destination.url.search}`,
       method: "POST",
-      servername: destination.url.hostname,
+      ...(isIP(destination.hostname) ? {} : { servername: destination.hostname }),
       headers,
       lookup: ((_hostname: string, _options: unknown, callback: (error: NodeJS.ErrnoException | null, address: string, family: number) => void) => {
         callback(null, destination.address, family);
       }) as any,
       signal: AbortSignal.timeout(8_000),
     }, (response) => {
+      // This transport does not follow redirects; 3xx responses are returned to the caller as failures.
       response.resume();
       response.once("end", () => resolve(response.statusCode ?? 0));
       response.once("error", reject);

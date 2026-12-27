@@ -5,7 +5,7 @@ import { createRegisteredAccessCode } from "@/lib/access-code-generator";
 import { calculateDeliveryRate, isNightDelivery, normalizeNeighborhood, straightLineDistanceKm } from "@/lib/delivery-pricing";
 import { businessCodeInitials } from "@/lib/access-code-format";
 import { RESTAURANT_CATEGORIES, type RestaurantCategory } from "@/lib/restaurant-categories";
-import { BUSINESS_CATEGORIES, BUSINESS_SPECIALTIES, isBusinessSpecialtyForCategory, toRestaurantCategory, type BusinessCategoryId, type BusinessSpecialtyId } from "@/lib/business-categories";
+import { BUSINESS_CATEGORIES, isBusinessSpecialtyForCategory, toRestaurantCategory, type BusinessCategoryId } from "@/lib/business-categories";
 import { normalizeOrderInvoiceLines, type OrderInvoice, type PaymentMethod, type PaymentTiming } from "@/lib/vivis";
 
 const codeSchema = z.string().trim().min(1).max(64);
@@ -15,9 +15,7 @@ const restaurantCategorySchema = z.enum(
 const businessCategorySchema = z.enum(
   BUSINESS_CATEGORIES.map(({ id }) => id) as [BusinessCategoryId, ...BusinessCategoryId[]],
 );
-const businessSpecialtySchema = z.enum(
-  BUSINESS_SPECIALTIES.map(({ id }) => id) as [BusinessSpecialtyId, ...BusinessSpecialtyId[]],
-);
+const businessSpecialtySchema = z.string().trim().min(2).max(100);
 const isMenuCustomerRole = (role: string) => ["client", "restaurant", "particulier"].includes(role);
 type RestaurantDishStats = Database["public"]["Functions"]["get_restaurant_dish_stats"]["Returns"][number];
 
@@ -48,27 +46,8 @@ const paymentMethodForProvider = (provider: string | null | undefined): PaymentM
 };
 
 async function identify(code: string) {
-  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const expected = process.env["ADMIN_CODE"] ?? "";
-  const h = (value: string) => createHash("sha256").update(value).digest();
-  if (expected && timingSafeEqual(h(code), h(expected))) {
-    return { db, role: "admin", name: "Administrateur", code };
-  }
-  const normalized = code.toUpperCase();
-  const { data, error } = await db
-    .from("access_codes")
-    .select("role,name,active,restaurant_id")
-    .eq("code", normalized)
-    .maybeSingle();
-  if (error || !data?.active) throw new Error("Code invalide ou désactivé");
-  return {
-    db,
-    role: data.role,
-    name: data.name,
-    code: normalized,
-    restaurantId: data.restaurant_id as string | null,
-  };
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  return identifyAppSession(code.toUpperCase());
 }
 
 async function notifyAccountPushes() {
@@ -107,9 +86,21 @@ export const listRestaurants = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
     const me = data.code ? await identify(data.code) : null;
+    const { data: accessRows, error: accessError } = await db
+      .from("access_codes")
+      .select("restaurant_id")
+      .not("restaurant_id", "is", null);
+    if (accessError) throw new Error("Impossible de charger les restaurants");
+    const linkedRestaurantIds = [...new Set(
+      (accessRows ?? [])
+        .map((entry: { restaurant_id: string | null }) => entry.restaurant_id)
+        .filter((id: string | null): id is string => Boolean(id)),
+    )];
+    if (linkedRestaurantIds.length === 0) return [];
     let restaurantsQuery = db
       .from("restaurants")
       .select("id,nom,description,logo_url,quartier,adresse,repere,latitude,longitude,horaires,statut,ouvert,mobile_money_fournisseur,mobile_money_numero")
+      .in("id", linkedRestaurantIds)
       .in("statut", ["actif", "ferme"]);
     if (me && ["restaurateur", "restaurateur_equipe"].includes(me.role)) {
       if (!me.restaurantId) return [];
@@ -128,7 +119,7 @@ export const listAdminRestaurants = createServerFn({ method: "POST" })
   .inputValidator((value) => z.object({ code: codeSchema }).parse(value))
   .handler(async ({ data }) => {
     const me = await identify(data.code);
-    if (me.role !== "admin") throw new Error("Accès administrateur requis");
+    if (me.role !== "admin" && me.role !== "ceo") throw new Error("Accès direction requis");
     const withRestaurantFlags = await me.db
       .from("restaurants")
       .select(
@@ -149,7 +140,7 @@ export const listAdminRestaurants = createServerFn({ method: "POST" })
           .order("created_at", { ascending: false });
         if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
         businessCategoryFeatureAvailable = false;
-        rows = (legacyRows.data ?? []).map((restaurant) => ({
+        rows = (legacyRows.data ?? []).map((restaurant: any) => ({
           ...restaurant,
           business_category: null,
           business_specialty: null,
@@ -166,18 +157,18 @@ export const listAdminRestaurants = createServerFn({ method: "POST" })
         const legacyRows = await me.db.from("restaurants").select(`${coreFields},partenaire`).order("created_at", { ascending: false });
         if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
         categoryFeatureAvailable = false;
-        rows = (legacyRows.data ?? []).map((restaurant) => ({ ...restaurant, categorie_restaurant: null, business_category: null, business_specialty: null, business_name: null, manager_name: null, postal_address: null }));
+        rows = (legacyRows.data ?? []).map((restaurant: any) => ({ ...restaurant, categorie_restaurant: null, business_category: null, business_specialty: null, business_name: null, manager_name: null, postal_address: null }));
       } else if (missingPartnerColumn && !missingCategoryColumn) {
         const legacyRows = await me.db.from("restaurants").select(`${coreFields},categorie_restaurant`).order("created_at", { ascending: false });
         if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
         partnerFeatureAvailable = false;
-        rows = (legacyRows.data ?? []).map((restaurant) => ({ ...restaurant, partenaire: false, business_category: null, business_specialty: null, business_name: null, manager_name: null, postal_address: null }));
+        rows = (legacyRows.data ?? []).map((restaurant: any) => ({ ...restaurant, partenaire: false, business_category: null, business_specialty: null, business_name: null, manager_name: null, postal_address: null }));
       } else {
         const legacyRows = await me.db.from("restaurants").select(coreFields).order("created_at", { ascending: false });
         if (legacyRows.error) throw new Error("Impossible de charger les restaurants");
         partnerFeatureAvailable = false;
         categoryFeatureAvailable = false;
-        rows = (legacyRows.data ?? []).map((restaurant) => ({ ...restaurant, partenaire: false, categorie_restaurant: null, business_category: null, business_specialty: null, business_name: null, manager_name: null, postal_address: null }));
+        rows = (legacyRows.data ?? []).map((restaurant: any) => ({ ...restaurant, partenaire: false, categorie_restaurant: null, business_category: null, business_specialty: null, business_name: null, manager_name: null, postal_address: null }));
       }
       }
     }
@@ -186,12 +177,17 @@ export const listAdminRestaurants = createServerFn({ method: "POST" })
       .select("code,name,active,restaurant_id")
       .not("restaurant_id", "is", null);
     if (codeError) throw new Error("Impossible de charger les codes restaurateur");
-    return (rows ?? []).map((restaurant) => ({
+    const restaurantIdsWithCodes = new Set(
+      (codes ?? [])
+        .map((entry: { restaurant_id: string | null }) => entry.restaurant_id)
+        .filter((id: string | null): id is string => Boolean(id)),
+    );
+    return (rows ?? []).filter((restaurant: any) => restaurantIdsWithCodes.has(restaurant.id)).map((restaurant: any) => ({
       ...restaurant,
       partnerFeatureAvailable,
       categoryFeatureAvailable,
       businessCategoryFeatureAvailable,
-      access: (codes ?? []).filter((entry) => entry.restaurant_id === restaurant.id),
+      access: (codes ?? []).filter((entry: any) => entry.restaurant_id === restaurant.id),
     }));
   });
 
@@ -225,7 +221,7 @@ export const createRestaurant = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const me = await identify(data.code);
-    if (me.role !== "admin") throw new Error("Accès administrateur requis");
+    if (me.role !== "admin" && me.role !== "ceo") throw new Error("Accès direction requis");
     const initials = businessCodeInitials(data.name);
     const { data: restaurant, error } = await me.db
       .from("restaurants")
@@ -265,6 +261,7 @@ export const createRestaurant = createServerFn({ method: "POST" })
         initials,
         restaurantId: restaurant.id,
       });
+      const credential = await (await import("@/lib/auth-session.server")).issueAccessCodeCredential(me.db, code, "restaurateur", data.name);
       const { error: profileError } = await me.db.from("access_codes").update({
         business_name: data.name,
         manager_name: data.managerName || null,
@@ -276,7 +273,7 @@ export const createRestaurant = createServerFn({ method: "POST" })
         await me.db.from("access_codes").delete().eq("code", code);
         throw new Error("Code créé, mais le profil partenaire n’a pas pu être enregistré. Vérifiez la migration des profils.");
       }
-      return { id: restaurant.id, code };
+      return { id: restaurant.id, code, accessCode: credential.code, codePrefix: credential.prefix };
     } catch (error) {
       const { error: rollbackError } = await me.db
         .from("restaurants")
@@ -477,7 +474,7 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
     }
 
     const coreRestaurants = baseRows ?? [];
-    const restaurantIds = coreRestaurants.map((restaurant) => restaurant.id);
+    const restaurantIds = coreRestaurants.map((restaurant: any) => restaurant.id);
     const presentationById = new Map<string, { description: string | null; logo_url: string | null }>();
     const paymentById = new Map<string, { mobile_money_fournisseur: string | null; mobile_money_numero: string | null }>();
     const partnerById = new Map<string, boolean>();
@@ -510,7 +507,7 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
         });
       }
     }
-    const restaurantRows = coreRestaurants.map((restaurant) => ({
+    const restaurantRows = coreRestaurants.map((restaurant: any) => ({
       ...restaurant,
       description: presentationById.get(restaurant.id)?.description ?? null,
       logo_url: presentationById.get(restaurant.id)?.logo_url ?? null,
@@ -547,9 +544,16 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
       throw new Error("Impossible de charger les menus");
     }
 
-    const categoriesById = new Map((categoriesResult.data ?? []).map((category) => [category.id, category.nom]));
-    const restaurantsById = new Map(restaurantRows.map((restaurant) => [restaurant.id, restaurant]));
-    const statsByDishId = new Map((statsResult.data ?? []).map((stat) => [stat.dish_id, stat]));
+    const categoriesById = new Map((categoriesResult.data ?? []).map((category: any) => [category.id, category.nom]));
+    const restaurantsById = new Map<string, any>(
+      restaurantRows.map((restaurant: any): [string, any] => [restaurant.id, restaurant]),
+    );
+    const statsByDishId = new Map<string, RestaurantDishStats>(
+      (statsResult.data ?? []).map((stat: any): [string, RestaurantDishStats] => [
+        stat.dish_id,
+        stat as RestaurantDishStats,
+      ]),
+    );
     const bannerByRestaurant = new Map<string, { photo: string; featured: boolean }>();
     const preparationByRestaurant = new Map<string, number>();
     for (const dish of dishesResult.data ?? []) {
@@ -572,7 +576,7 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
     }
     const dishes = dishesResult.data ?? [];
     return {
-      restaurants: restaurantRows.map((restaurant) => {
+      restaurants: restaurantRows.map((restaurant: any) => {
         const rating = restaurantRatings.get(restaurant.id);
         return {
           ...restaurant,
@@ -583,7 +587,7 @@ export const getRestaurantShowcase = createServerFn({ method: "POST" })
           ...(!me ? { mobile_money_fournisseur: null, mobile_money_numero: null } : {}),
         };
       }),
-      dishes: dishes.flatMap((dish) => {
+      dishes: dishes.flatMap((dish: any) => {
         const restaurant = restaurantsById.get(dish.restaurant_id);
         return restaurant ? [{
           ...dish,
@@ -698,7 +702,7 @@ export const createRestaurantOrder = createServerFn({ method: "POST" })
         .select("quartier,zone,base_fee,included_distance_km,per_km_fee,night_surcharge,accessibility_surcharge")
         .eq("active", true);
       if (rateError) throw new Error("Impossible de vérifier le tarif de livraison");
-      const rule = (rates ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.deliveryPricing!.quartier));
+      const rule = (rates ?? []).find((row: any) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.deliveryPricing!.quartier));
       if (!rule) throw new Error("Aucun tarif actif n’est configuré pour ce quartier");
       const { data: restaurantCoordinates, error: restaurantCoordinatesError } = await me.db.from("restaurants")
         .select("latitude,longitude")
@@ -828,7 +832,10 @@ export const setRestaurantOpen = createServerFn({ method: "POST" })
       .object({
         code: codeSchema,
         open: z.boolean(),
-        hours: z.record(z.string(), z.string()).optional(),
+        hours: z.partialRecord(
+          z.enum(["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]),
+          z.string().max(32),
+        ).optional(),
       })
       .parse(value),
   )
@@ -862,12 +869,12 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
     const ordersQuery = me.db.from("orders");
     let query = (me.role === "restaurateur_equipe"
       ? ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,source_type,external_order_ref")
+          .select("id,ref,client_name,status,statut_preparation,paiement_mode,payment_method,paiement_statut,created_at,heure_acceptation,heure_prete,heure_retrait,ready_at,picked_up_at,pickup_reported_at,estimation_preparation_minutes,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,source_type,external_order_ref")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
           .neq("client_code", me.code)
       : ordersQuery
-          .select("id,ref,client_name,status,statut_preparation,goods,fee,paiement_mode,payment_method,paiement_statut,payment_reference,created_at,heure_acceptation,heure_prete,estimation_preparation_minutes,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,source_type,external_order_ref")
+          .select("id,ref,client_name,status,statut_preparation,goods,fee,paiement_mode,payment_method,paiement_statut,payment_reference,created_at,heure_acceptation,heure_prete,heure_retrait,ready_at,picked_up_at,pickup_reported_at,estimation_preparation_minutes,address,delivery_address_label,delivery_quartier,delivery_landmark,lat,lng,delivery_contact,source_type,external_order_ref")
           .eq("restaurant_id", me.restaurantId)
           .eq("type_commande", "restaurant")
           .neq("client_code", me.code));
@@ -881,7 +888,7 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
       query = query
         .is("archived_at", null)
         .gte("created_at", `${day}T00:00:00.000Z`)
-        .in("status", ["restaurant_recue", "nouvelle", "acceptee", "en_preparation", "chauffeur_assigne", "retiree", "en_livraison"]);
+        .in("status", ["restaurant_recue", "nouvelle", "acceptee", "en_preparation", "prete", "ready_for_pickup", "chauffeur_assigne", "retiree", "en_livraison"]);
     }
     const result = await query.order("created_at", { ascending: false }).order("id").limit(200);
     const { data: rows, error } = result;
@@ -892,7 +899,7 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
         .select("*")
         .eq("restaurant_id", me.restaurantId)
         .eq("invoice_type", "vivis_delivery")
-        .in("order_id", rows.map((row) => row.id))
+        .in("order_id", rows.map((row: any) => row.id))
         .order("issued_at", { ascending: false });
       if (invoiceError) throw new Error("Impossible de charger les factures de livraison");
       for (const invoice of invoices ?? []) {
@@ -905,7 +912,7 @@ export const listRestaurantOrders = createServerFn({ method: "POST" })
         invoicesByOrder.set(invoice.order_id, current);
       }
     }
-    return (rows ?? []).map((row) => ({
+    return (rows ?? []).map((row: any) => ({
       ...row,
       sourceType: row.source_type as "app" | "external_api",
       externalOrderRef: row.external_order_ref,
@@ -1123,7 +1130,7 @@ export const getRestaurantDashboardSummary = createServerFn({ method: "POST" })
           .order("id")
           .range(offset, offset + 499);
         if (error) throw new Error("Impossible de charger les recettes du jour");
-        todayRevenue += (rows ?? []).reduce((sum, order) => sum + order.goods, 0);
+        todayRevenue += (rows ?? []).reduce((sum: any, order: any) => sum + order.goods, 0);
         if (!rows || rows.length < 500) break;
       }
     }
@@ -1184,7 +1191,7 @@ export const listRestaurantPlacedOrders = createServerFn({ method: "POST" })
         .eq("type_commande", "restaurant")
         .is("archived_at", null)
         .gte("created_at", `${day}T00:00:00.000Z`)
-        .in("status", ["restaurant_recue", "nouvelle", "acceptee", "en_preparation", "chauffeur_assigne", "retiree", "en_livraison"])
+        .in("status", ["restaurant_recue", "nouvelle", "acceptee", "en_preparation", "prete", "ready_for_pickup", "chauffeur_assigne", "retiree", "en_livraison"])
         .order("created_at", { ascending: false })
         .order("id")
         .range(offset, offset + 499);
@@ -1347,8 +1354,8 @@ export const saveRestaurantDish = createServerFn({ method: "POST" })
         portion: z.string().trim().max(80).default(""),
         price: z.number().int().min(0).max(10_000_000),
         promotionPrice: z.number().int().min(0).max(10_000_000).nullable().default(null),
-        promotionStartsAt: z.string().datetime().nullable().default(null),
-        promotionEndsAt: z.string().datetime().nullable().default(null),
+        promotionStartsAt: z.string().max(40).datetime().nullable().default(null),
+        promotionEndsAt: z.string().max(40).datetime().nullable().default(null),
         featured: z.boolean().default(false),
         preparation: z.number().int().min(1).max(240).default(20),
         photoBase64: z.string().max(1_000_000).optional(),
@@ -1595,8 +1602,13 @@ export const listRestaurantMenu = createServerFn({ method: "POST" })
     ]);
     if (categoriesResult.error || dishesResult.error || statsResult.error) throw new Error("Impossible de charger le menu");
     const rows = dishesResult.data ?? [];
-    const statsByDishId = new Map((statsResult.data ?? []).map((stat) => [stat.dish_id, stat]));
-    const dishIds = (rows ?? []).map((dish) => dish.id);
+    const statsByDishId = new Map<string, RestaurantDishStats>(
+      (statsResult.data ?? []).map((stat: any): [string, RestaurantDishStats] => [
+        stat.dish_id,
+        stat as RestaurantDishStats,
+      ]),
+    );
+    const dishIds = (rows ?? []).map((dish: any) => dish.id);
     const { data: options, error: optionsError } = dishIds.length
       ? await me.db
           .from("plat_options")
@@ -1607,10 +1619,10 @@ export const listRestaurantMenu = createServerFn({ method: "POST" })
     if (optionsError) throw new Error("Impossible de charger les options");
     return {
       categories: categoriesResult.data ?? [],
-      dishes: rows.map((dish) => ({
+      dishes: rows.map((dish: any) => ({
         ...dish,
         ...dishStatsFields(statsByDishId.get(dish.id)),
-        options: (options ?? []).filter((option) => option.plat_id === dish.id),
+        options: (options ?? []).filter((option: any) => option.plat_id === dish.id),
       })),
     };
   });

@@ -1,3 +1,9 @@
+import {
+  MAX_STANDARD_REQUEST_BYTES,
+  validatePayload,
+  type SafePayloadSchema,
+} from "../_shared/safeRequestParser.ts";
+
 type ExternalItem = { name: string; quantity: number; unit_price: number };
 type ExternalOrderPayload = {
   external_order_ref?: unknown;
@@ -53,41 +59,20 @@ async function hashApiKey(apiKey: string) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-async function readBodyLimited(request: Request, maxBytes: number) {
-  if (!request.body) return "";
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error("PAYLOAD_TOO_LARGE");
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const body = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(body);
-}
-
 export function createExternalOrderWebhookHandler(
   createDatabaseClient: CreateDatabaseClient,
   readEnvironment: ReadEnvironment,
+  payloadSchema: SafePayloadSchema<ExternalOrderPayload>,
 ) {
   return async (request: Request) => {
   if (request.method !== "POST") return json({ error: "Méthode non autorisée." }, 405);
-  if (Number(request.headers.get("content-length") ?? 0) > 65_536) return json({ error: "Le contenu dépasse la taille autorisée." }, 413);
+
+  // Bound and validate the body before API-key lookups or any other database work.
+  const validatedPayload = await validatePayload(request, payloadSchema, MAX_STANDARD_REQUEST_BYTES);
+  if (!validatedPayload.ok) {
+    return json({ error: validatedPayload.error, ...(validatedPayload.details ? { details: validatedPayload.details } : {}) }, validatedPayload.status);
+  }
+  const payload = validatedPayload.data;
 
   const apiKey = request.headers.get("x-api-key")
     ?? /^Bearer\s+(.+)$/i.exec(request.headers.get("authorization") ?? "")?.[1]
@@ -122,17 +107,6 @@ export function createExternalOrderWebhookHandler(
   }
   if (withinLimit !== true) return json({ error: "Trop de requêtes. Réessayez dans une minute." }, 429);
 
-  let payload: ExternalOrderPayload;
-  try {
-    payload = JSON.parse(await readBodyLimited(request, 65_536)) as ExternalOrderPayload;
-  } catch (error) {
-    if (error instanceof Error && error.message === "PAYLOAD_TOO_LARGE") {
-      return json({ error: "Le contenu dépasse la taille autorisée." }, 413);
-    }
-    if (Number(request.headers.get("content-length") ?? 0) > 65_536) return json({ error: "Le contenu dépasse la taille autorisée." }, 413);
-    return json({ error: "Le corps de la requête doit être un JSON valide." }, 400);
-  }
-
   if (!isText(payload.external_order_ref, 120)
     || !isText(payload.customer_name, 120)
     || !isText(payload.customer_phone, 24)
@@ -155,15 +129,18 @@ export function createExternalOrderWebhookHandler(
   for (const raw of payload.items) {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return json({ error: "Une ligne d’article est invalide." }, 422);
     const item = raw as Record<string, unknown>;
-    if (!isText(item.name, 160)
-      || !Number.isSafeInteger(item.quantity) || (item.quantity as number) < 1 || (item.quantity as number) > 100
-      || !Number.isSafeInteger(item.unit_price) || (item.unit_price as number) < 0 || (item.unit_price as number) > 10_000_000) {
+    const name = item["name"];
+    const quantity = item["quantity"];
+    const unitPrice = item["unit_price"];
+    if (!isText(name, 160)
+      || !Number.isSafeInteger(quantity) || (quantity as number) < 1 || (quantity as number) > 100
+      || !Number.isSafeInteger(unitPrice) || (unitPrice as number) < 0 || (unitPrice as number) > 10_000_000) {
       return json({ error: "Chaque article doit avoir un nom, une quantité et un prix FCFA valides." }, 422);
     }
     const normalizedItem = {
-      name: (item.name as string).trim(),
-      quantity: item.quantity as number,
-      unit_price: item.unit_price as number,
+      name: (name as string).trim(),
+      quantity: quantity as number,
+      unit_price: unitPrice as number,
     };
     calculatedTotal += normalizedItem.quantity * normalizedItem.unit_price;
     items.push(normalizedItem);
@@ -190,7 +167,8 @@ export function createExternalOrderWebhookHandler(
     console.error("[External order API] Delivery rates lookup failed", deliveryRateError.code);
     return json({ error: "Impossible de calculer les frais de livraison." }, 503);
   }
-  const matchedRate = (rates ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(neighborhoodInput));
+  const matchedRate = (rates ?? []).find((row: { quartier: string }) =>
+    normalizeNeighborhood(row.quartier) === normalizeNeighborhood(neighborhoodInput));
 
   const { data: result, error: createError } = await db.rpc("create_external_restaurant_order", {
     _api_key_hash: apiKeyHash,

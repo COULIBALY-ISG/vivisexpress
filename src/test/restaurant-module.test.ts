@@ -16,6 +16,20 @@ vi.mock("@tanstack/react-start", () => ({
   }),
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
+vi.mock("@/lib/auth-session.server", () => ({
+  identifyAppSession: async (expectedAccountCode?: string) => {
+    if (["ADMIN-TEST", "TEST-ADMIN", "ADMIN"].includes(expectedAccountCode?.toUpperCase() ?? "")) {
+      return { db, code: expectedAccountCode!.toUpperCase(), role: "admin", name: "Admin test", restaurantId: null, available: true };
+    }
+    const { data, error } = await db.from("access_codes")
+      .select("code,role,name,active,restaurant_id,available")
+      .eq("code", expectedAccountCode)
+      .maybeSingle();
+    if (error || !data?.active) throw new Error("Session de test invalide");
+    return { db, code: data.code ?? expectedAccountCode, role: data.role, name: data.name, restaurantId: data.restaurant_id ?? null, available: data.available ?? true };
+  },
+  issueAccessCodeCredential: async () => ({ code: "VV-RSML26JA01-TEST", prefix: "VV-RSML26JA01" }),
+}));
 vi.mock("@/lib/driver-push", () => ({ deliverDriverPush }));
 vi.mock("@/lib/account-push", () => ({ deliverAccountPush }));
 
@@ -57,7 +71,7 @@ describe("Restaurant module", () => {
       insert: vi.fn(),
       select: vi.fn(),
       single: vi.fn().mockResolvedValue({
-        data: { id: "11111111-1111-1111-1111-111111111111" },
+        data: { id: "11111111-1111-4111-8111-111111111111" },
         error: null,
       }),
     };
@@ -88,8 +102,10 @@ describe("Restaurant module", () => {
           },
         }),
       ).resolves.toEqual({
-        id: "11111111-1111-1111-1111-111111111111",
+        id: "11111111-1111-4111-8111-111111111111",
         code: "VV-RSML26JA01",
+        accessCode: "VV-RSML26JA01-TEST",
+        codePrefix: "VV-RSML26JA01",
       });
     } finally {
       vi.unstubAllEnvs();
@@ -99,7 +115,7 @@ describe("Restaurant module", () => {
       _role: "restaurateur",
       _name: "Maquis Le Poro",
       _initials: "ML",
-      _restaurant_id: "11111111-1111-1111-1111-111111111111",
+      _restaurant_id: "11111111-1111-4111-8111-111111111111",
     });
     expect(restaurantQuery.insert).toHaveBeenCalledWith(
       expect.objectContaining({ taux_commission_bps: 0 }),
@@ -126,7 +142,7 @@ describe("Restaurant module", () => {
       updateRestaurantAdmin({
         data: {
           code: "ADMIN-TEST",
-          restaurantId: "11111111-1111-1111-1111-111111111111",
+          restaurantId: "11111111-1111-4111-8111-111111111111",
           status: "actif",
           commissionPercent: -1,
           payoutMode: "hebdomadaire",
@@ -145,7 +161,7 @@ describe("Restaurant module", () => {
           role: "restaurateur",
           name: "Maquis du Poro",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -166,7 +182,7 @@ describe("Restaurant module", () => {
     await expect(listRestaurants({ data: { code: "RESTAURANT" } })).resolves.toEqual([]);
     expect(restaurantsQuery.eq).toHaveBeenCalledWith(
       "id",
-      "11111111-1111-1111-1111-111111111111",
+      "11111111-1111-4111-8111-111111111111",
     );
   });
 
@@ -178,7 +194,7 @@ describe("Restaurant module", () => {
           role: "restaurateur",
           name: "Maquis du Poro",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -189,7 +205,7 @@ describe("Restaurant module", () => {
       getRestaurantMenu({
         data: {
           code: "RESTAURANT",
-          restaurantId: "22222222-2222-2222-2222-222222222222",
+          restaurantId: "22222222-2222-4222-8222-222222222222",
         },
       }),
     ).rejects.toThrow("Vous pouvez uniquement consulter le menu de votre restaurant");
@@ -213,15 +229,18 @@ describe("Restaurant module", () => {
         data: {
           code: "TEST",
           requestKey: "123e4567-e89b-42d3-a456-426614174000",
-          restaurantId: "11111111-1111-1111-1111-111111111111",
+          restaurantId: "11111111-1111-4111-8111-111111111111",
           address: "Quartier Test",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
           lat: null,
           lng: null,
           deliveryContact: "0100000000",
           paiementMode: "livraison",
           lines: [
             {
-              platId: "22222222-2222-2222-2222-222222222222",
+              platId: "22222222-2222-4222-8222-222222222222",
               quantity: 1,
               optionIds: [],
               note: "",
@@ -252,7 +271,7 @@ describe("Restaurant module", () => {
     });
     db.rpc.mockResolvedValue({
       data: {
-        id: "33333333-3333-3333-3333-333333333333",
+        id: "33333333-3333-4333-8333-333333333333",
         ref: "REST-12345678",
         goods: 3000,
         fee: 1000,
@@ -265,15 +284,18 @@ describe("Restaurant module", () => {
         data: {
           code: "TEST",
           requestKey: "123e4567-e89b-42d3-a456-426614174000",
-          restaurantId: "11111111-1111-1111-1111-111111111111",
+          restaurantId: "11111111-1111-4111-8111-111111111111",
           address: "Quartier Test",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
           lat: null,
           lng: null,
           deliveryContact: "0100000000",
           paiementMode: "livraison",
           lines: [
             {
-              platId: "22222222-2222-2222-2222-222222222222",
+              platId: "22222222-2222-4222-8222-222222222222",
               quantity: 1,
               optionIds: [],
               note: "",
@@ -282,7 +304,7 @@ describe("Restaurant module", () => {
         },
       }),
     ).resolves.toEqual({
-      id: "33333333-3333-3333-3333-333333333333",
+      id: "33333333-3333-4333-8333-333333333333",
       ref: "REST-12345678",
       goods: 3000,
       fee: 1000,
@@ -308,7 +330,7 @@ describe("Restaurant module", () => {
           role: "restaurant",
           name: "Maquis du Poro",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -316,7 +338,7 @@ describe("Restaurant module", () => {
     db.from.mockReturnValueOnce({ select: () => accessQuery });
     db.rpc.mockResolvedValue({
       data: {
-        id: "33333333-3333-3333-3333-333333333333",
+        id: "33333333-3333-4333-8333-333333333333",
         ref: "REST-12345678",
         goods: 3000,
         fee: 1000,
@@ -329,15 +351,18 @@ describe("Restaurant module", () => {
         data: {
           code: "RESTAURANT",
           requestKey: "123e4567-e89b-42d3-a456-426614174000",
-          restaurantId: "22222222-2222-2222-2222-222222222222",
+          restaurantId: "22222222-2222-4222-8222-222222222222",
           address: "Quartier Test",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
           lat: null,
           lng: null,
           deliveryContact: "0100000000",
           paiementMode: "livraison",
           lines: [
             {
-              platId: "44444444-4444-4444-4444-444444444444",
+              platId: "44444444-4444-4444-8444-444444444444",
               quantity: 2,
               optionIds: [],
               note: "",
@@ -351,14 +376,14 @@ describe("Restaurant module", () => {
       "create_restaurant_order_idempotent",
       expect.objectContaining({
         _code: "RESTAURANT",
-        _restaurant_id: "22222222-2222-2222-2222-222222222222",
+        _restaurant_id: "22222222-2222-4222-8222-222222222222",
         _payment_mode: "livraison",
         _payment_method: "especes",
         _payment_reference: null,
         _delivery_fee: 0,
         _lines: [
           expect.objectContaining({
-            plat_id: "44444444-4444-4444-4444-444444444444",
+            plat_id: "44444444-4444-4444-8444-444444444444",
             quantity: 2,
           }),
         ],
@@ -376,7 +401,7 @@ describe("Restaurant module", () => {
             role,
             name: "Maquis du Poro",
             active: true,
-            restaurant_id: "11111111-1111-1111-1111-111111111111",
+            restaurant_id: "11111111-1111-4111-8111-111111111111",
           },
         }),
       };
@@ -384,7 +409,7 @@ describe("Restaurant module", () => {
       db.from.mockReturnValueOnce({ select: () => accessQuery });
       db.rpc.mockResolvedValue({
         data: {
-          id: "33333333-3333-3333-3333-333333333333",
+          id: "33333333-3333-4333-8333-333333333333",
           ref: "REST-12345678",
           goods: 3000,
           fee: 1000,
@@ -397,8 +422,11 @@ describe("Restaurant module", () => {
         data: {
           code: "RESTAURANT",
           requestKey: "123e4567-e89b-42d3-a456-426614174000",
-          restaurantId: "11111111-1111-1111-1111-111111111111",
+          restaurantId: "11111111-1111-4111-8111-111111111111",
           address: "Quartier Test",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
           lat: null,
           lng: null,
           deliveryContact: "0100000000",
@@ -406,7 +434,7 @@ describe("Restaurant module", () => {
           deliveryFee: 1500,
           lines: [
             {
-              platId: "44444444-4444-4444-4444-444444444444",
+              platId: "44444444-4444-4444-8444-444444444444",
               quantity: 1,
               optionIds: [],
               note: "",
@@ -436,7 +464,7 @@ describe("Restaurant module", () => {
           role: "restaurateur",
           name: "Maquis du Poro",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -448,15 +476,18 @@ describe("Restaurant module", () => {
         data: {
           code: "RESTAURANT",
           requestKey: "123e4567-e89b-42d3-a456-426614174000",
-          restaurantId: "22222222-2222-2222-2222-222222222222",
+          restaurantId: "22222222-2222-4222-8222-222222222222",
           address: "Quartier Test",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
           lat: null,
           lng: null,
           deliveryContact: "0100000000",
           paiementMode: "livraison",
           lines: [
             {
-              platId: "44444444-4444-4444-4444-444444444444",
+              platId: "44444444-4444-4444-8444-444444444444",
               quantity: 1,
               optionIds: [],
               note: "",
@@ -476,7 +507,7 @@ describe("Restaurant module", () => {
           role: "restaurateur",
           name: "Maquis du Poro",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -486,10 +517,13 @@ describe("Restaurant module", () => {
     const orderQuery = {
       select: vi.fn(),
       eq: vi.fn(),
+      is: vi.fn(),
+      gte: vi.fn(),
+      in: vi.fn(),
       order: vi.fn(),
       range: vi.fn().mockResolvedValue({
         data: [{
-          id: "33333333-3333-3333-3333-333333333333",
+          id: "33333333-3333-4333-8333-333333333333",
           ref: "REST-12345678",
           status: "restaurant_recue",
           statut_preparation: "recue",
@@ -497,12 +531,15 @@ describe("Restaurant module", () => {
           goods: 3000,
           fee: 1000,
           address: "Quartier Test",
-          restaurant_id: "22222222-2222-2222-2222-222222222222",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
+          restaurant_id: "22222222-2222-4222-8222-222222222222",
         }],
         error: null,
       }),
     };
-    for (const method of ["select", "eq", "order"] as const) {
+    for (const method of ["select", "eq", "is", "gte", "in", "order"] as const) {
       orderQuery[method].mockReturnValue(orderQuery);
     }
     db.from.mockReturnValueOnce(orderQuery);
@@ -510,7 +547,7 @@ describe("Restaurant module", () => {
     const restaurantQuery = {
       select: vi.fn(),
       in: vi.fn().mockResolvedValue({
-        data: [{ id: "22222222-2222-2222-2222-222222222222", nom: "Chez Aminata" }],
+        data: [{ id: "22222222-2222-4222-8222-222222222222", nom: "Chez Aminata" }],
         error: null,
       }),
     };
@@ -544,7 +581,7 @@ describe("Restaurant module", () => {
     accountQuery.eq.mockReturnValue(accountQuery);
     db.from.mockReturnValueOnce({ select: () => accessQuery }).mockReturnValueOnce(accountQuery);
     db.rpc.mockResolvedValue({
-      data: { id: "33333333-3333-3333-3333-333333333333", ref: "REST-12345678", goods: 3000, fee: 1000 },
+      data: { id: "33333333-3333-4333-8333-333333333333", ref: "REST-12345678", goods: 3000, fee: 1000 },
       error: null,
     });
     await expect(
@@ -552,8 +589,11 @@ describe("Restaurant module", () => {
         data: {
           code: "TEST",
           requestKey: "123e4567-e89b-42d3-a456-426614174000",
-          restaurantId: "11111111-1111-1111-1111-111111111111",
+          restaurantId: "11111111-1111-4111-8111-111111111111",
           address: "Quartier Test",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
           lat: null,
           lng: null,
           deliveryContact: "0100000000",
@@ -561,7 +601,7 @@ describe("Restaurant module", () => {
           paymentMethod: "wave",
           lines: [
             {
-              platId: "22222222-2222-2222-2222-222222222222",
+              platId: "22222222-2222-4222-8222-222222222222",
               quantity: 1,
               optionIds: [],
               note: "",
@@ -598,7 +638,7 @@ describe("Restaurant module", () => {
     db.from.mockReturnValueOnce({ select: () => accessQuery }).mockReturnValueOnce(accountQuery);
     db.rpc.mockResolvedValue({
       data: {
-        id: "33333333-3333-3333-3333-333333333333",
+        id: "33333333-3333-4333-8333-333333333333",
         ref: "REST-12345678",
         goods: 3000,
         fee: 1000,
@@ -610,8 +650,11 @@ describe("Restaurant module", () => {
       data: {
         code: "TEST",
         requestKey: "123e4567-e89b-42d3-a456-426614174000",
-        restaurantId: "11111111-1111-1111-1111-111111111111",
+        restaurantId: "11111111-1111-4111-8111-111111111111",
         address: "Quartier Test",
+          deliveryAddressLabel: "Domicile",
+          deliveryNeighborhood: "Quartier Test",
+          deliveryLandmark: "Près du marché",
         lat: null,
         lng: null,
         deliveryContact: "0100000000",
@@ -619,7 +662,7 @@ describe("Restaurant module", () => {
         paymentMethod: "wave",
         paymentReference: "WAVE-REF-123",
         lines: [{
-          platId: "22222222-2222-2222-2222-222222222222",
+          platId: "22222222-2222-4222-8222-222222222222",
           quantity: 1,
           optionIds: [],
           note: "",
@@ -643,7 +686,7 @@ describe("Restaurant module", () => {
               role: "restaurateur",
               name: "Restaurant",
               active: true,
-              restaurant_id: "11111111-1111-1111-1111-111111111111",
+              restaurant_id: "11111111-1111-4111-8111-111111111111",
             },
           }),
         }),
@@ -656,7 +699,7 @@ describe("Restaurant module", () => {
       restaurantAction({
         data: {
           code: "RESTO",
-          orderId: "33333333-3333-3333-3333-333333333333",
+          orderId: "33333333-3333-4333-8333-333333333333",
           action: "accepter",
         },
       }),
@@ -679,7 +722,7 @@ describe("Restaurant module", () => {
               role: "restaurateur",
               name: "Restaurant",
               active: true,
-              restaurant_id: "11111111-1111-1111-1111-111111111111",
+              restaurant_id: "11111111-1111-4111-8111-111111111111",
             },
           }),
         }),
@@ -689,7 +732,7 @@ describe("Restaurant module", () => {
     await expect(restaurantAction({
       data: {
         code: "RESTO",
-        orderId: "33333333-3333-3333-3333-333333333333",
+        orderId: "33333333-3333-4333-8333-333333333333",
         action: "refuser",
       },
     })).rejects.toThrow("contactez l’administrateur");
@@ -698,7 +741,7 @@ describe("Restaurant module", () => {
   });
 
   it("saves dish details and assigns a restaurant-owned category", async () => {
-    const categoryId = "44444444-4444-4444-4444-444444444444";
+    const categoryId = "44444444-4444-4444-8444-444444444444";
     const categoryUpsert = vi.fn().mockReturnValue({
       select: () => ({
         single: async () => ({ data: { id: categoryId }, error: null }),
@@ -721,7 +764,7 @@ describe("Restaurant module", () => {
                   role: "restaurateur",
                   name: "Restaurant",
                   active: true,
-                  restaurant_id: "11111111-1111-1111-1111-111111111111",
+                  restaurant_id: "11111111-1111-4111-8111-111111111111",
                 },
               }),
             }),
@@ -752,7 +795,7 @@ describe("Restaurant module", () => {
 
     expect(categoryUpsert).toHaveBeenCalledWith(
       {
-        restaurant_id: "11111111-1111-1111-1111-111111111111",
+        restaurant_id: "11111111-1111-4111-8111-111111111111",
         nom: "Grillades",
         ordre: 0,
         actif: true,
@@ -777,7 +820,7 @@ describe("Restaurant module", () => {
   });
 
   it("saves a verified restaurant profile and uploads its logo to that restaurant's storage path", async () => {
-    const restaurantId = "11111111-1111-1111-1111-111111111111";
+    const restaurantId = "11111111-1111-4111-8111-111111111111";
     const logoUrl = "https://storage.example/restaurant-photos/logo.webp";
     const savedProfile = {
       id: restaurantId,
@@ -865,7 +908,7 @@ describe("Restaurant module", () => {
               role: "restaurateur_equipe",
               name: "Équipe",
               active: true,
-              restaurant_id: "11111111-1111-1111-1111-111111111111",
+              restaurant_id: "11111111-1111-4111-8111-111111111111",
             },
           }),
         }),
@@ -892,7 +935,7 @@ describe("Restaurant module", () => {
           role: "restaurateur",
           name: "Restaurant",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -940,8 +983,8 @@ describe("Restaurant module", () => {
   });
 
   it("updates an active dish only within its restaurant", async () => {
-    const dishId = "22222222-2222-2222-2222-222222222222";
-    const categoryId = "44444444-4444-4444-4444-444444444444";
+    const dishId = "22222222-2222-4222-8222-222222222222";
+    const categoryId = "44444444-4444-4444-8444-444444444444";
     const categoryUpsert = vi.fn().mockReturnValue({
       select: () => ({
         single: async () => ({ data: { id: categoryId }, error: null }),
@@ -965,7 +1008,7 @@ describe("Restaurant module", () => {
                   role: "restaurateur",
                   name: "Restaurant",
                   active: true,
-                  restaurant_id: "11111111-1111-1111-1111-111111111111",
+                  restaurant_id: "11111111-1111-4111-8111-111111111111",
                 },
               }),
             }),
@@ -1009,12 +1052,12 @@ describe("Restaurant module", () => {
       }),
     );
     expect(updateQuery.eq).toHaveBeenNthCalledWith(1, "id", dishId);
-    expect(updateQuery.eq).toHaveBeenNthCalledWith(2, "restaurant_id", "11111111-1111-1111-1111-111111111111");
+    expect(updateQuery.eq).toHaveBeenNthCalledWith(2, "restaurant_id", "11111111-1111-4111-8111-111111111111");
     expect(updateQuery.is).toHaveBeenCalledWith("archived_at", null);
   });
 
   it("archives a restaurant dish without deleting its order-history row", async () => {
-    const dishId = "22222222-2222-2222-2222-222222222222";
+    const dishId = "22222222-2222-4222-8222-222222222222";
     const query = {
       eq: vi.fn(),
       select: vi.fn(),
@@ -1032,7 +1075,7 @@ describe("Restaurant module", () => {
                 role: "restaurateur",
                 name: "Restaurant",
                 active: true,
-                restaurant_id: "11111111-1111-1111-1111-111111111111",
+                restaurant_id: "11111111-1111-4111-8111-111111111111",
               },
             }),
           }),
@@ -1048,7 +1091,7 @@ describe("Restaurant module", () => {
       expect.objectContaining({ disponible: false, archived_at: expect.any(String) }),
     );
     expect(query.eq).toHaveBeenNthCalledWith(1, "id", dishId);
-    expect(query.eq).toHaveBeenNthCalledWith(2, "restaurant_id", "11111111-1111-1111-1111-111111111111");
+    expect(query.eq).toHaveBeenNthCalledWith(2, "restaurant_id", "11111111-1111-4111-8111-111111111111");
   });
 
   it("does not return financial order fields to restaurant team codes", async () => {
@@ -1060,7 +1103,7 @@ describe("Restaurant module", () => {
               role: "restaurateur_equipe",
               name: "Équipe",
               active: true,
-              restaurant_id: "11111111-1111-1111-1111-111111111111",
+              restaurant_id: "11111111-1111-4111-8111-111111111111",
             },
           }),
         }),
@@ -1070,12 +1113,15 @@ describe("Restaurant module", () => {
       select: vi.fn(),
       eq: vi.fn(),
       neq: vi.fn(),
+      is: vi.fn(),
+      gte: vi.fn(),
+      in: vi.fn(),
       order: vi.fn(),
       limit: vi.fn(),
       then: (resolve: (value: unknown) => unknown) =>
         Promise.resolve({ data: [], error: null }).then(resolve),
     };
-    for (const method of ["select", "eq", "neq", "order", "limit"] as const)
+    for (const method of ["select", "eq", "neq", "is", "gte", "in", "order", "limit"] as const)
       query[method].mockReturnValue(query);
     db.from.mockReturnValueOnce(query);
 
@@ -1094,7 +1140,7 @@ describe("Restaurant module", () => {
           role: "restaurateur",
           name: "Restaurant",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -1121,7 +1167,7 @@ describe("Restaurant module", () => {
       due: 502,
       disputed: 3,
     });
-    expect(query.eq).toHaveBeenCalledWith("restaurant_id", "11111111-1111-1111-1111-111111111111");
+    expect(query.eq).toHaveBeenCalledWith("restaurant_id", "11111111-1111-4111-8111-111111111111");
     expect(query.range.mock.calls).toEqual([[0, 499], [500, 999]]);
   });
 
@@ -1134,7 +1180,7 @@ describe("Restaurant module", () => {
               role: "restaurateur_equipe",
               name: "Équipe",
               active: true,
-              restaurant_id: "11111111-1111-1111-1111-111111111111",
+              restaurant_id: "11111111-1111-4111-8111-111111111111",
             },
           }),
         }),
@@ -1156,7 +1202,7 @@ describe("Restaurant module", () => {
           role: "restaurateur",
           name: "Restaurant",
           active: true,
-          restaurant_id: "11111111-1111-1111-1111-111111111111",
+          restaurant_id: "11111111-1111-4111-8111-111111111111",
         },
       }),
     };
@@ -1212,13 +1258,13 @@ describe("Restaurant module", () => {
     await expect(confirmRestaurantDeliveryStep({
       data: {
         code: "DRIVER",
-        orderId: "11111111-1111-1111-1111-111111111111",
+        orderId: "11111111-1111-4111-8111-111111111111",
         action: "livree",
       },
     })).resolves.toEqual({ ok: true });
     expect(db.rpc).toHaveBeenCalledWith("transition_livraison_restaurant", {
       _code: "DRIVER",
-      _order_id: "11111111-1111-1111-1111-111111111111",
+      _order_id: "11111111-1111-4111-8111-111111111111",
       _action: "livree",
     });
   });
@@ -1232,7 +1278,7 @@ describe("Restaurant module", () => {
               role: "restaurateur",
               name: "Restaurant",
               active: true,
-              restaurant_id: "11111111-1111-1111-1111-111111111111",
+              restaurant_id: "11111111-1111-4111-8111-111111111111",
             },
           }),
         }),
@@ -1244,7 +1290,7 @@ describe("Restaurant module", () => {
     await restaurantAction({
       data: {
         code: "RESTO",
-        orderId: "33333333-3333-3333-3333-333333333333",
+        orderId: "33333333-3333-4333-8333-333333333333",
         action: "prete",
       },
     });

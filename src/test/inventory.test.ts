@@ -3,6 +3,19 @@ import { orderTotal } from "@/lib/vivis";
 const { db } = vi.hoisted(() => ({ db: { from: vi.fn() } }));
 vi.mock("@tanstack/react-start", () => ({ createServerFn: () => ({ inputValidator: (validate: (input: unknown) => unknown) => ({ handler: (handler: (args: { data: unknown }) => unknown) => (args: { data: unknown }) => handler({ data: validate(args.data) }) }) }) }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
+vi.mock("@/lib/auth-session.server", () => ({
+  identifyAppSession: async (expectedAccountCode?: string) => {
+    if (["ADMIN-TEST", "TEST-ADMIN", "ADMIN"].includes(expectedAccountCode?.toUpperCase() ?? "")) {
+      return { db, code: expectedAccountCode!.toUpperCase(), role: "admin", name: "Admin test", restaurantId: null, available: true };
+    }
+    const { data, error } = await db.from("access_codes")
+      .select("code,role,name,active,restaurant_id,available")
+      .eq("code", expectedAccountCode)
+      .maybeSingle();
+    if (error || !data?.active) throw new Error("Session de test invalide");
+    return { db, code: data.code ?? expectedAccountCode, role: data.role, name: data.name, restaurantId: data.restaurant_id ?? null, available: data.available ?? true };
+  },
+}));
 import { addProduct, saveStock, getInventory, listSupplierStockNotifications } from "@/lib/inventory.functions";
 
 function identifyAs(role: string, active = true) {

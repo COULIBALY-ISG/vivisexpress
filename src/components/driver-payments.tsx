@@ -21,7 +21,7 @@ export function DriverPayments({ code, summary, refreshSummary }: { code: string
   const [profiles, setProfiles] = useState<DriverPaymentProfile[]>([]);
   const [selectedCode, setSelectedCode] = useState("");
   const [payouts, setPayouts] = useState<Payout[]>([]);
-  const [method, setMethod] = useState<"wave" | "especes">("wave");
+  const [method, setMethod] = useState<DriverPaymentProfile["paymentMethod"]>("wave");
   const [frequency, setFrequency] = useState<DriverPaymentProfile["paymentFrequency"]>("semaine");
   const [otherLabel, setOtherLabel] = useState("");
   const [amount, setAmount] = useState("");
@@ -93,7 +93,7 @@ export function DriverPayments({ code, summary, refreshSummary }: { code: string
     {selected && <>
       <div className="rounded-xl bg-primary/5 p-3"><div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground"><CircleDollarSign className="size-4" />Solde disponible</div><p className="mt-1 text-2xl font-extrabold text-primary">{fcfa(balance)}</p><p className="text-xs text-muted-foreground">{selected.affiliation === "vivis" ? "Livreur VIVIS" : "Livreur indépendant"}{selected.vehicleType ? ` · ${selected.vehicleType}` : ""}</p></div>
       <div className="grid gap-3 rounded-xl border p-3 sm:grid-cols-2">
-        <label className="text-xs font-semibold text-muted-foreground">Mode de paiement<select aria-label="Mode de versement" value={method} onChange={(event) => setMethod(event.target.value as typeof method)} className={input}><option value="wave">Wave</option><option value="especes">Espèces</option></select></label>
+         <label className="text-xs font-semibold text-muted-foreground">Mode de paiement<select aria-label="Mode de versement" value={method} onChange={(event) => setMethod(event.target.value as typeof method)} className={input}><option value="wave">Wave</option><option value="orange_money">Orange Money</option><option value="especes">Espèces</option></select></label>
         <label className="text-xs font-semibold text-muted-foreground">Fréquence habituelle<select aria-label="Fréquence habituelle de paiement" value={frequency} onChange={(event) => setFrequency(event.target.value as typeof frequency)} className={input}><option value="jour">Par jour</option><option value="semaine">Par semaine</option><option value="mois">Par mois</option><option value="autre">Autre</option></select></label>
         {frequency === "autre" && <label className="text-xs font-semibold text-muted-foreground sm:col-span-2">Période personnalisée<input aria-label="Période personnalisée" maxLength={80} value={otherLabel} onChange={(event) => setOtherLabel(event.target.value)} className={input} placeholder="Ex. tous les quinze jours" /></label>}
         <Button variant="outline" disabled={busy} onClick={() => void savePreferences()} className="sm:col-span-2"><Save className="size-4" />Enregistrer les préférences sur sa fiche</Button>

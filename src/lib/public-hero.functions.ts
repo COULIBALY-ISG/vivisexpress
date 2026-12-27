@@ -1,5 +1,4 @@
 import { createServerFn } from "@tanstack/react-start";
-import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 const codeSchema = z.string().trim().min(1).max(64);
@@ -54,9 +53,9 @@ async function getDb() {
 }
 
 async function isAdmin(code: string) {
-  const expected = process.env["ADMIN_CODE"] ?? "";
-  const digest = (value: string) => createHash("sha256").update(value.trim().toUpperCase()).digest();
-  return Boolean(expected) && timingSafeEqual(digest(code), digest(expected));
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  try { return (await identifyAppSession(code.trim().toUpperCase())).role === "admin"; }
+  catch { return false; }
 }
 
 function fromRow(row: any): PublicHeroSettings {

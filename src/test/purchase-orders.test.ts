@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { db, deliver } = vi.hoisted(() => ({ db: { from: vi.fn() }, deliver: vi.fn() }));
 vi.mock("@/lib/driver-push", () => ({ deliverDriverPush: deliver }));
+vi.mock("@/lib/account-push", () => ({ deliverAccountPush: vi.fn() }));
 
 vi.mock("@tanstack/react-start", () => ({
   createServerFn: () => ({
@@ -12,6 +13,20 @@ vi.mock("@tanstack/react-start", () => ({
   }),
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
+vi.mock("@/lib/auth-session.server", () => ({
+  identifyAppSession: async (expectedAccountCode?: string) => {
+    const { data } = await db.from("access_codes").select("code,role,name,active").eq("code", expectedAccountCode).maybeSingle();
+    if (!data?.active) throw new Error("Session de test invalide");
+    return {
+      db,
+      code: data.code ?? expectedAccountCode?.toUpperCase(),
+      role: data.role,
+      name: data.name,
+      restaurantId: null,
+      available: true,
+    };
+  },
+}));
 
 import { createPurchaseOrder, issueInvoice } from "@/lib/orders.functions";
 

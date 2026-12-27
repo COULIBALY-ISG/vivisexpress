@@ -21,7 +21,7 @@ const formattedBuildDate = new Intl.DateTimeFormat("fr-FR", {
 }).format(new Date(__APP_BUILD_DATE__));
 
 async function copySupportDetails() {
-  const details = `VIVIS v${__APP_VERSION__} · build ${__APP_BUILD_ID__} · ${__APP_BUILD_DATE__} · ${navigator.userAgent}`;
+  const details = `VIVIS v${__APP_VERSION__} · ${__APP_BUILD_DATE__} · ${navigator.userAgent}`;
   if (navigator.clipboard?.writeText) {
     await navigator.clipboard.writeText(details);
     return;
@@ -39,8 +39,12 @@ async function copySupportDetails() {
   if (!copied) throw new Error("Copie impossible sur cet appareil.");
 }
 
-export function AppVersionFooter({ className = "" }: { className?: string }) {
+export function AppVersionFooter({ className = "", onHero = false }: { className?: string; onHero?: boolean }) {
   const [checking, setChecking] = useState(false);
+  const textTone = onHero
+    ? "text-white hover:text-white focus-visible:ring-white"
+    : "text-muted-foreground hover:text-foreground focus-visible:ring-primary";
+  const textSize = onHero ? "text-sm font-medium leading-snug" : "text-xs";
 
   const copyVersion = async () => {
     try {
@@ -93,17 +97,17 @@ export function AppVersionFooter({ className = "" }: { className?: string }) {
       <button
         type="button"
         onClick={() => void copyVersion()}
-        title={`Copier les informations de support · build ${__APP_BUILD_ID__} · ${formattedBuildDate}`}
+        title={`Copier les informations de support · ${formattedBuildDate}`}
         aria-label="Copier les informations de version pour l’assistance"
-        className="min-h-11 rounded-full px-2 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        className={`min-h-11 max-w-full rounded-full px-2 ${textSize} ${textTone} transition-colors focus-visible:outline-none focus-visible:ring-2`}
       >
-        VIVIS • Version v{__APP_VERSION__} · build {__APP_BUILD_ID__} · {formattedBuildDate}
+        VIVIS • Version v{__APP_VERSION__} · {formattedBuildDate}
       </button>
       <button
         type="button"
         onClick={() => void checkForUpdates()}
         disabled={checking}
-        className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-60"
+        className={`inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full px-2 ${textSize} ${textTone} transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:opacity-60`}
       >
         <RefreshCw aria-hidden="true" className={`size-3.5 ${checking ? "animate-spin" : ""}`} />
         {checking ? "Vérification…" : "Vérifier les mises à jour"}

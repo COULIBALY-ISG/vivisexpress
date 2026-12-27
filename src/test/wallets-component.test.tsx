@@ -8,7 +8,7 @@ import { Wallets } from "@/components/wallets";
 import { summarizeWallets } from "@/lib/wallets";
 
 describe("Admin personal wallet panel", () => {
-  it("collapses and expands its controls when its heading is clicked", () => {
+  it("collapses and expands the personal admin wallet controls", () => {
     render(
       <Wallets
         summary={summarizeWallets([], [])}
@@ -20,7 +20,6 @@ describe("Admin personal wallet panel", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Portefeuilles" }));
     const toggle = screen.getByRole("button", { name: /Mon portefeuille personnel admin/ });
     const amountInput = screen.getByLabelText("Montant personnel");
 

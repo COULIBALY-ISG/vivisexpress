@@ -67,7 +67,7 @@ export function ClientAddresses({ code }: { code: string }) {
     void loadNeighborhoods({ data: { code } })
       .then((rows) => {
         if (!active) return;
-        const configured = rows.map((row) => row.quartier);
+        const configured = rows.map((row: any) => row.quartier);
         if (configured.length > 0) setNeighborhoods([...new Set([...configured, ...defaultNeighborhoods()])]);
       })
       .catch(() => { /* The built-in Korhogo list remains available. */ });

@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/integrations/supabase/types";
 
 export type GeneratedAccessCodeRole =
+  | "ceo"
   | "distributeur"
   | "fournisseur"
   | "livreur"

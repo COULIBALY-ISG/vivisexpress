@@ -27,6 +27,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { LegalConsentFields } from "@/components/legal-account-controls";
 import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
+import { SecretVisibilityButton } from "@/components/secret-visibility-button";
 
 const signupPendingKey = "vivis_signup_pending";
 const signupLegalPendingKey = "vivis_signup_legal_pending";
@@ -124,6 +125,7 @@ export function CustomerSignupWizard({
   const [phone, setPhone] = useState("+225 ");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [emailLocked, setEmailLocked] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [emailConfirmationPending, setEmailConfirmationPending] = useState(false);
@@ -545,7 +547,10 @@ export function CustomerSignupWizard({
                 </FormFieldFeedback>
                 {!authReady && (
                   <FormFieldFeedback id="signup-wizard-password" label="Mot de passe" required value={password} error={profileValidationAttempted || touchedFields.password ? profileFieldErrors.password : undefined} valid={password.length >= 6}>
-                    <input autoComplete="new-password" type="password" minLength={6} required value={password} onBlur={() => markTouched("password")} onChange={(event) => setPassword(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 font-normal" />
+                    <div className="relative mt-1">
+                      <input autoComplete="new-password" type={passwordVisible ? "text" : "password"} minLength={6} required value={password} onBlur={() => markTouched("password")} onChange={(event) => setPassword(event.target.value)} className="min-h-11 w-full rounded-xl border bg-background px-3 pr-12 font-normal" />
+                      <SecretVisibilityButton visible={passwordVisible} onToggle={() => setPasswordVisible((value) => !value)} label="le mot de passe" className="absolute right-1 top-1/2 -translate-y-1/2" />
+                    </div>
                   </FormFieldFeedback>
                 )}
                 <LegalConsentFields idPrefix="signup-wizard-legal-consent" accepted={legalConsent} onAcceptedChange={setLegalConsent} marketingOptIn={marketingOptIn} onMarketingChange={setMarketingOptIn} error={profileValidationAttempted ? profileFieldErrors.legalConsent : undefined} />

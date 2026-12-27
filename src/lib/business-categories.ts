@@ -84,6 +84,7 @@ export const BUSINESS_CATEGORIES = [
 
 export type BusinessCategoryId = (typeof BUSINESS_CATEGORIES)[number]["id"];
 export type BusinessSpecialtyId = (typeof BUSINESS_CATEGORIES)[number]["specialties"][number]["id"];
+export const BUSINESS_SPECIALTY_CUSTOM_VALUE = "__custom__";
 
 export const BUSINESS_SPECIALTIES = BUSINESS_CATEGORIES.flatMap((category) =>
   category.specialties.map((specialty) => ({ ...specialty, categoryId: category.id })),
@@ -94,7 +95,8 @@ export function businessCategoryLabel(id: string | null | undefined) {
 }
 
 export function businessSpecialtyLabel(id: string | null | undefined) {
-  return BUSINESS_SPECIALTIES.find((specialty) => specialty.id === id)?.label ?? null;
+  if (!id || id === BUSINESS_SPECIALTY_CUSTOM_VALUE) return null;
+  return BUSINESS_SPECIALTIES.find((specialty) => specialty.id === id)?.label ?? id;
 }
 
 export function businessSpecialtyPlaceholder(id: string | null | undefined) {
@@ -102,13 +104,23 @@ export function businessSpecialtyPlaceholder(id: string | null | undefined) {
     ?? "Ex. Commerce du Quartier 14";
 }
 
+export function isValidBusinessSpecialtyInput(specialty: string | null | undefined) {
+  const value = specialty?.trim() ?? "";
+  return value !== BUSINESS_SPECIALTY_CUSTOM_VALUE && value.length >= 2 && value.length <= 100;
+}
+
+export function resolveBusinessSpecialtyValue(specialty: string | null | undefined) {
+  return specialty === BUSINESS_SPECIALTY_CUSTOM_VALUE ? "" : (specialty ?? "").trim();
+}
+
 export function isBusinessSpecialtyForCategory(
   category: string | null | undefined,
   specialty: string | null | undefined,
 ) {
-  return BUSINESS_CATEGORIES.some((item) =>
-    item.id === category && item.specialties.some((candidate) => candidate.id === specialty),
-  );
+  if (!category || !isValidBusinessSpecialtyInput(specialty)) return false;
+  const knownSpecialty = BUSINESS_SPECIALTIES.find((candidate) => candidate.id === specialty?.trim());
+  if (knownSpecialty) return knownSpecialty.categoryId === category;
+  return BUSINESS_CATEGORIES.some((item) => item.id === category);
 }
 
 export function toRestaurantCategory(

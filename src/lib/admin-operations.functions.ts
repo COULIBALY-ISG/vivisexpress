@@ -28,20 +28,14 @@ const rateSchema = z.object({
 const deliveryZoneIdSchema = z.enum(["centre", "intermediaire", "peripherie"]);
 
 async function isAdmin(code: string) {
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const expected = process.env["ADMIN_CODE"] ?? "";
-  if (!expected) return false;
-  const hash = (value: string) => createHash("sha256").update(value).digest();
-  return timingSafeEqual(hash(code), hash(expected));
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  try { return ["admin", "ceo"].includes((await identifyAppSession(code.toUpperCase())).role); }
+  catch { return false; }
 }
 
 async function requireCode(code: string) {
-  const db = await getDb();
-  if (await isAdmin(code)) return { role: "admin", code: "ADMIN", restaurantId: null as string | null, db };
-  const { data, error } = await db.from("access_codes")
-    .select("code,role,active,restaurant_id").eq("code", code.toUpperCase()).maybeSingle();
-  if (error || !data?.active) throw new Error("Code invalide ou désactivé");
-  return { role: data.role, code: data.code, restaurantId: data.restaurant_id, db };
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  return identifyAppSession(code.toUpperCase());
 }
 
 export type WhatsAppSupportSettings = {
@@ -231,7 +225,7 @@ export const quoteDeliveryZoneRate = createServerFn({ method: "POST" })
       .select("quartier,zone,base_fee,included_distance_km,per_km_fee,night_surcharge,accessibility_surcharge")
       .eq("active", true);
     if (error) throw new Error("Impossible de calculer le tarif de livraison");
-    const rule = (rows ?? []).find((row) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.quartier));
+    const rule = (rows ?? []).find((row: any) => normalizeNeighborhood(row.quartier) === normalizeNeighborhood(data.quartier));
     if (!rule) throw new Error("Aucun tarif n'est configuré pour ce quartier.");
     return calculateDeliveryRate(rule, {
       distanceKm,
@@ -246,7 +240,7 @@ export type DriverPaymentProfile = {
   active: boolean;
   affiliation: "independant" | "vivis";
   vehicleType: string | null;
-  paymentMethod: "wave" | "especes";
+  paymentMethod: "wave" | "orange_money" | "especes";
   paymentFrequency: "jour" | "semaine" | "mois" | "autre";
   paymentOtherLabel: string | null;
 };
@@ -276,7 +270,7 @@ export const saveDriverPaymentPreferences = createServerFn({ method: "POST" })
   .inputValidator((input) => z.object({
     code: codeSchema,
     driverCode: codeSchema,
-    paymentMethod: z.enum(["wave", "especes"]),
+    paymentMethod: z.enum(["wave", "orange_money", "especes"]),
     paymentFrequency: z.enum(["jour", "semaine", "mois", "autre"]),
     paymentOtherLabel: z.string().trim().max(80).nullable(),
   }).parse(input))
@@ -309,7 +303,7 @@ export const recordDriverPayout = createServerFn({ method: "POST" })
     code: codeSchema,
     driverCode: codeSchema,
     amount: z.number().int().positive().max(1_000_000_000),
-    paymentMethod: z.enum(["wave", "especes"]),
+    paymentMethod: z.enum(["wave", "orange_money", "especes"]),
     frequency: z.enum(["jour", "semaine", "mois", "autre"]),
     periodLabel: z.string().trim().max(80).nullable(),
     periodStart: z.string().date(),

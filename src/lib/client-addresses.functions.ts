@@ -38,15 +38,15 @@ function mapAddress(row: ClientAddressRow): ClientAddress {
 }
 
 async function identifyClient(code: string) {
-  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-  const normalizedCode = code.toUpperCase();
-  const { data, error } = await db.from("access_codes")
-    .select("code,role,active,auth_user_id")
-    .eq("code", normalizedCode)
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code.toUpperCase());
+  if (!["client", "particulier"].includes(identity.role)) throw new Error("Cette action est réservée aux comptes client");
+  const { data, error } = await identity.db.from("access_codes")
+    .select("auth_user_id")
+    .eq("code", identity.code)
     .maybeSingle();
-  if (error || !data?.active || !["client", "particulier"].includes(data.role)) throw new Error("Cette action est réservée aux comptes client");
-  if (!data.auth_user_id) throw new Error("Connectez-vous avec votre compte client pour gérer vos adresses");
-  return { db, code: data.code, userId: data.auth_user_id };
+  if (error || !data?.auth_user_id) throw new Error("Connectez-vous avec votre compte client pour gérer vos adresses");
+  return { db: identity.db, code: identity.code, userId: data.auth_user_id };
 }
 
 export const listClientAddresses = createServerFn({ method: "POST" })

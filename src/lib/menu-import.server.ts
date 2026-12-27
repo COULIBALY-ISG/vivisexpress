@@ -37,18 +37,18 @@ const actionSchema = z.discriminatedUnion("action", [
 
 const storedMenuSchema = z.object({
   categories: z.array(z.object({
-    name: z.string(),
+    name: z.string().max(80),
     items: z.array(z.object({
-      name: z.string(),
-      description: z.string(),
-      price: z.number(),
+      name: z.string().max(80),
+      description: z.string().max(500),
+      price: z.number().int().min(0).max(10_000_000),
       // Optional legacy fields let old drafts expire and clean up normally.
-      image_prompt: z.string().optional(),
-      image_path: z.string().nullable().optional(),
-      image_url: z.string().url().nullable().optional(),
-      image_generations: z.number().int().nonnegative().optional(),
-    }).strict()),
-  }).strict()),
+      image_prompt: z.string().max(500).optional(),
+      image_path: z.string().max(500).nullable().optional(),
+      image_url: z.string().url().max(2_048).nullable().optional(),
+      image_generations: z.number().int().min(0).max(100).optional(),
+    }).strict()).max(MAX_MENU_ITEMS),
+  }).strict()).max(20),
 }).strict();
 
 type StoredMenu = z.infer<typeof storedMenuSchema>;
@@ -62,19 +62,14 @@ class MenuImportError extends Error {
 }
 
 async function requireRestaurateur(code: string) {
-  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-  const { data, error } = await db
-    .from("access_codes")
-    .select("code,role,active,restaurant_id")
-    .eq("code", code.toUpperCase())
-    .maybeSingle();
-
-  if (error) throw new MenuImportError("Impossible de vérifier l’accès restaurateur.", 503);
-  if (!data?.active) throw new MenuImportError("Code invalide ou désactivé.", 401);
-  if (data.role !== "restaurateur" || !data.restaurant_id) {
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  let identity;
+  try { identity = await identifyAppSession(code.toUpperCase()); }
+  catch { throw new MenuImportError("Session expirée. Reconnectez-vous.", 401); }
+  if (identity.role !== "restaurateur" || !identity.restaurantId) {
     throw new MenuImportError("L’import du menu est réservé au restaurateur principal.", 403);
   }
-  return { db, code: data.code, restaurantId: data.restaurant_id };
+  return { db: identity.db, code: identity.code, restaurantId: identity.restaurantId };
 }
 
 async function ensureImportSchema(db: Awaited<ReturnType<typeof requireRestaurateur>>["db"]) {
@@ -96,14 +91,14 @@ async function purgeExpiredDrafts(db: Awaited<ReturnType<typeof requireRestaurat
     .lt("expires_at", new Date().toISOString())
     .limit(20);
   if (!expired?.length) return;
-  const paths = expired.flatMap((draft) => {
+  const paths = expired.flatMap((draft: any) => {
     const parsed = storedMenuSchema.safeParse(draft.menu_json);
     return parsed.success
       ? parsed.data.categories.flatMap((category) => category.items.flatMap((item) => item.image_path ? [item.image_path] : []))
       : [];
   });
   if (paths.length) await db.storage.from(PHOTO_BUCKET).remove(paths);
-  await db.from("menu_import_drafts").delete().in("id", expired.map((draft) => draft.id));
+  await db.from("menu_import_drafts").delete().in("id", expired.map((draft: any) => draft.id));
 }
 
 async function createDraft(code: string, categories: z.infer<typeof categoryEditSchema>[]) {

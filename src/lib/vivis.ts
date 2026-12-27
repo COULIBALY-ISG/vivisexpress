@@ -1,4 +1,4 @@
-export type Role = "admin" | "distributeur" | "fournisseur" | "livreur" | "client" | "restaurant" | "restaurateur" | "restaurateur_equipe" | "particulier";
+export type Role = "admin" | "ceo" | "distributeur" | "fournisseur" | "livreur" | "client" | "restaurant" | "restaurateur" | "restaurateur_equipe" | "particulier";
 
 export type Product = { id: string; name: string; price: number; unit: string };
 export const PRODUCTS: Product[] = [

@@ -82,6 +82,7 @@ export function savedRoleLabel(role: string): SavedAccountRole | null {
 }
 
 export function createSavedAccount(input: SavedAccountInput): SavedAccount | null {
+  if (input.typeConnexion === "code_vivis") return null;
   const identifiant = normalizeSavedIdentifier(input.typeConnexion, input.identifiant);
   const role = savedRoleLabel(input.role);
   const nom = input.nom.trim();
@@ -136,7 +137,9 @@ export function readSavedAccounts(): SavedAccount[] {
     try { storage.removeItem(SAVED_ACCOUNTS_KEY); } catch { /* storage may be blocked */ }
     return [];
   }
-  const accounts = parsed.filter(isSavedAccount);
+  const accounts = parsed.filter((account): account is SavedAccount =>
+    isSavedAccount(account) && account.typeConnexion !== "code_vivis",
+  );
   if (accounts.length !== parsed.length) {
     try { storage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify(accounts)); } catch { /* Keep readable accounts even if cleanup cannot be saved. */ }
   }

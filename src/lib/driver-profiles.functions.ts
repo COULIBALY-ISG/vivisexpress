@@ -7,7 +7,7 @@ export type DriverProfile = {
   name: string;
   active: boolean;
   affiliation: "independant" | "vivis";
-  paymentMethod: "wave" | "especes";
+  paymentMethod: "wave" | "orange_money" | "especes";
   paymentFrequency: "jour" | "semaine" | "mois" | "autre";
   paymentOtherLabel: string | null;
   legalName: string | null;
@@ -22,6 +22,7 @@ export type DriverProfile = {
   licenseExpiresAt: string | null;
   vehicleType: string | null;
   vehicleModel: string | null;
+  vehicleColor: string | null;
   vehicleRegistration: string | null;
   emergencyName: string | null;
   emergencyPhone: string | null;
@@ -44,8 +45,9 @@ const profileSchema = z.object({
   licenseExpiresAt: z.string().date().nullable(),
   vehicleType: z.string().trim().max(60).nullable(),
   vehicleModel: z.string().trim().max(120).nullable(),
+  vehicleColor: z.string().trim().max(60).nullable(),
   affiliation: z.enum(["independant", "vivis"]),
-  paymentMethod: z.enum(["wave", "especes"]),
+  paymentMethod: z.enum(["wave", "orange_money", "especes"]),
   paymentFrequency: z.enum(["jour", "semaine", "mois", "autre"]),
   paymentOtherLabel: z.string().trim().max(80).nullable(),
   vehicleRegistration: z.string().trim().max(40).nullable(),
@@ -55,7 +57,7 @@ const profileSchema = z.object({
 });
 
 const PROFILE_COLUMNS =
-  "driver_legal_name,driver_birth_date,driver_nationality,driver_phone,driver_identity_type,driver_identity_number,driver_identity_expires_at,driver_license_number,driver_license_category,driver_license_expires_at,driver_vehicle_type,driver_vehicle_model,driver_vehicle_registration,driver_emergency_name,driver_emergency_phone,driver_profile_photo_path,driver_identity_document_path,driver_license_document_path,driver_affiliation,driver_payment_method,driver_payment_frequency,driver_payment_other_label,postal_address";
+  "driver_legal_name,driver_birth_date,driver_nationality,driver_phone,driver_identity_type,driver_identity_number,driver_identity_expires_at,driver_license_number,driver_license_category,driver_license_expires_at,driver_vehicle_type,driver_vehicle_model,driver_vehicle_color,driver_vehicle_registration,driver_emergency_name,driver_emergency_phone,driver_profile_photo_path,driver_identity_document_path,driver_license_document_path,driver_affiliation,driver_payment_method,driver_payment_frequency,driver_payment_other_label,postal_address";
 
 async function getDb() {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -63,23 +65,18 @@ async function getDb() {
 }
 
 async function isAdmin(code: string) {
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const expected = process.env["ADMIN_CODE"] ?? "";
-  const hash = (value: string) => createHash("sha256").update(value).digest();
-  return Boolean(expected) && timingSafeEqual(hash(code), hash(expected));
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  try { return ["admin", "ceo"].includes((await identifyAppSession(code.toUpperCase())).role); }
+  catch { return false; }
 }
 
 async function requireDriver(code: string) {
-  const db = await getDb();
-  const { data, error } = await db
-    .from("access_codes")
-    .select("code,role,active")
-    .eq("code", code.toUpperCase())
-    .maybeSingle();
-  if (error || !data || data.role !== "livreur" || !data.active) {
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code.toUpperCase());
+  if (identity.role !== "livreur") {
     throw new Error("Code livreur invalide ou désactivé");
   }
-  return { db, code: data.code };
+  return { db: identity.db, code: identity.code };
 }
 
 async function signedUrl(db: Awaited<ReturnType<typeof getDb>>, path: string | null) {
@@ -95,7 +92,7 @@ function mapProfile(row: Record<string, unknown>, code: string, name: string, ac
     name,
     active,
     affiliation: (row["driver_affiliation"] as "independant" | "vivis") ?? "independant",
-    paymentMethod: (row["driver_payment_method"] as "wave" | "especes") ?? "wave",
+    paymentMethod: (row["driver_payment_method"] as "wave" | "orange_money" | "especes") ?? "wave",
     paymentFrequency: (row["driver_payment_frequency"] as "jour" | "semaine" | "mois" | "autre") ?? "semaine",
     paymentOtherLabel: row["driver_payment_other_label"] as string | null,
     legalName: row["driver_legal_name"] as string | null,
@@ -110,6 +107,7 @@ function mapProfile(row: Record<string, unknown>, code: string, name: string, ac
     licenseExpiresAt: row["driver_license_expires_at"] as string | null,
     vehicleType: row["driver_vehicle_type"] as string | null,
     vehicleModel: row["driver_vehicle_model"] as string | null,
+    vehicleColor: row["driver_vehicle_color"] as string | null,
     vehicleRegistration: row["driver_vehicle_registration"] as string | null,
     emergencyName: row["driver_emergency_name"] as string | null,
     emergencyPhone: row["driver_emergency_phone"] as string | null,
@@ -212,6 +210,7 @@ export const saveDriverProfile = createServerFn({ method: "POST" })
         driver_license_expires_at: data.profile.licenseExpiresAt,
         driver_vehicle_type: data.profile.vehicleType || null,
         driver_vehicle_model: data.profile.vehicleModel || null,
+        driver_vehicle_color: data.profile.vehicleColor || null,
         driver_affiliation: data.profile.affiliation,
         driver_payment_method: data.profile.paymentMethod,
         driver_payment_frequency: data.profile.paymentFrequency,

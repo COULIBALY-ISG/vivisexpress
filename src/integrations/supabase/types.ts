@@ -30,7 +30,12 @@ export type Database = {
           available: boolean;
           code: string;
           created_at: string;
+          daily_late_pickups: number;
+          daily_late_pickups_day: string | null;
+          is_suspended_until: string | null;
+          suspension_available_before: boolean | null;
           customer_profile_photo_path: string | null;
+          ceo_profile_photo_path: string | null;
           driver_birth_date: string | null;
           driver_affiliation: string;
           driver_emergency_name: string | null;
@@ -53,6 +58,7 @@ export type Database = {
           driver_vehicle_registration: string | null;
           driver_vehicle_model: string | null;
           driver_vehicle_type: string | null;
+          driver_vehicle_color: string | null;
           name: string;
           postal_address: string | null;
           restaurant_id: string | null;
@@ -71,7 +77,12 @@ export type Database = {
           available?: boolean;
           code: string;
           created_at?: string;
+          daily_late_pickups?: number;
+          daily_late_pickups_day?: string | null;
+          is_suspended_until?: string | null;
+          suspension_available_before?: boolean | null;
           customer_profile_photo_path?: string | null;
+          ceo_profile_photo_path?: string | null;
           driver_birth_date?: string | null;
           driver_affiliation?: string;
           driver_emergency_name?: string | null;
@@ -94,6 +105,7 @@ export type Database = {
           driver_vehicle_registration?: string | null;
           driver_vehicle_model?: string | null;
           driver_vehicle_type?: string | null;
+          driver_vehicle_color?: string | null;
           name: string;
           postal_address?: string | null;
           restaurant_id?: string | null;
@@ -111,7 +123,12 @@ export type Database = {
           available?: boolean;
           code?: string;
           created_at?: string;
+          daily_late_pickups?: number;
+          daily_late_pickups_day?: string | null;
+          is_suspended_until?: string | null;
+          suspension_available_before?: boolean | null;
           customer_profile_photo_path?: string | null;
+          ceo_profile_photo_path?: string | null;
           driver_birth_date?: string | null;
           driver_affiliation?: string;
           driver_emergency_name?: string | null;
@@ -134,6 +151,7 @@ export type Database = {
           driver_vehicle_registration?: string | null;
           driver_vehicle_model?: string | null;
           driver_vehicle_type?: string | null;
+          driver_vehicle_color?: string | null;
           name?: string;
           postal_address?: string | null;
           restaurant_id?: string | null;
@@ -582,6 +600,36 @@ export type Database = {
             isOneToOne: false;
             referencedRelation: "orders";
             referencedColumns: ["id"];
+          },
+        ];
+      };
+      driver_live_locations: {
+        Row: {
+          driver_code: string;
+          lat: number;
+          lng: number;
+          updated_at: string;
+        };
+        ComputedFields: never;
+        Insert: {
+          driver_code: string;
+          lat: number;
+          lng: number;
+          updated_at?: string;
+        };
+        Update: {
+          driver_code?: string;
+          lat?: number;
+          lng?: number;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "driver_live_locations_driver_code_fkey";
+            columns: ["driver_code"];
+            isOneToOne: true;
+            referencedRelation: "access_codes";
+            referencedColumns: ["code"];
           },
         ];
       };
@@ -1078,6 +1126,11 @@ export type Database = {
           mode: string;
           motif_annulation: string | null;
           paid_at: string | null;
+          picked_up_at: string | null;
+          pickup_alert_level: string;
+          pickup_reported_at: string | null;
+          reassignment_count: number;
+          ready_at: string | null;
           parcel_direction: string | null;
           paiement_mode: string;
           paiement_statut: string;
@@ -1151,6 +1204,11 @@ export type Database = {
           mode?: string;
           motif_annulation?: string | null;
           paid_at?: string | null;
+          picked_up_at?: string | null;
+          pickup_alert_level?: string;
+          pickup_reported_at?: string | null;
+          reassignment_count?: number;
+          ready_at?: string | null;
           parcel_direction?: string | null;
           paiement_mode?: string;
           paiement_statut?: string;
@@ -1223,6 +1281,11 @@ export type Database = {
           mode?: string;
           motif_annulation?: string | null;
           paid_at?: string | null;
+          picked_up_at?: string | null;
+          pickup_alert_level?: string;
+          pickup_reported_at?: string | null;
+          reassignment_count?: number;
+          ready_at?: string | null;
           parcel_direction?: string | null;
           paiement_mode?: string;
           paiement_statut?: string;
@@ -1887,6 +1950,9 @@ export type Database = {
         };
         Returns: string;
       };
+      process_pickup_supervision: { Args: Record<PropertyKey, never>; Returns: Json };
+      reassign_pickup_order: { Args: { _driver_code: string; _order_id: string }; Returns: { ref: string; driver_name: string }[] };
+      lift_driver_pickup_suspension: { Args: { _driver_code: string }; Returns: boolean };
       claim_driver_push: {
         Args: { _ref?: string };
         Returns: {

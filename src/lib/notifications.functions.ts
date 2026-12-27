@@ -6,16 +6,9 @@ const codeSchema = z.string().trim().min(1).max(64);
 const eventIdSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 async function notificationOwner(code: string) {
-  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const expected = process.env["ADMIN_CODE"] ?? "";
-  const digest = (value: string) => createHash("sha256").update(value).digest();
-  if (expected && timingSafeEqual(digest(code), digest(expected))) return { db, owner: "ADMIN" };
-
-  const normalized = code.toUpperCase();
-  const { data, error } = await db.from("access_codes").select("code,active").eq("code", normalized).maybeSingle();
-  if (error || !data?.active) throw new Error("Code invalide ou désactivé");
-  return { db, owner: data.code };
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code.toUpperCase());
+  return { db: identity.db, owner: identity.role === "admin" ? "ADMIN" : identity.code };
 }
 
 export const getNotificationReadState = createServerFn({ method: "POST" })

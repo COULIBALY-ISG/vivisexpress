@@ -10,11 +10,14 @@ async function getDb() {
 }
 
 async function requireCustomer(code: string) {
-  const db = await getDb();
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code.toUpperCase());
+  if (!["client", "particulier"].includes(identity.role)) throw new Error("Cette action est réservée aux comptes client.");
+  const db = identity.db;
   const { data, error } = await db
     .from("access_codes")
     .select("code,role,name,active,account_email,account_phone,auth_user_id,customer_profile_photo_path,postal_address")
-    .eq("code", code.toUpperCase())
+    .eq("code", identity.code)
     .in("role", ["client", "particulier"])
     .eq("active", true)
     .maybeSingle();

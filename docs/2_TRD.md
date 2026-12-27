@@ -48,7 +48,9 @@ Le modèle de noms est .env.example. Ne copiez jamais de valeur secrète dans le
 | VITE_SUPABASE_URL | URL utilisée par le client navigateur. |
 | VITE_SUPABASE_PUBLISHABLE_KEY | Clé publique exposée au navigateur. |
 | SUPABASE_JWKS_URL | Présente dans .env.example; aucune utilisation n’a été trouvée dans le code examiné. |
-| ADMIN_CODE | Code de connexion administrateur; secret serveur. |
+| ACCESS_CODE_PEPPER | Clé aléatoire serveur utilisée pour l’audit d’authentification; garder secrète. |
+| ACCESS_CODE_ENCRYPTION_KEY | Clé serveur AES-256-GCM utilisée pour chiffrer les codes d’accès consultables par l’admin; garder une sauvegarde secrète et durable. |
+| ADMIN_AUTH_USER_IDS | Liste séparée par des virgules des UUID Supabase Auth autorisés pour l’administration; chaque compte est protégé par TOTP. |
 | FIREBASE_SERVICE_ACCOUNT_JSON | JSON de compte de service Firebase, serveur uniquement pour signer le JWT OAuth et envoyer par FCM. |
 | PUSH_CRON_SECRET | Secret d’authentification des appels planifiés de reprise des notifications. |
 | PUSH_CRON_SECRET_PREVIOUS | Secret précédent accepté pour rotation sans interruption. |

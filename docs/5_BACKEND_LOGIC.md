@@ -112,7 +112,8 @@ Conséquences pour les changements futurs :
 - Ne pas écrire directement dans le catalogue ou le stock depuis le navigateur. Utiliser les fonctions serveur vérifiées par code d’accès.
 - L’ajout de stock et les remplacements de stock par dépôt doivent conserver les RPC/fonctions autorisées.
 - La suppression d’un code passe par la vérification administrateur existante et ne supprime que le code choisi; elle ne doit pas effacer les commandes historiques.
-- Ne jamais exposer SUPABASE_SECRET_KEY, SUPABASE_SERVICE_ROLE_KEY, ADMIN_CODE, Firebase service account ou secret d’API dans le bundle client.
+- Ne jamais exposer SUPABASE_SECRET_KEY, SUPABASE_SERVICE_ROLE_KEY, ACCESS_CODE_PEPPER, Firebase service account ou secret d’API dans le bundle client.
+- Les codes d’accès VIVIS sont des secrets aléatoires séparés des identifiants de compte, hachés en base puis affichés uniquement lors de leur création ou régénération. Les fonctions serveur utilisent une session HTTPOnly courte; un identifiant de compte transmis seul n’authentifie jamais une action.
 - Les documents privés du livreur sont dans un espace de stockage privé; les images de commerce utilisent un stockage prévu pour les médias publics.
 - Les API externes utilisent une empreinte de clé stockée, un contrôle de débit et une validation serveur.
 

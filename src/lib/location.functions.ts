@@ -7,20 +7,8 @@ const activeDeliveryStatuses = ["acceptee", "en_preparation", "prete", "chauffeu
 const customerRoles = ["client", "restaurant", "particulier"];
 
 async function identify(code: string) {
-  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const adminCode = process.env["ADMIN_CODE"] ?? "";
-  const hash = (value: string) => createHash("sha256").update(value).digest();
-  if (adminCode && timingSafeEqual(hash(code), hash(adminCode))) {
-    return { db, role: "admin", code };
-  }
-  const normalized = code.toUpperCase();
-  const { data, error } = await db.from("access_codes")
-    .select("role,active")
-    .eq("code", normalized)
-    .maybeSingle();
-  if (error || !data?.active) throw new Error("Code invalide ou désactivé");
-  return { db, role: data.role, code: normalized };
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  return identifyAppSession(code.toUpperCase());
 }
 
 const locationInput = z.object({

@@ -35,7 +35,7 @@ describe("saved accounts", () => {
     });
   });
 
-  it("stores supported partner roles and keeps the connection code as an identifier", () => {
+  it("does not persist VIVIS access codes in local storage", () => {
     rememberSavedAccount({
       nom: "Le Poro",
       typeConnexion: "code_vivis",
@@ -49,10 +49,8 @@ describe("saved accounts", () => {
       role: "fournisseur",
     });
 
-    expect(readSavedAccounts()).toEqual([
-      expect.objectContaining({ identifiant: "VV-FOUR26JA02", role: "Fournisseur" }),
-      expect.objectContaining({ identifiant: "VV-PORO26JA01", role: "Restaurant" }),
-    ]);
+    expect(readSavedAccounts()).toEqual([]);
+    expect(localStorage.getItem(SAVED_ACCOUNTS_KEY)).toBeNull();
   });
 
   it("drops malformed storage and ignores invalid rows without losing valid accounts", () => {
@@ -63,23 +61,23 @@ describe("saved accounts", () => {
     localStorage.setItem(SAVED_ACCOUNTS_KEY, JSON.stringify([
       { id: "bad", typeConnexion: "password", identifiant: "secret" },
       {
-        id: "code_vivis:VV-LVDV26JA01",
+        id: "client_email:mamadou@example.com",
         nom: "Mamadou",
-        typeConnexion: "code_vivis",
-        identifiant: "VV-LVDV26JA01",
-        role: "Livreur",
+        typeConnexion: "client_email",
+        identifiant: "mamadou@example.com",
+        role: "Client",
       },
     ]));
     expect(readSavedAccounts()).toEqual([
-      expect.objectContaining({ nom: "Mamadou", typeConnexion: "code_vivis" }),
+      expect.objectContaining({ nom: "Mamadou", typeConnexion: "client_email" }),
     ]);
   });
 
   it("removes only the selected account and tolerates blocked storage writes", () => {
     const first = rememberSavedAccount({
       nom: "Mamadou",
-      typeConnexion: "code_vivis",
-      identifiant: "VV-LVDV26JA01",
+      typeConnexion: "client_email",
+      identifiant: "mamadou@example.com",
       role: "livreur",
     })[0]!;
     rememberSavedAccount({

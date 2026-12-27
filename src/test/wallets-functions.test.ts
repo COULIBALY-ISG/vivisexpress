@@ -2,6 +2,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { db } = vi.hoisted(() => ({ db: { from: vi.fn(), rpc: vi.fn() } }));
 vi.mock("@tanstack/react-start", () => ({ createServerFn: () => ({ inputValidator: (validate: (input: unknown) => unknown) => ({ handler: (handler: (args: { data: unknown }) => unknown) => (args: { data: unknown }) => handler({ data: validate(args.data) }) }) }) }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
+vi.mock("@/lib/auth-session.server", () => ({
+  identifyAppSession: async (expectedAccountCode?: string) => {
+    if (["ADMIN-TEST", "TEST-ADMIN", "ADMIN"].includes(expectedAccountCode?.toUpperCase() ?? "")) {
+      return { db, code: expectedAccountCode!.toUpperCase(), role: "admin", name: "Admin test", restaurantId: null, available: true };
+    }
+    const { data, error } = await db.from("access_codes")
+      .select("code,role,name,active,restaurant_id,available")
+      .eq("code", expectedAccountCode)
+      .maybeSingle();
+    if (error || !data?.active) throw new Error("Session de test invalide");
+    return { db, code: data.code ?? expectedAccountCode, role: data.role, name: data.name, restaurantId: data.restaurant_id ?? null, available: data.available ?? true };
+  },
+}));
 import { adjustWallet, getDeliverySettings, getWallets, listOrders, markPaid, saveDeliverySettings } from "@/lib/orders.functions";
 
 function identify(role: string, restaurantId: string | null = null) {
@@ -42,13 +55,38 @@ describe("Wallet access and payment", () => {
     expect(s.drivers[0]?.earnings).toBe(-50);
     expect(s.drivers.map((d) => d.code)).toEqual(["L1"]);
   });
+  it("removes gains from an order deleted by the administrator", async () => {
+    identify("livreur");
+    const settings = deliverySettingsQuery({ data: { driver_share_percent: 70 }, error: null });
+    const order = query({ data: [{
+      id: "order-1", ref: "CMD-1", driver_code: "L1", driver_name: "Test", status: "payee", fee: 1000, kind: "repas",
+      paid_at: "2026-12-09T12:00:00Z", created_at: "2026-12-09T12:00:00Z",
+      delivery_driver_amount: 700, delivery_vivis_amount: 300, delivery_distributor_amount: 0,
+    }], error: null });
+    const deletedOrders = query({ data: [{ order_id: "order-1" }], error: null });
+    const adjustments = query({ data: [{
+      id: "reversal-1", owner_code: "L1", actor_code: "ADMIN", action: "reversal", amount: -700,
+      source_order_id: "order-1", source_adjustment_id: null, reason: "Correction de commande",
+      created_at: "2026-12-10T12:00:00Z",
+    }], error: null });
+    const reset = query({ data: null, error: null });
+    db.from.mockReturnValueOnce(settings).mockReturnValueOnce(reset).mockReturnValueOnce(order)
+      .mockReturnValueOnce(deletedOrders).mockReturnValueOnce(adjustments);
+
+    const summary = await getWallets({ data: { code: "L1" } });
+
+    expect(deletedOrders.eq).toHaveBeenCalledWith("access_code", "__ADMIN__");
+    expect(deletedOrders.eq).toHaveBeenCalledWith("action", "deleted");
+    expect(summary).toMatchObject({ driver: 0, vivis: 0, distributor: 0, paid: 0 });
+    expect(summary.drivers[0]?.transactions).toEqual([]);
+  });
   it("scopes restaurant history to its own restaurant", async () => {
-    identify("restaurateur", "11111111-1111-1111-1111-111111111111");
+    identify("restaurateur", "11111111-1111-4111-8111-111111111111");
     const q = query({ data: [], error: null });
     const reset = query({ data: null, error: null });
     db.from.mockReturnValueOnce(reset).mockReturnValueOnce(q);
     await expect(listOrders({ data: { code: "RESTO" } })).resolves.toEqual([]);
-    expect(q.eq).toHaveBeenCalledWith("restaurant_id", "11111111-1111-1111-1111-111111111111");
+    expect(q.eq).toHaveBeenCalledWith("restaurant_id", "11111111-1111-4111-8111-111111111111");
     expect(q.eq).toHaveBeenCalledWith("type_commande", "restaurant");
   });
   it("lets the administrator read all drivers and paginate beyond 500 orders", async () => {
@@ -67,7 +105,10 @@ describe("Wallet access and payment", () => {
       created_at: "2026-11-13T00:00:00Z",
     }], error: null });
     const reset = query({ data: null, error: null });
-    db.from.mockReturnValueOnce(settings).mockReturnValueOnce(reset).mockReturnValueOnce(first).mockReturnValueOnce(second).mockReturnValueOnce(codes).mockReturnValueOnce(adjustments);
+    const deletedFirst = query({ data: [], error: null });
+    const deletedSecond = query({ data: [], error: null });
+    db.from.mockReturnValueOnce(settings).mockReturnValueOnce(reset).mockReturnValueOnce(first).mockReturnValueOnce(second)
+      .mockReturnValueOnce(deletedFirst).mockReturnValueOnce(deletedSecond).mockReturnValueOnce(codes).mockReturnValueOnce(adjustments);
     const s = await getWallets({ data: { code: "TEST-ADMIN" } });
     expect(first.eq).not.toHaveBeenCalled();
     expect(second.range).toHaveBeenCalledWith(500, 999);
@@ -203,6 +244,37 @@ describe("Wallet access and payment", () => {
       ok: true, restaurantCommission: 400, restaurantNet: 2100,
       driverEarning: 700, vivisDeliveryEarning: 300, distributorEarning: 0, driverSharePercent: 70,
     });
+  });
+  it("lets the verified administrator confirm a delivered restaurant payment", async () => {
+    identify("admin");
+    const read = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({
+        data: {
+          kind: "restaurant", status: "livree", statut_preparation: "livree",
+          paiement_mode: "livraison", paiement_statut: "en_attente", payment_method: null,
+        },
+        error: null,
+      }),
+    };
+    read.select.mockReturnValue(read);
+    read.eq.mockReturnValue(read);
+    const q = query({ data: [{
+      id: "order-id", commission_vivis: 400, part_restaurant: 2100,
+      delivery_driver_amount: 700, delivery_vivis_amount: 300, delivery_distributor_amount: 0, delivery_driver_share_percent: 70,
+    }], error: null });
+    const update = vi.fn().mockReturnValue(q);
+    db.from.mockReturnValueOnce(read).mockReturnValueOnce({ update });
+
+    await expect(markPaid({ data: {
+      code: "ADMIN-SECONDARY", id: "123e4567-e89b-12d3-a456-426614174000", paymentMethod: "especes",
+    } })).resolves.toMatchObject({ ok: true, driverEarning: 700, restaurantCommission: 400 });
+
+    expect(read.eq).toHaveBeenCalledWith("id", "123e4567-e89b-12d3-a456-426614174000");
+    expect(read.eq).not.toHaveBeenCalledWith("driver_code", expect.anything());
+    expect(q.eq).not.toHaveBeenCalledWith("driver_code", expect.anything());
+    expect(q.eq).toHaveBeenCalledWith("status", "livree");
   });
   it("allows a delivered parcel recipient to pay by Wave without a reference", async () => {
     identify("livreur");

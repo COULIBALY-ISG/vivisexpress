@@ -18,7 +18,8 @@ const localServerEnvMode = process.argv.some(
   : "development";
 const localServerEnv = loadEnv(localServerEnvMode, process.cwd(), "");
 const serverOnlyEnvironmentNames = new Set([
-  "ADMIN_CODE",
+  "ACCESS_CODE_PEPPER",
+  "ADMIN_AUTH_USER_ID",
   "FIREBASE_SERVICE_ACCOUNT_JSON",
   "PUSH_CRON_SECRET",
   "PUSH_CRON_SECRET_PREVIOUS",
@@ -38,7 +39,7 @@ const appVersion = /^\d+\.\d+\.\d+$/.test(packageMetadata.version ?? "")
   ? packageMetadata.version!
   : "1.0.0";
 const appBuildDate = new Date().toISOString();
-const commitSha = process.env.VERCEL_GIT_COMMIT_SHA ?? process.env.GITHUB_SHA ?? process.env.COMMIT_SHA;
+const commitSha = process.env["VERCEL_GIT_COMMIT_SHA"] ?? process.env["GITHUB_SHA"] ?? process.env["COMMIT_SHA"];
 const appBuildId = commitSha?.slice(0, 7) || appBuildDate.replace(/[-:.TZ]/g, "").slice(0, 14);
 const versionManifest = JSON.stringify({
   name: "VIVIS",

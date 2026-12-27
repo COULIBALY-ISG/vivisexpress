@@ -1,6 +1,6 @@
 import { toast } from "sonner";
 import { createFileRoute } from "@tanstack/react-router";
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -46,9 +46,18 @@ import {
 import {
   createCode,
   deleteCode,
+  beginAdminAuthenticationAttempt,
+  completeAdminPasswordAttempt,
+  failAdminAuthenticationAttempt,
   ensureCustomerAccount,
+  completeAdminMfaLogin,
+  getCurrentSession,
   listCodes,
   loginWithCode,
+  logoutCurrentSession,
+  regenerateAllAccessCodes,
+  regenerateAccessCode,
+  revealAccessCode,
   setCodeActive,
 } from "@/lib/access.functions";
 import {
@@ -70,6 +79,7 @@ import { PublicHomeHero } from "@/components/public-home-hero";
 import { PublicHeroAdmin } from "@/components/public-hero-admin";
 import { PublicServices } from "@/components/public-services";
 import { StartupSplash } from "@/components/startup-splash";
+import { VivisSplashScreen } from "@/components/VivisSplashScreen";
 import { AccordionGroup, AccordionSection, ManagementMenuGrid, type ManagementMenuTone } from "@/components/accordion-section";
 import { ClientAccountAuth } from "@/components/client-account-auth";
 import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
@@ -89,6 +99,7 @@ import { DriverPayments } from "@/components/driver-payments";
 import { RestaurantHistory } from "@/components/restaurant-history";
 import { RestaurantApiIntegration } from "@/components/restaurant-api-integration";
 import { OrderInvoiceActions } from "@/components/order-invoice-actions";
+import { DriverPickupDiscipline, PickupSupervisionPanel, PickupWaitTimer } from "@/components/pickup-supervision";
 import { ThermalPrinterSettings, ThermalTicketButton } from "@/components/thermal-printer";
 import { OrderGpsMap } from "@/components/order-gps-map";
 import { KorhogoMap, type MapCoordinate } from "@/components/korhogo-map";
@@ -146,9 +157,10 @@ import { registerPushToken } from "@/lib/push.functions";
 import { getNotificationReadState, listAdminSignupNotifications, markNotificationsRead, type AdminSignupEvent } from "@/lib/notifications.functions";
 import { getOnlineUserCount, getOnlineUsers, heartbeatUserPresence, type OnlinePresenceUser } from "@/lib/presence.functions";
 import { supabase } from "@/integrations/supabase/client";
+import { SecretVisibilityButton } from "@/components/secret-visibility-button";
 import vivisLogo from "@/assets/vivis-logo.png";
 import { restaurantCategoryLabel } from "@/lib/restaurant-categories";
-import { BUSINESS_CATEGORIES, businessCategoryLabel, businessSpecialtyLabel, businessSpecialtyPlaceholder, type BusinessCategoryId, type BusinessSpecialtyId } from "@/lib/business-categories";
+import { BUSINESS_CATEGORIES, BUSINESS_SPECIALTY_CUSTOM_VALUE, businessCategoryLabel, businessSpecialtyLabel, businessSpecialtyPlaceholder, isBusinessSpecialtyForCategory, isValidBusinessSpecialtyInput, resolveBusinessSpecialtyValue, type BusinessCategoryId } from "@/lib/business-categories";
 import { Bell, BarChart3, Bike, Boxes, CakeSlice, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3, CookingPot, CupSoda, Drumstick, Heart, ImagePlus, LifeBuoy, LogOut, MapPin, MessageCircle, Package, Phone, Pizza, Plug, Receipt, Salad, Sandwich, Search, Settings, ShoppingBag, ShoppingCart, Truck, UtensilsCrossed, UsersRound, Wallet, Lock, Pencil, Upload, X, CircleDollarSign, Star, type LucideIcon } from "lucide-react";
 import {
   DEFAULT_TIERS, DEPOTS, PAYMENT_METHOD_LABELS, PRODUCTS, deliveryFee, driverStats, fcfa,
@@ -199,7 +211,7 @@ type AppUser = {
   loginIdentifier?: string;
   authProvider?: "google";
 };
-type LoginStartMode = "account-login" | "code";
+type LoginStartMode = "account-login" | "code" | "admin";
 
 function connectionFromAuthUser(user: { email?: string | null; phone?: string | null; app_metadata?: Record<string, unknown> }): Pick<AppUser, "loginType" | "loginIdentifier" | "authProvider"> {
   const providerValue = user.app_metadata?.["provider"];
@@ -225,6 +237,17 @@ function requestErrorMessage(reason: unknown, fallback: string) {
     return fallback;
   }
   return message;
+}
+
+function adminLoginErrorMessage(reason: unknown) {
+  const message = reason instanceof Error ? reason.message : "";
+  if (/invalid login credentials/i.test(message)) {
+    return "Adresse e-mail ou mot de passe incorrect. Vérifiez que ce compte administrateur existe et que son e-mail est confirmé dans le projet Supabase connecté.";
+  }
+  if (/invalid_format|invalid email address|format[\"']?\s*:\s*[\"']email/i.test(message)) {
+    return "L’adresse e-mail saisie n’est pas valide. Vérifiez qu’elle est complète (ex. nom@domaine.com), puis réessayez.";
+  }
+  return requestErrorMessage(reason, "Connexion administrateur impossible.");
 }
 
 function createClientRequestKey() {
@@ -286,21 +309,77 @@ function App() {
   const store = useStore();
   const [user, setUser] = useState<AppUser | null>(null);
   const [checking, setChecking] = useState(true);
+  const [passwordRecoveryOpen, setPasswordRecoveryOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [signupOpen, setSignupOpen] = useState(false);
   const [signupResume, setSignupResume] = useState(false);
   const [loginStartMode, setLoginStartMode] = useState<LoginStartMode>("account-login");
   const [startupError, setStartupError] = useState("");
-  const login = useServerFn(loginWithCode);
+  const currentSession = useServerFn(getCurrentSession);
+  const endSession = useServerFn(logoutCurrentSession);
   const resolveAccount = useServerFn(ensureCustomerAccount);
 
   useEffect(() => {
     let active = true;
     let splashTimer: number | undefined;
+    let recoveryLinkActive = sessionStorage.getItem("vivis_admin_password_recovery") === "true";
     const splashStartedAt = performance.now();
+    if (new URLSearchParams(window.location.search).get("admin") === "login") {
+      setLoginStartMode("admin");
+      setLoginOpen(true);
+    }
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const recoveryErrorCode = hashParams.get("error_code");
+    const expiredRecoveryLink = recoveryErrorCode === "otp_expired";
+    if (hashParams.get("type") === "recovery") {
+      recoveryLinkActive = true;
+      sessionStorage.setItem("vivis_admin_password_recovery", "true");
+    }
+    if (recoveryErrorCode) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      if (active) {
+        setLoginStartMode("admin");
+        setStartupError(expiredRecoveryLink
+          ? "Ce lien de réinitialisation a expiré ou a déjà été utilisé. Demandez un nouveau lien."
+          : "Ce lien de réinitialisation est invalide. Demandez-en un nouveau.");
+        setLoginOpen(true);
+      }
+      sessionStorage.removeItem("vivis_admin_password_recovery");
+      recoveryLinkActive = false;
+    }
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
+      if (event !== "PASSWORD_RECOVERY") return;
+      recoveryLinkActive = true;
+      sessionStorage.setItem("vivis_admin_password_recovery", "true");
+      if (active) {
+        setPasswordRecoveryOpen(true);
+        setLoginOpen(false);
+        setStartupError("");
+      }
+    });
     const restoreSession = async () => {
+      if (expiredRecoveryLink) return;
+      localStorage.removeItem("vivis_code");
+      readSavedAccounts();
       const { data, error } = await supabase.auth.getSession();
       if (error) throw error;
+
+      if (recoveryLinkActive) {
+        if (data.session) {
+          if (active) {
+            setPasswordRecoveryOpen(true);
+            setLoginOpen(false);
+          }
+          return;
+        }
+        sessionStorage.removeItem("vivis_admin_password_recovery");
+        if (active) {
+          setLoginStartMode("admin");
+          setStartupError("Le lien de réinitialisation est invalide ou expiré. Demandez-en un nouveau.");
+          setLoginOpen(true);
+        }
+        return;
+      }
 
       if (data.session) {
         if (localStorage.getItem("vivis_signup_pending") === "true") {
@@ -310,26 +389,31 @@ function App() {
           }
           return;
         }
-        const account = await resolveAccount({ data: { accessToken: data.session.access_token } });
-        if (active) {
-          localStorage.removeItem("vivis_code");
-          setUser({ ...account, accountAuthenticated: true, ...connectionFromAuthUser(data.session.user) });
+        try {
+          const account = await resolveAccount({ data: { accessToken: data.session.access_token } });
+          if (active) setUser({ ...account, accountAuthenticated: true, ...connectionFromAuthUser(data.session.user) });
+        } catch (accountError) {
+          try {
+            const session = await currentSession({ data: {} });
+            await supabase.auth.signOut().catch(() => {});
+            if (session.role === "ceo") {
+              window.location.replace("/ceo-workspace");
+              return;
+            }
+            if (active) setUser({ role: session.role, name: session.name, code: session.code });
+          } catch { throw accountError; }
         }
         return;
       }
-
-      const saved = localStorage.getItem("vivis_code");
-      if (!saved) return;
-      const result = await login({ data: { code: saved } });
-      if (!active) return;
-      if (result.ok) setUser({
-        role: result.role,
-        name: result.name,
-        code: saved,
-        loginType: "code_vivis",
-        loginIdentifier: saved,
-      });
-      else localStorage.removeItem("vivis_code");
+      localStorage.removeItem("vivis_code");
+      try {
+        const session = await currentSession({ data: {} });
+        if (session.role === "ceo") {
+          window.location.replace("/ceo-workspace");
+          return;
+        }
+        if (active) setUser({ role: session.role, name: session.name, code: session.code });
+      } catch { /* No active VIVIS session; show the login screen. */ }
     };
 
     void restoreSession()
@@ -343,7 +427,7 @@ function App() {
       })
       .finally(() => {
         if (!active) return;
-        const remainingSplashTime = Math.max(0, 1200 - (performance.now() - splashStartedAt));
+        const remainingSplashTime = Math.max(0, 2400 - (performance.now() - splashStartedAt));
         splashTimer = window.setTimeout(() => {
           if (active) setChecking(false);
         }, remainingSplashTime);
@@ -351,11 +435,35 @@ function App() {
 
     return () => {
       active = false;
+      authListener.subscription.unsubscribe();
       if (splashTimer !== undefined) window.clearTimeout(splashTimer);
     };
-  }, [login, resolveAccount]);
+  }, [currentSession, resolveAccount]);
 
   if (checking) return <StartupSplash />;
+  if (passwordRecoveryOpen) {
+    return (
+      <AdminPasswordRecovery
+        onCancel={() => {
+          sessionStorage.removeItem("vivis_admin_password_recovery");
+          void supabase.auth.signOut().catch(() => {});
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+          setPasswordRecoveryOpen(false);
+          setLoginStartMode("admin");
+          setStartupError("");
+          setLoginOpen(true);
+        }}
+        onCompleted={() => {
+          sessionStorage.removeItem("vivis_admin_password_recovery");
+          setPasswordRecoveryOpen(false);
+          setLoginStartMode("admin");
+          setStartupError("");
+          setLoginOpen(true);
+          toast.success("Mot de passe mis à jour. Reconnectez-vous avec le nouveau mot de passe.");
+        }}
+      />
+    );
+  }
   if (!user) {
     const openLogin = (mode: LoginStartMode) => {
       setStartupError("");
@@ -400,8 +508,11 @@ function App() {
         initialError={startupError}
         onBack={() => setLoginOpen(false)}
         onLogin={(u) => {
-          if (u.accountAuthenticated) localStorage.removeItem("vivis_code");
-          else localStorage.setItem("vivis_code", u.code);
+          localStorage.removeItem("vivis_code");
+          if (u.role === "ceo") {
+            window.location.replace("/ceo-workspace");
+            return;
+          }
           setUser(u);
           setLoginOpen(false);
           setStartupError("");
@@ -438,11 +549,8 @@ function App() {
             return;
           }
         }
-        if (!loginType && !user.accountAuthenticated) {
-          loginType = "code_vivis";
-          loginIdentifier = user.code;
-        }
-        if (loginType && loginIdentifier) {
+        await endSession({ data: {} }).catch(() => {});
+        if (loginType && loginIdentifier && loginType !== "code_vivis") {
           rememberSavedAccount({
             nom: user.name,
             typeConnexion: loginType,
@@ -468,7 +576,18 @@ function PublicHome({
   onCodeLogin: () => void;
 }) {
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [splashReplayId, setSplashReplayId] = useState(0);
   const browseRestaurants = () => setCatalogOpen(true);
+
+  if (splashReplayId > 0) {
+    return (
+      <VivisSplashScreen
+        key={splashReplayId}
+        durationMs={2800}
+        onFinish={() => setSplashReplayId(0)}
+      />
+    );
+  }
 
   return (
     <div className="public-home relative isolate min-h-screen overflow-hidden bg-background">
@@ -547,6 +666,11 @@ function PublicHome({
 
       <footer className="relative z-10 border-t bg-card px-4 py-6 text-center text-sm text-muted-foreground">
         <span className="font-bold text-primary">VIVIS</span> · Vos services de proximité à Korhogo
+        <div className="mt-2">
+          <Button variant="ghost" size="sm" onClick={() => setSplashReplayId((current) => current + 1)}>
+            Rejouer le splash
+          </Button>
+        </div>
         <nav aria-label="Informations légales" className="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-2 text-xs">
           <a href="/legal" className="underline-offset-4 hover:text-primary hover:underline">Mentions légales · Confidentialité · CGU/CGV</a>
         </nav>
@@ -640,14 +764,14 @@ type RestaurantShowcaseDish = Omit<RestaurantDish, "options"> & {
   categoryName: string | null;
 };
 const CLIENT_DISH_CATEGORIES = [
-  { id: "all", label: "Toutes", icon: UtensilsCrossed },
-  { id: "burgers", label: "Hamburgers", icon: Sandwich },
-  { id: "pizza", label: "Pizza", icon: Pizza },
-  { id: "noodles", label: "Pâtes", icon: CookingPot },
-  { id: "meat", label: "Viande", icon: Drumstick },
-  { id: "vegetables", label: "Salades", icon: Salad },
-  { id: "desserts", label: "Desserts", icon: CakeSlice },
-  { id: "drinks", label: "Boissons", icon: CupSoda },
+  { id: "all", label: "Toutes", icon: UtensilsCrossed, iconColor: "text-amber-700" },
+  { id: "burgers", label: "Hamburgers", icon: Sandwich, iconColor: "text-orange-700" },
+  { id: "pizza", label: "Pizza", icon: Pizza, iconColor: "text-rose-600" },
+  { id: "noodles", label: "Pâtes", icon: CookingPot, iconColor: "text-amber-600" },
+  { id: "meat", label: "Viande", icon: Drumstick, iconColor: "text-red-700" },
+  { id: "vegetables", label: "Salades", icon: Salad, iconColor: "text-emerald-700" },
+  { id: "desserts", label: "Desserts", icon: CakeSlice, iconColor: "text-pink-700" },
+  { id: "drinks", label: "Boissons", icon: CupSoda, iconColor: "text-sky-700" },
 ] as const;
 const CLIENT_DISH_CATEGORY_PATTERNS: Record<string, RegExp> = {
   burgers: /burger|hamburger|sandwich/,
@@ -792,6 +916,10 @@ type RestaurantOrderRow = {
   created_at: string;
   heure_acceptation: string | null;
   heure_prete: string | null;
+  heure_retrait: string | null;
+  ready_at: string | null;
+  picked_up_at: string | null;
+  pickup_reported_at: string | null;
   estimation_preparation_minutes: number | null;
   address: string | null;
   delivery_contact: string | null;
@@ -880,6 +1008,7 @@ function getRestaurantDishPrice(dish: Pick<RestaurantDish, "prix" | "prix_promo"
 function getRestaurantPlacedOrderStatus(order: RestaurantPlacedOrder) {
   const statusLabels: Record<string, string> = {
     nouvelle: "Livreur recherché",
+    ready_for_pickup: "Prête au comptoir",
     chauffeur_assigne: "Livreur assigné",
     retiree: "Récupérée par le livreur",
     en_livraison: "En livraison",
@@ -1245,6 +1374,12 @@ function RestaurantBrowse({
   const [showcaseLoading, setShowcaseLoading] = useState(true);
   const [browseCategory, setBrowseCategory] = useState("all");
   const [dishSearch, setDishSearch] = useState("");
+  const [menuDishSearch, setMenuDishSearch] = useState("");
+  const normalizeSearchText = (value: string | null | undefined) => (value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+  const normalizedMenuDishSearch = normalizeSearchText(menuDishSearch.trim());
   const [selected, setSelected] = useState<RestaurantSummary | null>(null);
   const [focusedDishId, setFocusedDishId] = useState<string | null>(null);
   const [activeMenuFamilyId, setActiveMenuFamilyId] = useState("all");
@@ -1509,6 +1644,7 @@ function RestaurantBrowse({
   }, [code, loadMenu, loadShowcase, ownRestaurantMode, selected?.id]);
   const loadSelectedRestaurant = async (restaurant: RestaurantSummary, reorderItems?: RestaurantReorderRequest["items"], nextFocusedDishId?: string) => {
     setSelected(restaurant);
+    setMenuDishSearch("");
     setFocusedDishId(nextFocusedDishId ?? null);
     setCart({});
     setCartRestaurantId(null);
@@ -1567,6 +1703,7 @@ function RestaurantBrowse({
     clearRestaurantCart();
     if (pending.kind === "browse") {
       setSelected(null);
+      setMenuDishSearch("");
       setFocusedDishId(null);
       setMenu({ categories: [], dishes: [] });
       setMenuError("");
@@ -1846,7 +1983,7 @@ function RestaurantBrowse({
   const focusedMenuDish = focusedDishId
     ? menu.dishes.find((dish) => dish.id === focusedDishId) ?? null
     : null;
-  const menuSections: RestaurantMenuSection[] = focusedDishId
+  const unfilteredMenuSections: RestaurantMenuSection[] = focusedDishId
     ? allMenuSections
         .map((section) => ({ ...section, dishes: section.dishes.filter((dish) => dish.id === focusedDishId) }))
         .filter((section) => section.dishes.length > 0)
@@ -1856,6 +1993,20 @@ function RestaurantBrowse({
         ...initialCategorySections,
         ...(featuredDishes.length ? [{ id: "featured", title: "À l’affiche", dishes: featuredDishes }] : []),
       ];
+  const menuSections: RestaurantMenuSection[] = normalizedMenuDishSearch
+    ? unfilteredMenuSections
+        .map((section) => ({
+          ...section,
+          dishes: section.dishes.filter((dish) => normalizeSearchText([
+            dish.nom,
+            dish.description,
+            dish.ingredients,
+            dish.portion,
+            menuCategoryById.get(dish.categorie_id ?? ""),
+          ].filter(Boolean).join(" ")).includes(normalizedMenuDishSearch)),
+        }))
+        .filter((section) => section.dishes.length > 0)
+    : unfilteredMenuSections;
   useEffect(() => {
     if (!selected || !focusedDishId || menuLoading || !focusedMenuDish) return;
     const frame = window.requestAnimationFrame(() => {
@@ -1873,10 +2024,6 @@ function RestaurantBrowse({
     const price = getRestaurantDishPrice(dish);
     return dish.prix > 0 && price < dish.prix;
   });
-  const normalizeSearchText = (value: string | null | undefined) => (value ?? "")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase();
   const normalizedDishSearch = normalizeSearchText(dishSearch.trim());
   const matchesDishSearch = (dish: RestaurantShowcaseDish) => {
     const searchableText = normalizeSearchText([dish.nom, dish.description, dish.ingredients, dish.restaurantName, dish.categoryName].filter(Boolean).join(" "));
@@ -2240,7 +2387,7 @@ function RestaurantBrowse({
                   onClick={() => setBrowseCategory(category.id)}
                   className={`group flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full border px-3 text-center text-xs font-semibold transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:px-4 sm:text-sm ${active ? "border-primary bg-primary text-primary-foreground shadow-sm" : "border-border bg-background text-foreground hover:border-primary/40 hover:bg-muted"}`}
                 >
-                  <Icon aria-hidden="true" className="size-4 shrink-0" />
+                  <Icon aria-hidden="true" className={`size-4 shrink-0 ${active ? "text-primary-foreground" : category.iconColor}`} />
                   <span className="whitespace-nowrap">{category.label}</span>
                 </button>
               );
@@ -2334,6 +2481,7 @@ function RestaurantBrowse({
                 if (cartItemCount > 0) setPendingCartNavigation({ kind: "browse" });
                 else {
                   setSelected(null);
+                  setMenuDishSearch("");
                   setFocusedDishId(null);
                   setMenu({ categories: [], dishes: [] });
                   setSelectedOptions({});
@@ -2386,6 +2534,32 @@ function RestaurantBrowse({
                   </Button>
                 </div>
               )}
+              {!focusedDishId && (
+                <div role="search" className="relative">
+                  <Search aria-hidden="true" className="pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type="search"
+                    aria-label={`Rechercher un plat dans le menu de ${selected.nom}`}
+                    placeholder="Rechercher un plat"
+                    value={menuDishSearch}
+                    onChange={(event) => {
+                      setMenuDishSearch(event.target.value);
+                      if (event.target.value.trim()) setActiveMenuFamilyId("all");
+                    }}
+                    className="h-11 w-full rounded-2xl border border-border/70 bg-card pl-12 pr-12 text-sm shadow-sm outline-none transition placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary"
+                  />
+                  {menuDishSearch && (
+                    <button
+                      type="button"
+                      aria-label="Effacer la recherche dans le menu"
+                      onClick={() => setMenuDishSearch("")}
+                      className="absolute right-2 top-1/2 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    >
+                      <X aria-hidden="true" className="size-4" />
+                    </button>
+                  )}
+                </div>
+              )}
               {!focusedDishId && menuFamilyTabs.length > 0 && <nav aria-label="Catégories du menu" className="restaurant-dish-rail -mx-4 flex items-center justify-between gap-3 overflow-x-auto px-4 py-2 sm:mx-0 sm:px-0 sm:gap-5">
                 {menuFamilyTabs.map((group) => {
                   const active = activeMenuFamily?.id === group.id;
@@ -2405,7 +2579,12 @@ function RestaurantBrowse({
                   </button>;
                 })}
               </nav>}
-              {!focusedDishId && activeMenuFamily && activeMenuFamily.sections.length === 0 && (
+              {!focusedDishId && normalizedMenuDishSearch && menuSections.length === 0 && (
+                <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
+                  Aucun plat ne correspond à « {menuDishSearch.trim()} ».
+                </p>
+              )}
+              {!focusedDishId && !normalizedMenuDishSearch && activeMenuFamily && activeMenuFamily.sections.length === 0 && (
                 <p role="status" className="text-sm text-muted-foreground">Aucun plat dans cette catégorie pour le moment.</p>
               )}
               {menuSections.map((section) => (
@@ -3055,7 +3234,7 @@ function RestaurantDesk({
     name: "",
     managerName: "",
     businessCategory: "" as BusinessCategoryId | "",
-    businessSpecialty: "" as BusinessSpecialtyId | "",
+    businessSpecialty: "",
     description: "",
     quartier: "",
     address: "",
@@ -3319,7 +3498,7 @@ function RestaurantDesk({
         name: profile.nom,
         managerName: profile.manager_name ?? "",
         businessCategory: (profile.business_category as BusinessCategoryId | null) ?? "",
-        businessSpecialty: (profile.business_specialty as BusinessSpecialtyId | null) ?? "",
+        businessSpecialty: profile.business_specialty ?? "",
         description: profile.description ?? "",
         quartier: profile.quartier ?? "",
         address: profile.adresse ?? "",
@@ -3351,21 +3530,21 @@ function RestaurantDesk({
   const incomingUrgency = (order: RestaurantOrderRow) => {
     if (order.statut_preparation === "recue" || order.status === "restaurant_recue") return 0;
     if (["acceptee", "en_preparation"].includes(order.statut_preparation ?? "")) return 1;
-    if (order.statut_preparation === "prete" || order.status === "nouvelle") return 2;
+    if (order.statut_preparation === "prete" || ["nouvelle", "ready_for_pickup"].includes(order.status)) return 2;
     if (["chauffeur_assigne", "retiree"].includes(order.status)) return 3;
     return 4;
   };
   const launchedUrgency = (order: RestaurantPlacedOrder) => {
     if (order.statut_preparation === "recue" || order.status === "restaurant_recue") return 0;
     if (["acceptee", "en_preparation"].includes(order.statut_preparation ?? "")) return 1;
-    if (order.statut_preparation === "prete" || order.status === "nouvelle") return 2;
+    if (order.statut_preparation === "prete" || ["nouvelle", "ready_for_pickup"].includes(order.status)) return 2;
     if (["chauffeur_assigne", "retiree"].includes(order.status)) return 3;
     return 4;
   };
   const incomingStatusLabel = (order: RestaurantOrderRow) => {
     if (order.statut_preparation === "recue") return "À accepter";
     if (["acceptee", "en_preparation"].includes(order.statut_preparation ?? "")) return "En préparation";
-    if (order.statut_preparation === "prete") return "En attente de livreur";
+    if (order.statut_preparation === "prete" || order.status === "ready_for_pickup") return "En attente de livreur";
     if (order.statut_preparation === "chauffeur_assigne" || order.status === "chauffeur_assigne") return "Livreur assigné";
     if (order.statut_preparation === "retiree" || order.status === "retiree") return "En livraison";
     return order.statut_preparation?.replaceAll("_", " ") || order.status.replaceAll("_", " ");
@@ -3518,6 +3697,12 @@ function RestaurantDesk({
       toast.error("Le nom du restaurant doit comporter au moins 2 caractères.");
       return;
     }
+    const businessSpecialty = resolveBusinessSpecialtyValue(profileForm.businessSpecialty);
+    if (Boolean(profileForm.businessCategory) !== Boolean(businessSpecialty)
+      || (profileForm.businessCategory && !isBusinessSpecialtyForCategory(profileForm.businessCategory, businessSpecialty))) {
+      toast.error("Choisissez ou saisissez une spécialité de 2 à 100 caractères pour cette catégorie.");
+      return;
+    }
     setBusy("profile");
     try {
       const profile = await updateProfile({
@@ -3525,7 +3710,7 @@ function RestaurantDesk({
           code,
           ...profileForm,
           businessCategory: profileForm.businessCategory || undefined,
-          businessSpecialty: profileForm.businessSpecialty || undefined,
+          businessSpecialty: businessSpecialty || undefined,
           ...(restaurantLogo
             ? { logoBase64: restaurantLogo.base64, logoMimeType: restaurantLogo.mimeType }
             : {}),
@@ -3653,7 +3838,7 @@ function RestaurantDesk({
             onCategoryChange={(value) => setProfileForm((current) => ({
               ...current,
               businessCategory: value,
-              businessSpecialty: value ? defaultBusinessSpecialty(value) as BusinessSpecialtyId : "",
+              businessSpecialty: value ? defaultBusinessSpecialty(value) : "",
             }))}
             onSpecialtyChange={(value) => setProfileForm((current) => ({ ...current, businessSpecialty: value }))}
           />
@@ -4373,13 +4558,13 @@ function RestaurantDesk({
                           {(editingDish.options ?? []).map((option) => (
                             <li key={option.id} className="rounded-xl border p-3" style={{ borderColor: "var(--border-color)" }}>
                               {editingOptionId === option.id ? (
-                                <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_7rem_9rem_auto]">
-                                  <input aria-label="Nom de l’accompagnement" value={optionEditName} onChange={(event) => setOptionEditName(event.target.value)} maxLength={80} className="min-h-10 min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
-                                  <input aria-label="Prix additionnel en F CFA" value={optionEditPrice} onChange={(event) => setOptionEditPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
-                                  <select aria-label="Type d’accompagnement" value={optionEditType} onChange={(event) => setOptionEditType(event.target.value as typeof optionEditType)} className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}><option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option></select>
-                                  <div className="flex gap-2">
-                                    <Button type="button" size="sm" disabled={busy === `option:edit:${option.id}` || !optionEditName.trim() || !optionEditPrice} onClick={() => void saveDishOptionEdit(editingDish.id)} className="min-h-10">Enregistrer</Button>
-                                    <Button type="button" size="sm" variant="outline" onClick={() => setEditingOptionId(null)} className="min-h-10">Annuler</Button>
+                                <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+                                  <input aria-label="Nom de l’accompagnement" value={optionEditName} onChange={(event) => setOptionEditName(event.target.value)} maxLength={80} className="min-h-10 w-full min-w-0 rounded-lg border px-3 text-sm sm:col-span-2" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                                  <input aria-label="Prix additionnel en F CFA" value={optionEditPrice} onChange={(event) => setOptionEditPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" className="min-h-10 w-full min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                                  <select aria-label="Type d’accompagnement" value={optionEditType} onChange={(event) => setOptionEditType(event.target.value as typeof optionEditType)} className="min-h-10 w-full min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}><option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option></select>
+                                  <div className="flex min-w-0 flex-col gap-2 sm:col-span-2 sm:flex-row sm:justify-end">
+                                    <Button type="button" size="sm" disabled={busy === `option:edit:${option.id}` || !optionEditName.trim() || !optionEditPrice} onClick={() => void saveDishOptionEdit(editingDish.id)} className="min-h-10 w-full sm:w-auto">Enregistrer</Button>
+                                    <Button type="button" size="sm" variant="outline" onClick={() => setEditingOptionId(null)} className="min-h-10 w-full sm:w-auto">Annuler</Button>
                                   </div>
                                 </div>
                               ) : (
@@ -4394,11 +4579,11 @@ function RestaurantDesk({
                           ))}
                         </ul>
                       )}
-                      <div className="grid gap-2 rounded-xl border border-dashed p-3 sm:grid-cols-[minmax(0,1fr)_7rem_9rem_auto]" style={{ borderColor: "var(--border-color)" }}>
-                        <input aria-label="Nom du nouvel accompagnement ou supplément" value={optionName} onChange={(event) => setOptionName(event.target.value)} maxLength={80} placeholder="Nom" className="min-h-10 min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
-                        <input aria-label="Prix additionnel en F CFA" value={optionPrice} onChange={(event) => setOptionPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Prix (+ F)" className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
-                        <select aria-label="Type de la nouvelle option" value={optionType} onChange={(event) => setOptionType(event.target.value as typeof optionType)} className="min-h-10 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}><option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option></select>
-                        <Button type="button" disabled={busy === `option:add:${editingDish.id}` || !optionName.trim() || !optionPrice} onClick={() => void addDishOption(editingDish.id)} className="min-h-10"><Plus aria-hidden="true" className="size-4" /> Ajouter</Button>
+                      <div className="grid min-w-0 gap-2 rounded-xl border border-dashed p-3 sm:grid-cols-2" style={{ borderColor: "var(--border-color)" }}>
+                        <input aria-label="Nom du nouvel accompagnement ou supplément" value={optionName} onChange={(event) => setOptionName(event.target.value)} maxLength={80} placeholder="Nom" className="min-h-10 w-full min-w-0 rounded-lg border px-3 text-sm sm:col-span-2" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        <input aria-label="Prix additionnel en F CFA" value={optionPrice} onChange={(event) => setOptionPrice(event.target.value.replace(/\D/g, ""))} inputMode="numeric" placeholder="Prix (+ F)" className="min-h-10 w-full min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }} />
+                        <select aria-label="Type de la nouvelle option" value={optionType} onChange={(event) => setOptionType(event.target.value as typeof optionType)} className="min-h-10 w-full min-w-0 rounded-lg border px-3 text-sm" style={{ backgroundColor: "var(--bg-surface)", borderColor: "var(--border-color)", color: "var(--text-primary)" }}><option value="supplement">Supplément</option><option value="accompagnement">Accompagnement</option><option value="taille">Taille</option></select>
+                        <Button type="button" disabled={busy === `option:add:${editingDish.id}` || !optionName.trim() || !optionPrice} onClick={() => void addDishOption(editingDish.id)} className="min-h-10 w-full sm:col-span-2 sm:justify-self-end sm:w-auto"><Plus aria-hidden="true" className="size-4" /> Ajouter</Button>
                       </div>
                     </section>
 
@@ -4701,6 +4886,7 @@ function RestaurantDesk({
                   <ChevronDown className={`size-4 transition-transform ${isExpanded ? "rotate-180" : ""}`} aria-hidden="true" />
                 </span>
               </button>
+              {(o.status === "ready_for_pickup" || ["prete", "chauffeur_assigne"].includes(o.statut_preparation ?? "")) && <div className="px-2"><PickupWaitTimer readyAt={o.ready_at || o.heure_prete} pickedUpAt={o.picked_up_at || o.heure_retrait} reportedAt={o.pickup_reported_at} orderId={o.id} reference={o.ref} code={code} audience="restaurant" /></div>}
               {role === "restaurateur" && <div className="flex justify-end px-2 pb-1"><ThermalTicketButton code={code} orderId={o.id} compact /></div>}
               {isExpanded && (
                 <div id={`restaurant-order-details-${o.id}`} className="space-y-3 px-2 pb-3 pt-1">
@@ -4860,26 +5046,68 @@ function Login({
   initialError: string;
 }) {
   const login = useServerFn(loginWithCode);
-  const [accessMode, setAccessMode] = useState(initialMode === "code" ? "code" : "account");
+  const endSession = useServerFn(logoutCurrentSession);
+  const [accessMode, setAccessMode] = useState<"account" | "code" | "admin" | "ceo" | "privileged-choice">(initialMode === "code" ? "code" : initialMode === "admin" ? "admin" : "account");
   const [code, setCode] = useState("");
+  const [codeVisible, setCodeVisible] = useState(false);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [savedAccounts, setSavedAccounts] = useState<SavedAccount[]>([]);
   const [selectedSavedAccount, setSelectedSavedAccount] = useState<SavedAccount | null>(null);
   const [savedAccountSelectionRevision, setSavedAccountSelectionRevision] = useState(0);
   const submitButtonRef = useRef<HTMLButtonElement>(null);
+  const customerModeBeforeAdmin = useRef<"account" | "code">(initialMode === "code" ? "code" : "account");
+  const logoAdminTapTimes = useRef<number[]>([]);
+  const logoEntryReturnMode = useRef<"account" | "code" | null>(null);
 
   useEffect(() => setSavedAccounts(readSavedAccounts()), []);
+
+  const handleLogoActivation = () => {
+    if (accessMode === "admin" || accessMode === "ceo" || accessMode === "privileged-choice") return;
+    const now = Date.now();
+    const recentActivations = logoAdminTapTimes.current.filter((activatedAt) => now - activatedAt <= 3000);
+    recentActivations.push(now);
+    if (recentActivations.length >= 5) {
+      logoAdminTapTimes.current = [];
+      setErr("");
+      logoEntryReturnMode.current = accessMode === "code" ? "code" : "account";
+      setAccessMode("privileged-choice");
+      return;
+    }
+    logoAdminTapTimes.current = recentActivations;
+  };
+
+  const returnFromPrivilegedLogin = () => {
+    logoAdminTapTimes.current = [];
+    setAccessMode(logoEntryReturnMode.current ? "privileged-choice" : customerModeBeforeAdmin.current);
+    setErr("");
+  };
+
+  const returnFromPrivilegedChoice = () => {
+    logoAdminTapTimes.current = [];
+    setAccessMode(logoEntryReturnMode.current ?? customerModeBeforeAdmin.current);
+    logoEntryReturnMode.current = null;
+    setErr("");
+  };
+
+  const openPrivilegedLogin = (mode: "admin" | "ceo") => {
+    setCode("");
+    setCodeVisible(false);
+    setErr("");
+    setAccessMode(mode);
+  };
 
   const selectSavedAccount = (account: SavedAccount) => {
     setSelectedSavedAccount(account);
     setSavedAccountSelectionRevision((revision) => revision + 1);
     setErr("");
     if (account.typeConnexion === "code_vivis") {
+      customerModeBeforeAdmin.current = "code";
       setAccessMode("code");
       setCode(account.identifiant);
       window.requestAnimationFrame(() => submitButtonRef.current?.focus({ preventScroll: true }));
     } else {
+      customerModeBeforeAdmin.current = "account";
       setAccessMode("account");
     }
   };
@@ -4904,13 +5132,19 @@ function Login({
         if (signOutError) throw signOutError;
       }
       const r = await login({ data: { code: code.trim() } });
-      if (r.ok) onLogin({
-        role: r.role,
-        name: r.name,
-        code: code.trim(),
-        loginType: "code_vivis",
-        loginIdentifier: code.trim(),
-      });
+      if (r.ok) {
+        if (accessMode === "ceo" && r.role !== "ceo") {
+          await endSession({ data: {} }).catch(() => {});
+          setErr("Ce code ne correspond pas à un compte CEO.");
+          return;
+        }
+        onLogin({
+          role: r.role,
+          name: r.name,
+          code: r.code,
+          loginType: "code_vivis",
+        });
+      }
       else if ("error" in r) setErr(r.error);
       else setErr("Code invalide ou désactivé.");
     } catch (reason) {
@@ -4936,41 +5170,76 @@ function Login({
         </div>
         <div className="text-center">
         <div className="inline-flex rounded-3xl bg-card p-3 shadow-soft">
-          <img
-            src={vivisLogo}
-            alt="VIVIS"
-            width={1024}
-            height={1024}
-            className="h-20 w-auto"
-          />
+          <button
+            type="button"
+            aria-label="Logo VIVIS"
+            aria-describedby="admin-login-logo-hint"
+            onClick={handleLogoActivation}
+            className="rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          >
+            <img
+              src={vivisLogo}
+              alt=""
+              width={1024}
+              height={1024}
+              className="h-20 w-auto"
+            />
+          </button>
         </div>
+        <span id="admin-login-logo-hint" className="sr-only">Pour afficher les accès administrateur et CEO, activez le logo cinq fois en moins de trois secondes.</span>
         <h1 className="sr-only">VIVIS</h1>
         <p className="mt-2 font-medium text-white">La logistique de Korhogo, payée par Wave.</p>
         </div>
-        <SavedAccountsPanel
-          accounts={savedAccounts}
-          onSelect={selectSavedAccount}
-          onRemove={removeSavedAccount}
-        />
-        <div className="mb-3 mt-6 grid grid-cols-2 gap-2 rounded-2xl bg-card p-1.5">
-          <button
-            type="button"
-            aria-pressed={accessMode === "account"}
-            onClick={() => setAccessMode("account")}
-            className={`min-h-10 rounded-xl px-2 text-sm font-semibold ${accessMode === "account" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
-          >
-            Compte client
-          </button>
-          <button
-            type="button"
-            aria-pressed={accessMode === "code"}
-            onClick={() => setAccessMode("code")}
-            className={`min-h-10 rounded-xl px-2 text-sm font-semibold ${accessMode === "code" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
-          >
-            Code VIVIS
-          </button>
-        </div>
-        {accessMode === "account" ? (
+        {(accessMode === "account" || accessMode === "code") && (
+          <>
+            <SavedAccountsPanel
+              accounts={savedAccounts}
+              onSelect={selectSavedAccount}
+              onRemove={removeSavedAccount}
+            />
+            <div className="mb-3 mt-6 grid grid-cols-2 gap-2 rounded-2xl bg-card p-1.5">
+              <button
+                type="button"
+                aria-pressed={accessMode === "account"}
+                onClick={() => {
+                  customerModeBeforeAdmin.current = "account";
+                  setAccessMode("account");
+                }}
+                className={`min-h-10 rounded-xl px-2 text-sm font-semibold ${accessMode === "account" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+              >
+                Compte client
+              </button>
+              <button
+                type="button"
+                aria-pressed={accessMode === "code"}
+                onClick={() => {
+                  customerModeBeforeAdmin.current = "code";
+                  setAccessMode("code");
+                }}
+                className={`min-h-10 rounded-xl px-2 text-sm font-semibold ${accessMode === "code" ? "bg-primary text-primary-foreground" : "text-muted-foreground"}`}
+              >
+                Code VIVIS
+              </button>
+            </div>
+          </>
+        )}
+        {accessMode === "privileged-choice" ? (
+          <section aria-labelledby="privileged-login-title" className="mt-6 rounded-3xl bg-card p-6 text-center shadow-soft">
+            <h2 id="privileged-login-title" className="text-lg font-bold">Choisir un espace de connexion</h2>
+            <p className="mt-1 text-sm text-muted-foreground">Sélectionnez l’accès réservé correspondant à votre compte.</p>
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <button type="button" onClick={() => openPrivilegedLogin("admin")} className="min-h-11 rounded-2xl bg-primary px-4 py-3 font-bold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
+                Administrateur
+              </button>
+              <button type="button" onClick={() => openPrivilegedLogin("ceo")} className="min-h-11 rounded-2xl bg-secondary px-4 py-3 font-bold text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2">
+                CEO
+              </button>
+            </div>
+            <button type="button" onClick={returnFromPrivilegedChoice} className="mt-3 min-h-10 rounded-xl px-3 text-sm font-semibold text-muted-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+              ← Retour à la connexion
+            </button>
+          </section>
+        ) : accessMode === "account" ? (
           <ClientAccountAuth
             key={selectedSavedAccount?.typeConnexion === "code_vivis" ? "account-new" : `${selectedSavedAccount?.id ?? "account-new"}:${savedAccountSelectionRevision}`}
             initialView="login"
@@ -4980,28 +5249,41 @@ function Login({
             {...(selectedSavedAccount?.authProvider ? { initialProvider: selectedSavedAccount.authProvider } : {})}
             onAuthenticated={onLogin}
           />
-        ) : (
+        ) : accessMode === "code" || accessMode === "ceo" ? (
           <div className="rounded-3xl bg-card p-6 shadow-soft">
+            {accessMode === "ceo" && (
+              <>
+                <button type="button" onClick={returnFromPrivilegedLogin} className="mb-3 min-h-10 rounded-xl px-2 text-sm font-semibold text-muted-foreground transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+                  ← Retour au choix Administrateur / CEO
+                </button>
+                <h2 className="mb-1 text-lg font-bold">Connexion CEO</h2>
+                <p className="mb-4 text-sm text-muted-foreground">Utilisez le code d’accès CEO remis par l’administrateur.</p>
+              </>
+            )}
             <label
               htmlFor="vivis-access-code"
               className="text-sm font-semibold text-muted-foreground"
             >
-              Code d’accès remis par l’administrateur
+              {accessMode === "ceo" ? "Code d’accès CEO" : "Code d’accès remis par l’administrateur"}
             </label>
-            <div className="mt-2 flex items-center gap-2 rounded-2xl border bg-muted px-4 py-3">
+            <div className="mt-2 flex items-center gap-2 rounded-2xl border bg-muted px-4 py-1.5 pl-4">
               <KeyRound className="size-5 text-muted-foreground" />
               <input
                 id="vivis-access-code"
+                type={codeVisible ? "text" : "password"}
                 value={code}
                 onChange={(event) => {
                   setCode(event.target.value);
                   setErr("");
                 }}
                 onKeyDown={(event) => event.key === "Enter" && void submit()}
-                placeholder="VV-LVDV26JA01"
+                placeholder="VV-LVAB + 20 caractères"
                 autoCapitalize="characters"
-                className="min-w-0 flex-1 bg-transparent text-base tracking-wider outline-none"
+                autoComplete="off"
+                spellCheck={false}
+                className="min-w-0 flex-1 bg-transparent py-2 text-base tracking-wider outline-none"
               />
+              <SecretVisibilityButton visible={codeVisible} onToggle={() => setCodeVisible((value) => !value)} label="le code VIVIS" />
             </div>
             {err && (
               <p role="alert" className="mt-2 text-sm text-destructive">
@@ -5015,14 +5297,267 @@ function Login({
               disabled={busy || !code.trim()}
               className={`mt-4 min-h-11 w-full rounded-2xl py-3.5 font-bold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-100 ${code.trim() ? "bg-[#E85A2A] text-white hover:bg-[#D94D20]" : "bg-[#F5D7CE] text-[#85584A]"}`}
             >
-              {busy ? "Vérification…" : "Entrer"}
+              {busy ? "Vérification…" : accessMode === "ceo" ? "Accéder à l’espace CEO" : "Entrer"}
             </button>
             <p className="mt-4 text-center text-xs text-muted-foreground">
-              Cette connexion est réservée aux comptes créés par VIVIS.
+              {accessMode === "ceo" ? "Seuls les codes CEO ouvrent cet espace." : "Cette connexion est réservée aux comptes créés par VIVIS."}
             </p>
           </div>
+        ) : (
+          <div className="mt-6">
+            <button
+              type="button"
+              onClick={returnFromPrivilegedLogin}
+              className="mb-3 min-h-10 rounded-xl px-2 text-sm font-semibold text-white transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              {logoEntryReturnMode.current ? "← Retour au choix Administrateur / CEO" : "← Retour à la connexion client / Code VIVIS"}
+            </button>
+            <AdminMfaLogin
+              initialError={initialError}
+              onAuthenticated={(name) => onLogin({ role: "admin", name, code: "ADMIN" })}
+            />
+          </div>
         )}
-        <AppVersionFooter className="mt-3" />
+        <AppVersionFooter className="mt-3" onHero />
+      </main>
+    </div>
+  );
+}
+
+function AdminMfaLogin({ initialError, onAuthenticated }: { initialError: string; onAuthenticated: (name: string) => void }) {
+  const completeLogin = useServerFn(completeAdminMfaLogin);
+  const beginAttempt = useServerFn(beginAdminAuthenticationAttempt);
+  const finishPasswordAttempt = useServerFn(completeAdminPasswordAttempt);
+  const failAttempt = useServerFn(failAdminAuthenticationAttempt);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [oneTimeCode, setOneTimeCode] = useState("");
+  const [oneTimeCodeVisible, setOneTimeCodeVisible] = useState(true);
+  const [factor, setFactor] = useState<{ id: string; qrCode?: string } | null>(null);
+  const [error, setError] = useState(initialError);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+
+  const requestPasswordRecovery = async () => {
+    if (!email.trim()) {
+      setError("Saisissez d’abord l’adresse e-mail du compte administrateur.");
+      return;
+    }
+    setRecoveryBusy(true);
+    setError("");
+    setRecoveryNotice("");
+    try {
+      const { error: recoveryError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: window.location.origin,
+      });
+      if (recoveryError) throw recoveryError;
+      setRecoveryNotice("Si un compte utilise cette adresse, un lien de réinitialisation a été envoyé. Vérifiez aussi les courriers indésirables.");
+    } catch (reason) {
+      setError(requestErrorMessage(reason, "Impossible d’envoyer le lien de réinitialisation. Réessayez plus tard."));
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const begin = async () => {
+    setBusy(true);
+    setError("");
+    let attemptId: string | null = null;
+    let attemptFinished = false;
+    try {
+      const attempt = await beginAttempt({ data: { email: email.trim(), attemptType: "admin_login" } });
+      if (!attempt.allowed || !attempt.attemptId) {
+        setError("Trop de tentatives échouées. Réessayez dans 15 minutes.");
+        return;
+      }
+      attemptId = attempt.attemptId;
+      const { error: authError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (authError) throw authError;
+      const { data: signedInSession, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !signedInSession.session) throw sessionError ?? new Error("Session administrateur introuvable.");
+      await finishPasswordAttempt({ data: { attemptId, email: email.trim(), accessToken: signedInSession.session.access_token } });
+      attemptFinished = true;
+      const { data, error: factorError } = await supabase.auth.mfa.listFactors();
+      if (factorError) throw factorError;
+      const verifiedFactor = data.totp.find((item) => item.status === "verified");
+      if (verifiedFactor) {
+        setFactor({ id: verifiedFactor.id });
+      } else {
+        for (const unverifiedFactor of data.totp.filter((item) => String(item.status) === "unverified")) {
+          const { error: removeFactorError } = await supabase.auth.mfa.unenroll({ factorId: unverifiedFactor.id });
+          if (removeFactorError) throw removeFactorError;
+        }
+        const { data: enrollment, error: enrollmentError } = await supabase.auth.mfa.enroll({
+          factorType: "totp",
+          friendlyName: "VIVIS Administrateur",
+        });
+        if (enrollmentError || !enrollment?.totp) throw enrollmentError ?? new Error("Impossible de préparer le code à deux facteurs.");
+        setFactor({ id: enrollment.id, qrCode: enrollment.totp.qr_code });
+      }
+    } catch (reason) {
+      if (attemptId && !attemptFinished) {
+        const failureReason: "invalid_credentials" | "verification_error" = reason instanceof Error && /invalid login credentials/i.test(reason.message)
+          ? "invalid_credentials"
+          : "verification_error";
+        await failAttempt({ data: { attemptId, reason: failureReason } }).catch(() => {});
+      }
+      setError(adminLoginErrorMessage(reason));
+      await supabase.auth.signOut().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verify = async () => {
+    if (!factor || !/^\d{6,8}$/.test(oneTimeCode.trim())) return;
+    setBusy(true);
+    setError("");
+    let attemptId: string | null = null;
+    let attemptFinished = false;
+    try {
+      const attempt = await beginAttempt({ data: { email: email.trim(), attemptType: "admin_mfa" } });
+      if (!attempt.allowed || !attempt.attemptId) {
+        setError("Trop de tentatives 2FA échouées. Réessayez dans 15 minutes.");
+        return;
+      }
+      attemptId = attempt.attemptId;
+      const { data: challenge, error: challengeError } = await supabase.auth.mfa.challenge({ factorId: factor.id });
+      if (challengeError) throw challengeError;
+      const { error: verifyError } = await supabase.auth.mfa.verify({
+        factorId: factor.id,
+        challengeId: challenge.id,
+        code: oneTimeCode.trim(),
+      });
+      if (verifyError) throw verifyError;
+      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+      if (sessionError || !sessionData.session) throw sessionError ?? new Error("Session administrateur introuvable.");
+      const identity = await completeLogin({ data: { attemptId, email: email.trim(), accessToken: sessionData.session.access_token } });
+      attemptFinished = true;
+      await supabase.auth.signOut();
+      onAuthenticated(identity.name);
+    } catch (reason) {
+      if (attemptId && !attemptFinished) {
+        await failAttempt({ data: { attemptId, reason: "invalid_mfa" } }).catch(() => {});
+      }
+      setError(requestErrorMessage(reason, "Code à deux facteurs invalide. Réessayez."));
+      await supabase.auth.signOut().catch(() => {});
+      setFactor(null);
+      setOneTimeCode("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form className="rounded-3xl bg-card p-6 shadow-soft" onSubmit={(event) => { event.preventDefault(); void (factor ? verify() : begin()); }}>
+      <h2 className="text-lg font-bold">Connexion administrateur</h2>
+      <p className="mt-1 text-sm text-muted-foreground">Utilisez le compte administrateur configuré et son authentification à deux facteurs.</p>
+      {!factor ? (
+        <div className="mt-4 space-y-3">
+          <label className="block text-left text-sm font-semibold">Courriel
+            <input type="email" autoComplete="username" required value={email} onChange={(event) => setEmail(event.target.value)} className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5" />
+          </label>
+          <label className="block text-left text-sm font-semibold">Mot de passe
+            <div className="relative mt-1">
+              <input type={passwordVisible ? "text" : "password"} autoComplete="current-password" required value={password} onChange={(event) => setPassword(event.target.value)} className="w-full rounded-xl border bg-muted px-3 py-2.5 pr-12" />
+              <SecretVisibilityButton visible={passwordVisible} onToggle={() => setPasswordVisible((value) => !value)} label="le mot de passe" className="absolute right-1 top-1/2 -translate-y-1/2" />
+            </div>
+          </label>
+          <button type="button" onClick={() => void requestPasswordRecovery()} disabled={recoveryBusy} className="min-h-10 text-sm font-semibold text-primary underline-offset-4 hover:underline disabled:opacity-60">
+            {recoveryBusy ? "Envoi du lien…" : "Mot de passe oublié ?"}
+          </button>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-3">
+          {factor.qrCode && <img src={factor.qrCode} alt="QR code de configuration de l’authentification à deux facteurs" className="mx-auto w-48 rounded-xl border bg-white p-2" />}
+          <label className="block text-left text-sm font-semibold">Code de votre application d’authentification
+            <div className="relative mt-1">
+              <input type={oneTimeCodeVisible ? "text" : "password"} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6,8}" required value={oneTimeCode} onChange={(event) => setOneTimeCode(event.target.value.replace(/\D/g, "").slice(0, 8))} className="w-full rounded-xl border bg-muted px-3 py-2.5 pr-12 text-center text-lg tracking-[0.35em]" />
+              <SecretVisibilityButton visible={oneTimeCodeVisible} onToggle={() => setOneTimeCodeVisible((value) => !value)} label="le code d’authentification" className="absolute right-1 top-1/2 -translate-y-1/2" />
+            </div>
+          </label>
+        </div>
+      )}
+      {recoveryNotice && <p role="status" className="mt-3 text-sm text-success">{recoveryNotice}</p>}
+      {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+      <button type="submit" disabled={busy || (factor !== null && !oneTimeCode.trim())} className="mt-4 min-h-11 w-full rounded-2xl bg-primary px-4 py-3 font-bold text-primary-foreground disabled:opacity-60">
+        {busy ? "Vérification…" : factor ? "Valider le code" : "Continuer"}
+      </button>
+    </form>
+  );
+}
+
+function AdminPasswordRecovery({ onCancel, onCompleted }: { onCancel: () => void; onCompleted: () => void }) {
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [confirmationVisible, setConfirmationVisible] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setError("");
+    if (password.length < 12) {
+      setError("Choisissez un mot de passe d’au moins 12 caractères.");
+      return;
+    }
+    if (password !== confirmation) {
+      setError("Les deux mots de passe ne correspondent pas.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({ password });
+      if (updateError) throw updateError;
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      await supabase.auth.signOut().catch(() => {});
+      onCompleted();
+    } catch (reason) {
+      setError(requestErrorMessage(reason, "Impossible de modifier le mot de passe. Demandez un nouveau lien."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-[100svh] w-full items-start justify-center overflow-x-hidden bg-hero px-0 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1.5rem,env(safe-area-inset-top))] sm:items-center sm:px-4 sm:py-8">
+      <main className="w-[92vw] max-w-[420px]">
+        <div className="mb-5 flex min-h-11 items-center justify-between gap-3">
+          <button type="button" onClick={onCancel} className="inline-flex min-h-11 cursor-pointer items-center rounded-xl px-2 text-sm font-semibold text-white transition-colors hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
+            ← Revenir à la connexion
+          </button>
+          <ThemeToggle onHero />
+        </div>
+        <div className="text-center">
+          <div className="inline-flex rounded-3xl bg-card p-3 shadow-soft">
+            <img src={vivisLogo} alt="VIVIS" width={1024} height={1024} className="h-20 w-auto" />
+          </div>
+        </div>
+        <form className="mt-6 rounded-3xl bg-card p-6 shadow-soft" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+          <h2 className="text-lg font-bold">Nouveau mot de passe administrateur</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Choisissez un mot de passe d’au moins 12 caractères.</p>
+          <div className="mt-4 space-y-3">
+            <label className="block text-left text-sm font-semibold">Nouveau mot de passe
+              <div className="relative mt-1">
+                <input type={passwordVisible ? "text" : "password"} autoComplete="new-password" minLength={12} required value={password} onChange={(event) => setPassword(event.target.value)} className="w-full rounded-xl border bg-muted px-3 py-2.5 pr-12" />
+                <SecretVisibilityButton visible={passwordVisible} onToggle={() => setPasswordVisible((value) => !value)} label="le nouveau mot de passe" className="absolute right-1 top-1/2 -translate-y-1/2" />
+              </div>
+            </label>
+            <label className="block text-left text-sm font-semibold">Confirmer le mot de passe
+              <div className="relative mt-1">
+                <input type={confirmationVisible ? "text" : "password"} autoComplete="new-password" minLength={12} required value={confirmation} onChange={(event) => setConfirmation(event.target.value)} className="w-full rounded-xl border bg-muted px-3 py-2.5 pr-12" />
+                <SecretVisibilityButton visible={confirmationVisible} onToggle={() => setConfirmationVisible((value) => !value)} label="la confirmation du mot de passe" className="absolute right-1 top-1/2 -translate-y-1/2" />
+              </div>
+            </label>
+          </div>
+          {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+          <button type="submit" disabled={busy || !password || !confirmation} className="mt-4 min-h-11 w-full rounded-2xl bg-primary px-4 py-3 font-bold text-primary-foreground disabled:opacity-60">
+            {busy ? "Mise à jour…" : "Enregistrer le nouveau mot de passe"}
+          </button>
+        </form>
+        <AppVersionFooter className="mt-3" onHero />
       </main>
     </div>
   );
@@ -5036,6 +5571,7 @@ const CODE_CATEGORIES = [
 ] as const;
 
 const CODE_ROLE_LABELS: Record<string, string> = {
+  ceo: "CEO",
   distributeur: "Distributeur",
   fournisseur: "Fournisseur",
   livreur: "Livreur",
@@ -5056,15 +5592,33 @@ function BusinessClassificationFields({
   onCategoryChange,
   onSpecialtyChange,
   validationErrors = {},
+  commitCustomOnBlur = false,
 }: {
   category: BusinessCategoryId | "";
-  specialty: BusinessSpecialtyId | "";
+  specialty: string;
   onCategoryChange: (category: BusinessCategoryId | "") => void;
-  onSpecialtyChange: (specialty: BusinessSpecialtyId | "") => void;
+  onSpecialtyChange: (specialty: string) => void;
   validationErrors?: { category?: string | undefined; specialty?: string | undefined } | undefined;
+  commitCustomOnBlur?: boolean | undefined;
 }) {
   const specialties = BUSINESS_CATEGORIES.find((item) => item.id === category)?.specialties ?? [];
   const id = useId();
+  const [customMode, setCustomMode] = useState(false);
+  const [customDraft, setCustomDraft] = useState("");
+  const [customError, setCustomError] = useState("");
+  const isKnownSpecialty = specialties.some((item) => item.id === specialty);
+  const isCustomSelected = customMode || specialty === BUSINESS_SPECIALTY_CUSTOM_VALUE || Boolean(specialty && !isKnownSpecialty);
+  const currentSpecialty = isCustomSelected ? customDraft : specialty;
+  const specialtyDraftTooShort = isCustomSelected && Boolean(customDraft.trim()) && !isValidBusinessSpecialtyInput(customDraft);
+  const specialtyError = validationErrors.specialty ?? (customError || (specialtyDraftTooShort ? "Saisissez une spécialité de 2 à 100 caractères." : undefined));
+  useEffect(() => {
+    const isKnownValue = BUSINESS_CATEGORIES.find((item) => item.id === category)?.specialties.some((item) => item.id === specialty) ?? false;
+    const isCustomValue = specialty === BUSINESS_SPECIALTY_CUSTOM_VALUE
+      || Boolean(specialty && !isKnownValue);
+    setCustomMode(isCustomValue);
+    setCustomDraft(isCustomValue && specialty !== BUSINESS_SPECIALTY_CUSTOM_VALUE ? specialty : "");
+    setCustomError("");
+  }, [category, specialty]);
   return (
     <div className="grid gap-2 sm:grid-cols-2">
       <FormFieldFeedback id={`${id}-category`} label="Catégorie principale" required value={category} error={validationErrors.category} valid={Boolean(category)}>
@@ -5078,18 +5632,72 @@ function BusinessClassificationFields({
           {BUSINESS_CATEGORIES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>
       </FormFieldFeedback>
-      <FormFieldFeedback id={`${id}-specialty`} label="Spécialité du commerce" required value={specialty} error={validationErrors.specialty} valid={Boolean(specialty)}>
+      <FormFieldFeedback id={`${id}-specialty`} label="Spécialité du commerce" required value={currentSpecialty} error={specialtyError} valid={isBusinessSpecialtyForCategory(category, currentSpecialty)}>
         <select
           required
           disabled={!category}
-          value={specialty}
-          onChange={(event) => onSpecialtyChange(event.target.value as BusinessSpecialtyId | "")}
+          value={isCustomSelected ? BUSINESS_SPECIALTY_CUSTOM_VALUE : specialty}
+          onChange={(event) => {
+            if (event.target.value === BUSINESS_SPECIALTY_CUSTOM_VALUE) {
+              setCustomMode(true);
+              setCustomDraft("");
+              setCustomError("");
+              if (!commitCustomOnBlur) onSpecialtyChange(BUSINESS_SPECIALTY_CUSTOM_VALUE);
+              return;
+            }
+            setCustomMode(false);
+            setCustomDraft("");
+            setCustomError("");
+            onSpecialtyChange(event.target.value);
+          }}
           className="mt-1 min-h-11 w-full rounded-xl border bg-muted px-3 py-2.5 text-sm text-foreground disabled:cursor-not-allowed disabled:opacity-60"
         >
           <option value="">{category ? "Choisir une spécialité" : "Choisir d’abord une catégorie"}</option>
           {specialties.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          <option value={BUSINESS_SPECIALTY_CUSTOM_VALUE}>Autre spécialité…</option>
         </select>
       </FormFieldFeedback>
+      {isCustomSelected && (
+        <div className="sm:col-start-2">
+          <label htmlFor={`${id}-custom-specialty`} className="block text-xs font-semibold text-muted-foreground">Saisir une spécialité</label>
+          <input
+            id={`${id}-custom-specialty`}
+            value={customDraft}
+            onChange={(event) => {
+              const value = event.target.value.slice(0, 100);
+              setCustomDraft(value);
+              setCustomError("");
+              if (!commitCustomOnBlur) onSpecialtyChange(value || BUSINESS_SPECIALTY_CUSTOM_VALUE);
+            }}
+            maxLength={100}
+            minLength={2}
+            placeholder="Ex. Jus naturels et smoothies"
+            aria-invalid={Boolean(specialtyError)}
+            aria-describedby={specialtyError ? `${id}-specialty-error` : undefined}
+            className="mt-1 min-h-11 w-full rounded-xl border bg-muted px-3 py-2.5 text-sm text-foreground"
+          />
+          {commitCustomOnBlur && (
+            <Button
+              type="button"
+              size="sm"
+              className="mt-2 min-h-9"
+              disabled={!isBusinessSpecialtyForCategory(category, customDraft.trim())}
+              onClick={() => {
+                const value = customDraft.trim();
+                if (!isBusinessSpecialtyForCategory(category, value)) {
+                  setCustomError("Saisissez une spécialité de 2 à 100 caractères.");
+                  return;
+                }
+                setCustomError("");
+                onSpecialtyChange(value);
+              }}
+            >
+              Enregistrer la spécialité
+            </Button>
+          )}
+          {isValidBusinessSpecialtyInput(customDraft) && !specialtyError && <span className="mt-1 block font-normal">La spécialité personnalisée sera enregistrée pour cette catégorie.</span>}
+        </div>
+      )}
     </div>
   );
 }
@@ -5097,23 +5705,38 @@ function BusinessClassificationFields({
 function AdminCodes({ admin }: { admin: string }) {
   const list = useServerFn(listCodes); const create = useServerFn(createCode); const toggle = useServerFn(setCodeActive);
   const createPartner = useServerFn(createRestaurant);
+  const reveal = useServerFn(revealAccessCode);
+  const regenerateAll = useServerFn(regenerateAllAccessCodes);
+  const regenerate = useServerFn(regenerateAccessCode);
   const remove = useServerFn(deleteCode);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const [rows, setRows] = useState<{ code: string; role: string; name: string; active: boolean; business_category?: string | null; business_specialty?: string | null; manager_name?: string | null; postal_address?: string | null }[]>([]);
+  const [rows, setRows] = useState<{ code: string; codeDisplay: string; codeCanBeRevealed: boolean; lastUsedAt: string | null; role: string; name: string; active: boolean; phone: string | null; business_category?: string | null; business_specialty?: string | null; manager_name?: string | null; postal_address?: string | null }[]>([]);
   const [businessName, setBusinessName] = useState("");
   const [managerName, setManagerName] = useState("");
   const [businessCategory, setBusinessCategory] = useState<BusinessCategoryId | "">("");
-  const [businessSpecialty, setBusinessSpecialty] = useState<BusinessSpecialtyId | "">("");
+  const [businessSpecialty, setBusinessSpecialty] = useState("");
   const [postalAddress, setPostalAddress] = useState("");
   const [familyName, setFamilyName] = useState("");
   const [givenName, setGivenName] = useState("");
-  const [role, setRole] = useState<"distributeur" | "fournisseur" | "livreur" | "restaurant" | "particulier">("livreur");
+  const [role, setRole] = useState<"ceo" | "distributeur" | "fournisseur" | "livreur" | "restaurant" | "particulier">("livreur");
   const [generatorOpen, setGeneratorOpen] = useState(false);
   const [codesOpen, setCodesOpen] = useState(false);
+  const [credentialOpen, setCredentialOpen] = useState(false);
+  const [revealedCodes, setRevealedCodes] = useState<Record<string, string>>({});
+  const [revealingCode, setRevealingCode] = useState<string | null>(null);
+  const [copyingCode, setCopyingCode] = useState<string | null>(null);
+  const [bulkCodesOpen, setBulkCodesOpen] = useState(false);
+  const [bulkCodes, setBulkCodes] = useState<Array<{ accountCode: string; role: string; name: string; accessCode: string }>>([]);
+  const [bulkRotating, setBulkRotating] = useState(false);
+  const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
   const [selectedCodeCategory, setSelectedCodeCategory] = useState("all");
+  const [newlyRegeneratedCodeIds, setNewlyRegeneratedCodeIds] = useState<Set<string>>(() => new Set());
+  const [sentWhatsAppIds, setSentWhatsAppIds] = useState<Set<string>>(() => new Set());
   const isBusiness = role === "restaurant";
-  const [last, setLast] = useState(""); const [err, setErr] = useState("");
-  const refresh = () => list({ data: { admin } }).then(setRows).catch((e) => setErr(String(e.message ?? e)));
+  const [last, setLast] = useState(""); const [lastLabel, setLastLabel] = useState("Code secret à remettre au titulaire"); const [err, setErr] = useState("");
+  const refresh = () => list({ data: { admin } }).then((nextRows) => {
+    setRows(nextRows);
+  }).catch((e) => setErr(String(e.message ?? e)));
   const codeCategories = [...CODE_CATEGORIES, { id: "other", label: "Autres", roles: [] as string[] }].map((category) => ({
     ...category,
     rows: rows
@@ -5125,7 +5748,7 @@ function AdminCodes({ admin }: { admin: string }) {
   useEffect(() => { refresh(); }, []);
   const gen = async () => {
     if (isBusiness
-      ? !businessName.trim() || !managerName.trim() || !businessCategory || !businessSpecialty
+      ? !businessName.trim() || !managerName.trim() || !isBusinessSpecialtyForCategory(businessCategory, resolveBusinessSpecialtyValue(businessSpecialty))
       : !familyName.trim() || !givenName.trim()) return;
     try {
       const r = isBusiness
@@ -5134,7 +5757,7 @@ function AdminCodes({ admin }: { admin: string }) {
             name: businessName.trim(),
             managerName: managerName.trim(),
             businessCategory,
-            businessSpecialty,
+            businessSpecialty: resolveBusinessSpecialtyValue(businessSpecialty),
             postalAddress: postalAddress.trim(),
             quartier: "",
             address: "",
@@ -5149,7 +5772,9 @@ function AdminCodes({ admin }: { admin: string }) {
         : await create({
             data: { admin, role, familyName, givenName, postalAddress: postalAddress.trim() },
           });
-      setLast(r.code);
+      setLast(r.accessCode);
+      setLastLabel("Code secret à remettre au titulaire");
+      setCredentialOpen(true);
       setBusinessName("");
       setManagerName("");
       setBusinessCategory("");
@@ -5162,12 +5787,119 @@ function AdminCodes({ admin }: { admin: string }) {
       setErr(String((e as Error).message));
     }
   };
+  const rotateCode = async (accountCode: string) => {
+    setErr("");
+    try {
+      const result = await regenerate({ data: { admin, accountCode } });
+      setLast(result.accessCode);
+      setLastLabel("Nouveau code secret à remettre au titulaire");
+      setRevealedCodes((current) => ({ ...current, [accountCode]: result.accessCode }));
+      setNewlyRegeneratedCodeIds((current) => new Set(current).add(accountCode));
+      setSentWhatsAppIds((current) => {
+        const next = new Set(current);
+        next.delete(accountCode);
+        return next;
+      });
+      setBulkCodes((current) => current.map((item) => item.accountCode === accountCode ? { ...item, accessCode: result.accessCode } : item));
+      setCredentialOpen(true);
+      await refresh();
+      toast.success("Code régénéré. L’ancien code ne fonctionne plus.");
+    } catch (reason) {
+      setErr(requestErrorMessage(reason, "Impossible de régénérer ce code."));
+    }
+  };
+  const toggleCodeReveal = async (accountCode: string) => {
+    if (revealedCodes[accountCode]) {
+      setRevealedCodes((current) => {
+        const next = { ...current };
+        delete next[accountCode];
+        return next;
+      });
+      return;
+    }
+    setRevealingCode(accountCode);
+    setErr("");
+    try {
+      const result = await reveal({ data: { admin, accountCode } });
+      setRevealedCodes((current) => ({ ...current, [accountCode]: result.accessCode }));
+    } catch (reason) {
+      setErr(requestErrorMessage(reason, "Impossible d’afficher ce code."));
+    } finally {
+      setRevealingCode(null);
+    }
+  };
+  const copyAccessCode = async (accountCode: string) => {
+    setCopyingCode(accountCode);
+    setErr("");
+    try {
+      const result = await reveal({ data: { admin, accountCode } });
+      await copyTextToClipboard(result.accessCode);
+      toast.success("Code copié dans le presse-papiers.");
+    } catch (reason) {
+      setErr(requestErrorMessage(reason, "Impossible de copier ce code."));
+    } finally {
+      setCopyingCode(null);
+    }
+  };
+  const rotateAllActiveCodes = async () => {
+    const activeCount = rows.filter((row) => row.active).length;
+    if (activeCount === 0) return;
+    setBulkRotating(true);
+    setErr("");
+    try {
+      const regenerated = await regenerateAll({ data: { admin } });
+      setBulkCodes(regenerated);
+      setRevealedCodes(Object.fromEntries(regenerated.map((item) => [item.accountCode, item.accessCode])));
+      setNewlyRegeneratedCodeIds(new Set(regenerated.map((item) => item.accountCode)));
+      setSentWhatsAppIds(new Set());
+      setSelectedCodeCategory("unsent");
+      await refresh();
+      setCodesOpen(false);
+      setBulkCodesOpen(true);
+      toast.success(`${regenerated.length} codes actifs régénérés.`);
+    } catch (reason) {
+      setErr(requestErrorMessage(reason, "Impossible de régénérer tous les codes actifs."));
+    } finally {
+      setBulkRotating(false);
+    }
+  };
+  const copyAllBulkCodes = () => {
+    const contents = bulkCodes.map((item) => `${item.name} · ${CODE_ROLE_LABELS[item.role] ?? item.role} · ${item.accessCode}`).join("\n");
+    void copyTextToClipboard(contents)
+      .then(() => toast.success("Nouveaux codes copiés."))
+      .catch(() => toast.error("Copie des codes impossible."));
+  };
+  const pendingWhatsAppRows = rows.filter((row) => newlyRegeneratedCodeIds.has(row.code) && !sentWhatsAppIds.has(row.code));
+  const sendWhatsApp = (accountCode: string) => {
+    const row = rows.find((item) => item.code === accountCode);
+    const accessCode = revealedCodes[accountCode];
+    if (!row || !accessCode || !newlyRegeneratedCodeIds.has(accountCode)) return;
+    const rawPhone = row.phone?.trim() ?? "";
+    if (!rawPhone) {
+      toast.error("Aucun numéro de téléphone enregistré pour cet utilisateur.");
+      return;
+    }
+    const digits = rawPhone.replace(/\D/g, "");
+    const phone = digits.length === 10 && digits.startsWith("0") ? `225${digits}` : digits;
+    if (!phone) {
+      toast.error("Aucun numéro de téléphone enregistré pour cet utilisateur.");
+      return;
+    }
+    const message = `Bonjour ${row.name},\nVotre accès VIVIS a été mis à jour. Voici votre nouveau code de connexion :\n\n*${accessCode}*\n\n(Votre ancienne session a été déconnectée par sécurité. Utilisez ce code sur l'application VIVIS pour vous reconnecter.)`;
+    setSentWhatsAppIds((current) => new Set(current).add(accountCode));
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, "_blank");
+  };
   const removeCode = async (code: string, name: string) => {
     if (!window.confirm(`Supprimer le code de ${name} ? Cet accès sera définitivement supprimé.`)) return;
     setDeleting(code); setErr("");
     try {
       await remove({ data: { admin, code } });
       setRows((current) => current.filter((row) => row.code !== code));
+      setNewlyRegeneratedCodeIds((current) => { const next = new Set(current); next.delete(code); return next; });
+      setSentWhatsAppIds((current) => { const next = new Set(current); next.delete(code); return next; });
+      setRevealedCodes((current) => { const next = { ...current }; delete next[code]; return next; });
+      setBulkCodes((current) => current.filter((item) => item.accountCode !== code));
+      window.dispatchEvent(new Event("vivis:access-code-deleted"));
       if (last === code) setLast("");
     } catch { setErr("Suppression impossible, réessayez."); }
     finally { setDeleting(null); }
@@ -5201,7 +5933,7 @@ function AdminCodes({ admin }: { admin: string }) {
           <DialogHeader><DialogTitle>Générer un code d'accès</DialogTitle></DialogHeader>
           <div className="space-y-2">
           <div className="mt-2 grid grid-cols-2 gap-2">
-            {(["distributeur", "fournisseur", "livreur", "restaurant", "particulier"] as const).map((r) => (
+            {(["ceo", "distributeur", "fournisseur", "livreur", "restaurant", "particulier"] as const).map((r) => (
               <button key={r} onClick={() => setRole(r)} className={`rounded-xl py-2 text-sm font-semibold ${role === r ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>{r === "restaurant" ? "Commerce / Resto" : CODE_ROLE_LABELS[r]}</button>
             ))}
           </div>
@@ -5267,47 +5999,119 @@ function AdminCodes({ admin }: { admin: string }) {
           )}
           <button
             onClick={gen}
-            disabled={isBusiness ? !businessName.trim() || !managerName.trim() || !businessCategory || !businessSpecialty : !familyName.trim() || !givenName.trim()}
+            disabled={isBusiness ? !businessName.trim() || !managerName.trim() || !isBusinessSpecialtyForCategory(businessCategory, resolveBusinessSpecialtyValue(businessSpecialty)) : !familyName.trim() || !givenName.trim()}
             className="mt-3 w-full rounded-2xl bg-primary py-3 font-bold text-primary-foreground disabled:opacity-50"
           >
             Générer
           </button>
-          {last && (
-            <button onClick={() => navigator.clipboard.writeText(last)} className="mt-3 flex w-full items-center justify-between rounded-2xl bg-success px-4 py-3 font-bold text-success-foreground">
-              <span className="tracking-widest">{last}</span><Copy className="size-4" />
-            </button>
-          )}
           {err && <p className="mt-2 text-sm text-destructive">{err}</p>}
           </div>
         </DialogContent>
       </Dialog>
       <Dialog open={codesOpen} onOpenChange={setCodesOpen}>
         <DialogContent className="max-h-[92dvh] w-[calc(100vw-1rem)] max-w-4xl overflow-y-auto rounded-3xl p-4 sm:p-6">
-          <DialogHeader><DialogTitle>Codes d'accès ({rows.length})</DialogTitle></DialogHeader>
+          <DialogHeader>
+            <DialogTitle>Codes d'accès ({rows.length})</DialogTitle>
+            <DialogDescription>Les nouveaux codes sont chiffrés et consultables dans cette liste. Les anciens secrets, stockés seulement sous forme de hash, doivent être régénérés.</DialogDescription>
+          </DialogHeader>
           {rows.length === 0 && <p className="text-sm text-muted-foreground">Aucun code pour l'instant.</p>}
           {rows.length > 0 && <div className="space-y-3">
+            <div className="flex flex-col gap-2 rounded-2xl border border-destructive/20 bg-destructive/5 p-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-muted-foreground">Régénérer les codes remplace les accès actuels et révoque les sessions actives. Remettez chaque nouveau code à son titulaire.</p>
+              <Button
+                type="button"
+                variant="destructive"
+                className="shrink-0"
+                disabled={bulkRotating || rows.every((row) => !row.active)}
+                onClick={() => setBulkConfirmOpen(true)}
+              >
+                {bulkRotating ? "Régénération…" : "Régénérer tous les codes actifs"}
+              </Button>
+            </div>
             <div role="group" aria-label="Filtrer les codes par catégorie" className="flex flex-wrap gap-2">
               <button type="button" aria-pressed={selectedCodeCategory === "all"} onClick={() => setSelectedCodeCategory("all")} className={`min-h-10 rounded-xl px-3 py-2 text-sm font-semibold ${selectedCodeCategory === "all" ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>
                 Tous ({rows.length})
               </button>
               {codeCategories.map((category) => (
-                <button key={category.id} type="button" aria-pressed={selectedCodeCategory === category.id} onClick={() => setSelectedCodeCategory(category.id)} className={`min-h-10 rounded-xl px-3 py-2 text-sm font-semibold ${selectedCodeCategory === category.id ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>
-                  {category.label} ({category.rows.length})
-                </button>
+                <Fragment key={category.id}>
+                  <button type="button" aria-pressed={selectedCodeCategory === category.id} onClick={() => setSelectedCodeCategory(category.id)} className={`min-h-10 rounded-xl px-3 py-2 text-sm font-semibold ${selectedCodeCategory === category.id ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground"}`}>
+                    {category.label} ({category.rows.length})
+                  </button>
+                  {category.id === "customers" && pendingWhatsAppRows.length > 0 && (
+                    <button type="button" aria-pressed={selectedCodeCategory === "unsent"} onClick={() => setSelectedCodeCategory("unsent")} className={`min-h-10 rounded-xl px-3 py-2 text-sm font-semibold ${selectedCodeCategory === "unsent" ? "bg-primary text-primary-foreground" : "border border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+                      Non envoyés ({pendingWhatsAppRows.length})
+                    </button>
+                  )}
+                </Fragment>
               ))}
+              {pendingWhatsAppRows.length > 0 && !codeCategories.some((category) => category.id === "customers") && (
+                <button type="button" aria-pressed={selectedCodeCategory === "unsent"} onClick={() => setSelectedCodeCategory("unsent")} className={`min-h-10 rounded-xl px-3 py-2 text-sm font-semibold ${selectedCodeCategory === "unsent" ? "bg-primary text-primary-foreground" : "border border-emerald-200 bg-emerald-50 text-emerald-800"}`}>
+                  Non envoyés ({pendingWhatsAppRows.length})
+                </button>
+              )}
             </div>
+            {bulkCodes.length > 1 && (
+              <p className="rounded-xl bg-success/10 px-3 py-2 text-sm font-semibold text-foreground" aria-live="polite">
+                Codes transmis : {bulkCodes.filter((item) => sentWhatsAppIds.has(item.accountCode)).length} / {bulkCodes.length}
+              </p>
+            )}
             <div aria-live="polite" className="space-y-2">
-              {(selectedCodeCategory === "all" ? rows : codeCategories.find((category) => category.id === selectedCodeCategory)?.rows ?? []).map((r) => (
+              {selectedCodeCategory === "unsent" && pendingWhatsAppRows.length === 0 && <p className="rounded-xl bg-success/10 px-3 py-2 text-sm text-muted-foreground">Tous les nouveaux codes ont été transmis.</p>}
+              {(selectedCodeCategory === "unsent" ? pendingWhatsAppRows : selectedCodeCategory === "all" ? rows : codeCategories.find((category) => category.id === selectedCodeCategory)?.rows ?? []).map((r) => (
                     <div key={r.code} className="flex flex-col items-stretch gap-2 rounded-xl bg-muted/60 p-3 text-sm sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0 break-words">
                         <p className="heading-gradient font-semibold">{r.name}</p>
-                        <p className="text-xs text-muted-foreground">{CODE_ROLE_LABELS[r.role] ?? r.role} · {r.code}{r.manager_name ? ` · Gérant : ${r.manager_name}` : ""}</p>
+                        <p className="break-all font-mono text-xs text-muted-foreground">{CODE_ROLE_LABELS[r.role] ?? r.role} · {revealedCodes[r.code] ?? r.codeDisplay}{r.manager_name ? ` · Gérant : ${r.manager_name}` : ""}</p>
+                        {r.codeCanBeRevealed ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="mt-1 min-h-9 px-2"
+                            disabled={revealingCode === r.code}
+                            onClick={() => void toggleCodeReveal(r.code)}
+                          >
+                            {revealingCode === r.code ? "Chargement…" : revealedCodes[r.code] ? "Masquer le code" : "Afficher le code"}
+                          </Button>
+                        ) : (
+                          <p className="mt-1 text-xs text-muted-foreground">Secret ancien non récupérable : régénérez ce code pour pouvoir le consulter.</p>
+                        )}
+                        <p className="mt-1 text-xs text-muted-foreground">Dernière utilisation : {r.lastUsedAt ? new Date(r.lastUsedAt).toLocaleString("fr-FR") : "Jamais"}</p>
+                        {sentWhatsAppIds.has(r.code) && <span className="mt-1 inline-flex rounded-full border border-green-200 bg-[#DCFCE7] px-2.5 py-1 text-[11px] font-semibold text-[#166534]">Code transmis via WhatsApp</span>}
                         {r.business_category && <span className="mt-1 inline-flex rounded-full bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary">{businessSpecialtyLabel(r.business_specialty) ?? businessCategoryLabel(r.business_category)}</span>}
                         {r.postal_address && <p className="mt-1 text-xs text-muted-foreground">Adresse postale : {r.postal_address}</p>}
                       </div>
-                      <div className="flex w-full shrink-0 items-center justify-end gap-1 sm:w-auto">
-                        <Button size="icon" variant="ghost" title="Copier le code" aria-label={`Copier le code de ${r.name}`} onClick={() => navigator.clipboard.writeText(r.code).then(() => toast.success("Code copié"))}>
-                          <Copy />
+                      <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-1 sm:w-auto">
+                        <Button size="sm" variant="secondary" disabled={!r.active} onClick={() => void rotateCode(r.code)}>
+                          Régénérer le code secret
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={!r.codeCanBeRevealed || copyingCode === r.code || deleting !== null}
+                          title={r.codeCanBeRevealed ? "Copier le code secret" : "Régénérez ce code avant de le copier"}
+                          aria-label={`Copier le code de ${r.name}`}
+                          onClick={() => void copyAccessCode(r.code)}
+                        >
+                          <Copy className="mr-1.5 size-4" />{copyingCode === r.code ? "Copie…" : "Copier"}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={!r.codeCanBeRevealed || !newlyRegeneratedCodeIds.has(r.code) || !revealedCodes[r.code] || deleting !== null}
+                          title={newlyRegeneratedCodeIds.has(r.code) ? "Ouvrir le message WhatsApp prérempli" : "Régénérez le code avant de le transmettre"}
+                          aria-label={`${sentWhatsAppIds.has(r.code) ? "Renvoyer via WhatsApp" : "Envoyer par WhatsApp"} à ${r.name}`}
+                          onClick={() => sendWhatsApp(r.code)}
+                          className={sentWhatsAppIds.has(r.code)
+                            ? "border border-green-300 bg-[#DCFCE7] text-[#166534] hover:bg-[#DCFCE7]"
+                            : newlyRegeneratedCodeIds.has(r.code) && revealedCodes[r.code]
+                              ? "border border-emerald-600 bg-[#25D366] text-white hover:bg-[#20bd5a]"
+                              : ""}
+                        >
+                          {sentWhatsAppIds.has(r.code) ? <CheckCircle2 className="mr-1.5 size-4" /> : <Send className="mr-1.5 size-4" />}
+                          {sentWhatsAppIds.has(r.code) ? "Envoyé" : "WhatsApp"}
                         </Button>
                         <Button size="sm" variant="secondary" disabled={deleting !== null} onClick={() => toggle({ data: { admin, code: r.code, active: !r.active } }).then(refresh).catch(() => setErr("Modification impossible, réessayez."))}
                           className={r.active ? "bg-success text-success-foreground" : "bg-muted text-muted-foreground"}>{r.active ? "Actif" : "Désactivé"}</Button>
@@ -5319,6 +6123,62 @@ function AdminCodes({ admin }: { admin: string }) {
               ))}
             </div>
           </div>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={credentialOpen} onOpenChange={(open) => { setCredentialOpen(open); if (!open) setLast(""); }}>
+        <DialogContent className="max-w-md rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Code secret créé ou régénéré</DialogTitle>
+            <DialogDescription>{lastLabel}. Vous pourrez aussi le consulter ensuite dans la liste admin.</DialogDescription>
+          </DialogHeader>
+          <div className="rounded-2xl bg-success px-4 py-3 text-success-foreground">
+            <p className="break-all font-mono text-lg font-bold tracking-wide">{last}</p>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => navigator.clipboard.writeText(last).then(() => toast.success("Code copié"))}>
+              <Copy className="mr-2 size-4" /> Copier
+            </Button>
+            <Button type="button" onClick={() => { setCredentialOpen(false); setLast(""); }}>J’ai remis le code</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={bulkConfirmOpen} onOpenChange={setBulkConfirmOpen}>
+        <DialogContent className="max-w-lg rounded-3xl">
+          <DialogHeader>
+            <DialogTitle>Confirmer la régénération globale</DialogTitle>
+            <DialogDescription>Attention : cette action va révoquer immédiatement toutes les sessions actives (livreurs, commerces et clients). Vous devrez transmettre chaque nouveau code. Voulez-vous continuer ?</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={() => setBulkConfirmOpen(false)} disabled={bulkRotating}>Annuler</Button>
+            <Button type="button" variant="destructive" disabled={bulkRotating} onClick={() => { setBulkConfirmOpen(false); void rotateAllActiveCodes(); }}>
+              {bulkRotating ? "Régénération…" : "Confirmer la régénération"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={bulkCodesOpen} onOpenChange={setBulkCodesOpen}>
+        <DialogContent className="max-h-[90dvh] w-[calc(100vw-1rem)] max-w-2xl overflow-y-auto rounded-3xl p-4 sm:p-6">
+          <DialogHeader>
+            <DialogTitle>Nouveaux codes actifs ({bulkCodes.length})</DialogTitle>
+            <DialogDescription>Les anciens codes ont été révoqués. Remettez chaque nouveau code à la bonne personne; ils resteront consultables dans la liste admin.</DialogDescription>
+          </DialogHeader>
+          <div className="max-h-[55dvh] space-y-2 overflow-y-auto">
+            {bulkCodes.map((item) => (
+              <div key={item.accountCode} className="rounded-xl bg-muted/60 p-3">
+                <p className="font-semibold">{item.name} <span className="text-xs font-normal text-muted-foreground">· {CODE_ROLE_LABELS[item.role] ?? item.role}</span></p>
+                <p className="mt-1 break-all font-mono text-sm font-bold">{item.accessCode}</p>
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="secondary" onClick={copyAllBulkCodes} disabled={bulkCodes.length === 0}>
+              <Copy className="mr-2 size-4" /> Copier tous les codes
+            </Button>
+            <Button type="button" variant="secondary" onClick={() => { setBulkCodesOpen(false); setSelectedCodeCategory("unsent"); setCodesOpen(true); }}>
+              Voir les non envoyés
+            </Button>
+            <Button type="button" onClick={() => setBulkCodesOpen(false)}>Terminer</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>
@@ -5339,6 +6199,7 @@ type DriverProfileField = keyof Pick<
   | "licenseExpiresAt"
   | "vehicleType"
   | "vehicleModel"
+  | "vehicleColor"
   | "vehicleRegistration"
   | "emergencyName"
   | "emergencyPhone"
@@ -5358,6 +6219,7 @@ const DRIVER_PROFILE_FIELDS: { key: DriverProfileField; label: string; type?: st
   { key: "licenseExpiresAt", label: "Expiration du permis", type: "date" },
   { key: "vehicleType", label: "Type de véhicule" },
   { key: "vehicleModel", label: "Modèle du véhicule" },
+  { key: "vehicleColor", label: "Couleur du véhicule" },
   { key: "vehicleRegistration", label: "Immatriculation" },
   { key: "emergencyName", label: "Nom du contact d’urgence" },
   { key: "emergencyPhone", label: "Téléphone du contact d’urgence", type: "tel" },
@@ -5587,7 +6449,7 @@ function AdminDrivers({ admin }: { admin: string }) {
             </label>
             <label className="text-xs font-semibold text-muted-foreground">Mode de paiement
               <select aria-label="Mode de paiement du livreur" value={profile.paymentMethod} onChange={(event) => setProfile((current) => current ? { ...current, paymentMethod: event.target.value as DriverProfile["paymentMethod"] } : current)} className="mt-1 w-full rounded-xl border bg-card px-3 py-2.5 text-sm text-foreground">
-                <option value="wave">Wave</option><option value="especes">Espèces</option>
+                <option value="wave">Wave</option><option value="orange_money">Orange Money</option><option value="especes">Espèces</option>
               </select>
             </label>
             <label className="text-xs font-semibold text-muted-foreground">Fréquence de paiement
@@ -5835,7 +6697,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
   const [name, setName] = useState("");
   const [managerName, setManagerName] = useState("");
   const [businessCategory, setBusinessCategory] = useState<BusinessCategoryId | "">("");
-  const [businessSpecialty, setBusinessSpecialty] = useState<BusinessSpecialtyId | "">("");
+  const [businessSpecialty, setBusinessSpecialty] = useState("");
   const [quarter, setQuarter] = useState("");
   const [otherQuarter, setOtherQuarter] = useState("");
   const [address, setAddress] = useState("");
@@ -5858,10 +6720,10 @@ function AdminRestaurants({ admin }: { admin: string }) {
   const [restaurantFormAttempted, setRestaurantFormAttempted] = useState(false);
   const [restaurantFormTouched, setRestaurantFormTouched] = useState<Record<string, boolean>>({});
   const restaurantFormIssues: FormValidationIssue[] = [
-    ...(!name.trim() ? [{ id: "admin-restaurant-name", label: "Nom du commerce", message: "Saisissez le nom du commerce." }] : []),
-    ...(!managerName.trim() ? [{ id: "admin-restaurant-manager", label: "Responsable", message: "Saisissez le nom du responsable." }] : []),
+    ...(name.trim().length < 2 ? [{ id: "admin-restaurant-name", label: "Nom du commerce", message: name.trim() ? "Le nom du commerce doit contenir au moins 2 caractères." : "Saisissez le nom du commerce." }] : []),
+    ...(managerName.trim().length < 2 ? [{ id: "admin-restaurant-manager", label: "Responsable", message: managerName.trim() ? "Le nom du gérant doit contenir au moins 2 caractères." : "Saisissez le nom du gérant." }] : []),
     ...(!businessCategory ? [{ id: "admin-restaurant-category", label: "Catégorie", message: "Choisissez une catégorie de commerce." }] : []),
-    ...(!businessSpecialty ? [{ id: "admin-restaurant-specialty", label: "Spécialité", message: "Choisissez une spécialité." }] : []),
+    ...(!isBusinessSpecialtyForCategory(businessCategory, resolveBusinessSpecialtyValue(businessSpecialty)) ? [{ id: "admin-restaurant-specialty", label: "Spécialité", message: businessSpecialty === BUSINESS_SPECIALTY_CUSTOM_VALUE ? "Saisissez la spécialité du commerce (2 à 100 caractères)." : "Choisissez une spécialité correspondant à la catégorie." }] : []),
     ...(!quarter ? [{ id: "admin-restaurant-quarter", label: "Quartier", message: "Choisissez un quartier." }] : []),
     ...(quarter === "Autre" && !otherQuarter.trim() ? [{ id: "admin-restaurant-other-quarter", label: "Autre quartier", message: "Précisez le quartier." }] : []),
     ...(!Number.isFinite(Number(commission)) || Number(commission) < 0 || Number(commission) > 15 ? [{ id: "admin-restaurant-commission", label: "Commission", message: "Saisissez une commission entre 0 % et 15 %." }] : []),
@@ -5873,7 +6735,12 @@ function AdminRestaurants({ admin }: { admin: string }) {
     try { setRows(await load({ data: { code: admin } })); setError(""); }
     catch (e) { setError(e instanceof Error ? e.message : "Chargement impossible"); }
   };
-  useEffect(() => { void refresh(); }, [admin]);
+  useEffect(() => {
+    void refresh();
+    const refreshAfterCodeDeletion = () => { void refresh(); };
+    window.addEventListener("vivis:access-code-deleted", refreshAfterCodeDeletion);
+    return () => window.removeEventListener("vivis:access-code-deleted", refreshAfterCodeDeletion);
+  }, [admin]);
 
   const handleRestaurantPartnerChange = async (restaurant: AdminRestaurantRow, partenaire: boolean) => {
     if (partenaire && !restaurant.partenaire && rows.filter((row) => row.partenaire).length >= 2) {
@@ -5893,7 +6760,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
     }
   };
 
-  const handleRestaurantBusinessCategoryChange = async (restaurant: AdminRestaurantRow, category: BusinessCategoryId, specialty: BusinessSpecialtyId) => {
+  const handleRestaurantBusinessCategoryChange = async (restaurant: AdminRestaurantRow, category: BusinessCategoryId, specialty: string) => {
     setCategorySaving((current) => ({ ...current, [restaurant.id]: true }));
     setError("");
     try {
@@ -5909,6 +6776,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
 
   const submit = async () => {
     setRestaurantFormAttempted(true);
+    setError("");
     if (restaurantFormIssues.length > 0) {
       focusFirstInvalidField(restaurantFormIssues);
       return;
@@ -5917,7 +6785,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
     setBusy(true);
     try {
       const result = await create({ data: {
-        code: admin, name, managerName, businessCategory, businessSpecialty,
+        code: admin, name, managerName, businessCategory, businessSpecialty: resolveBusinessSpecialtyValue(businessSpecialty),
         postalAddress, quartier: quarter === "Autre" ? otherQuarter.trim() : quarter, address, landmark, phone,
         latitude: latitude ? Number(latitude) : null,
         longitude: longitude ? Number(longitude) : null,
@@ -5957,7 +6825,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
           </DialogHeader>
           <div id="admin-restaurant-create-form" className="space-y-3">
             <div className="space-y-2">
-              <FormFieldFeedback id="admin-restaurant-name" label="Nom du commerce" required value={name} error={showRestaurantIssue("admin-restaurant-name") ? restaurantIssueFor("admin-restaurant-name")?.message : undefined} valid={Boolean(name.trim())}><input required value={name} onBlur={() => touchRestaurantField("admin-restaurant-name")} onChange={(e) => setName(e.target.value)} placeholder="Nom du commerce" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
+              <FormFieldFeedback id="admin-restaurant-name" label="Nom du commerce" required value={name} error={showRestaurantIssue("admin-restaurant-name") ? restaurantIssueFor("admin-restaurant-name")?.message : undefined} valid={name.trim().length >= 2}><input required value={name} onBlur={() => touchRestaurantField("admin-restaurant-name")} onChange={(e) => setName(e.target.value)} placeholder="Nom du commerce" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
               <BusinessClassificationFields
                 category={businessCategory}
                 specialty={businessSpecialty}
@@ -5971,7 +6839,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
                   specialty: showRestaurantIssue("admin-restaurant-specialty") ? restaurantIssueFor("admin-restaurant-specialty")?.message : undefined,
                 }}
               />
-              <FormFieldFeedback id="admin-restaurant-manager" label="Nom du gérant" required value={managerName} error={showRestaurantIssue("admin-restaurant-manager") ? restaurantIssueFor("admin-restaurant-manager")?.message : undefined} valid={Boolean(managerName.trim())}><input required value={managerName} onBlur={() => touchRestaurantField("admin-restaurant-manager")} onChange={(e) => setManagerName(e.target.value)} placeholder="Nom du gérant" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
+              <FormFieldFeedback id="admin-restaurant-manager" label="Nom du gérant" required value={managerName} error={showRestaurantIssue("admin-restaurant-manager") ? restaurantIssueFor("admin-restaurant-manager")?.message : undefined} valid={managerName.trim().length >= 2}><input required value={managerName} onBlur={() => touchRestaurantField("admin-restaurant-manager")} onChange={(e) => setManagerName(e.target.value)} placeholder="Nom du gérant" maxLength={100} className="w-full rounded-xl border bg-muted px-3 py-2.5" /></FormFieldFeedback>
               <FormFieldFeedback id="admin-restaurant-quarter" label="Quartier" required value={quarter} error={showRestaurantIssue("admin-restaurant-quarter") ? restaurantIssueFor("admin-restaurant-quarter")?.message : undefined} valid={Boolean(quarter)}>
                 <select required value={quarter} onChange={(e) => setQuarter(e.target.value)} className="mt-1 w-full rounded-xl border bg-muted px-3 py-2.5 text-sm text-foreground">
                   <option value="">Choisir un quartier</option>
@@ -6028,9 +6896,10 @@ function AdminRestaurants({ admin }: { admin: string }) {
             <fieldset disabled={!restaurant.businessCategoryFeatureAvailable || categorySaving[restaurant.id]} className="space-y-2 disabled:opacity-60">
               <BusinessClassificationFields
                 category={(restaurant.business_category as BusinessCategoryId | null) ?? ""}
-                specialty={(restaurant.business_specialty as BusinessSpecialtyId | null) ?? ""}
+                specialty={restaurant.business_specialty ?? ""}
+                commitCustomOnBlur
                 onCategoryChange={(category) => {
-                  if (category) void handleRestaurantBusinessCategoryChange(restaurant, category, defaultBusinessSpecialty(category) as BusinessSpecialtyId);
+                  if (category) void handleRestaurantBusinessCategoryChange(restaurant, category, defaultBusinessSpecialty(category));
                 }}
                 onSpecialtyChange={(specialty) => {
                   const category = restaurant.business_category as BusinessCategoryId | null;
@@ -6108,6 +6977,7 @@ function AdminRestaurants({ admin }: { admin: string }) {
 
 const WELCOME: Record<Role, string> = {
   admin: "Espace d'administration : gérez les codes d'accès, les stocks et les indicateurs VIVIS.",
+  ceo: "Pilotez l’activité VIVIS à Korhogo depuis votre espace de direction.",
   distributeur: "Suivez vos bons de commande, vos factures et l'état de vos stocks.",
   fournisseur: "Gérez les stocks de votre dépôt et vos approvisionnements.",
   livreur: "Prêt pour vos tournées ? Consultez vos courses disponibles et vos gains.",
@@ -6126,6 +6996,7 @@ const TABS: Record<Role, { id: string; label: string; icon: typeof Bell }[]> = {
     { id: "finances", label: "Finances", icon: Wallet },
     { id: "plus", label: "Réglages", icon: Settings },
   ],
+  ceo: [],
   distributeur: [
     { id: "bons", label: "Bons", icon: ClipboardList }, { id: "stats", label: "Stats", icon: BarChart3 }, { id: "factures", label: "Factures", icon: Receipt },
     { id: "stocks", label: "Stocks", icon: Boxes }, { id: "carte", label: "Carte", icon: MapPin }, { id: "regles", label: "Règles", icon: Settings },
@@ -6180,6 +7051,7 @@ const ORDER_STATUS_LABELS: Record<string, string> = {
   acceptee: "Acceptée",
   en_preparation: "En préparation",
   prete: "Prête à récupérer",
+  ready_for_pickup: "Prête à récupérer",
   chauffeur_assigne: "Livreur attribué",
   retiree: "Récupérée par le livreur",
   en_livraison: "En livraison",
@@ -6271,7 +7143,7 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     status: row.status === "bon" ? "bon"
       : ["planifiee", "nouvelle", "restaurant_recue"].includes(row.status) ? "en_attente"
       : row.status === "livree" ? "livree"
-      : ["acceptee", "chauffeur_assigne", "retiree"].includes(row.status) ? "en_livraison"
+      : ["acceptee", "ready_for_pickup", "chauffeur_assigne", "retiree"].includes(row.status) ? "en_livraison"
       : row.status === "annulee" ? "annulee" : "payee",
     rawStatus: row.status,
     cancelReason: row.motif_annulation,
@@ -6298,8 +7170,8 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     restaurantDeliveredAt: row.restaurant_delivered_at,
     deliveredAt: row.delivered_at ?? row.deliveredAt,
     receivedAt: row.created_at,
-    readyAt: row.heure_prete,
-    pickedUpAt: row.heure_retrait,
+    readyAt: row.ready_at ?? row.heure_prete,
+    pickedUpAt: row.picked_up_at ?? row.heure_retrait,
     closedAt: row.heure_cloture,
     archivedAt: row.archived_at,
     restaurantCommission: row.commission_vivis,
@@ -6322,7 +7194,7 @@ function mapListedOrder(row: ListedOrderRecord): Order {
     driverLat: row.driver_lat,
     driverLng: row.driver_lng,
     driverLocationUpdatedAt: row.driver_location_updated_at,
-    gpsTrack: (row.gps_track ?? []).map((point) => ({ lat: point.lat, lng: point.lng, capturedAt: point.captured_at })),
+    gpsTrack: (row.gps_track ?? []).map((point: any) => ({ lat: point.lat, lng: point.lng, capturedAt: point.captured_at })),
     driver: row.driver_name,
     driverCode: row.driver_code,
     createdAt: row.created_at,
@@ -6539,6 +7411,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   }, [loadWhatsAppSupport, user.code]);
   const [deliveryShareError, setDeliveryShareError] = useState("");
   const [driverAvailable, setDriverAvailable] = useState<boolean | null>(null);
+  const [driverDiscipline, setDriverDiscipline] = useState<{ dailyLatePickups: number; suspendedUntil: string | null } | null>(null);
   const [availabilityBusy, setAvailabilityBusy] = useState(false);
   const [availabilityError, setAvailabilityError] = useState("");
   const canViewWallets = user.role === "admin" || user.role === "livreur";
@@ -6587,17 +7460,20 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   useEffect(() => {
     if (user.role !== "livreur") return;
     let active = true;
-    void loadDriverAvailability({ data: { code: user.code } })
-      .then(({ available }) => {
+    const refreshDiscipline = () => void loadDriverAvailability({ data: { code: user.code } })
+      .then((result) => {
         if (active) {
-          setDriverAvailable(available);
+          setDriverAvailable(result.available);
+          setDriverDiscipline({ dailyLatePickups: result.dailyLatePickups, suspendedUntil: result.suspendedUntil });
           setAvailabilityError("");
         }
       })
       .catch(() => {
         if (active) setAvailabilityError("Impossible de charger votre disponibilité.");
       });
-    return () => { active = false; };
+    refreshDiscipline();
+    const timer = window.setInterval(refreshDiscipline, 30_000);
+    return () => { active = false; window.clearInterval(timer); };
   }, [loadDriverAvailability, user.code, user.role]);
   useEffect(() => {
     if (user.role !== "client") return;
@@ -6644,7 +7520,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     if (parts.neighborhood && parts.details.trim()) {
       try {
         const currentAddresses = await listClientAddresses({ data: { code: user.code } });
-        const alreadySaved = currentAddresses.some((address) =>
+        const alreadySaved = currentAddresses.some((address: any) =>
           normalizeNeighborhood(address.neighborhood) === normalizeNeighborhood(parts.neighborhood)
           && address.landmark.trim().toLocaleLowerCase("fr") === parts.details.trim().toLocaleLowerCase("fr"),
         );
@@ -6657,7 +7533,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
             landmark: parts.details,
             latitude: saved.lat,
             longitude: saved.lng,
-            isDefault: !currentAddresses.some((address) => address.isDefault),
+            isDefault: !currentAddresses.some((address: any) => address.isDefault),
           } });
         }
       } catch {
@@ -6804,7 +7680,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         if (events.length > 0) {
           latestOrderEventId.current = events[events.length - 1]!.id;
           setOrderNotificationEvents((current) => [...current, ...events].slice(-200));
-          const unread = events.filter((event) => event.id > lastSeenOrderEventId.current);
+          const unread = events.filter((event: any) => event.id > lastSeenOrderEventId.current);
           setOrderNotificationUnreadCount((count) => count + unread.length);
           for (const event of events) {
             const title = `Commande ${event.order_ref} · ${orderEventSummary(event)}`;
@@ -6867,7 +7743,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
         if (events.length > 0) {
           latestStockEventId.current = events[events.length - 1]!.id;
           setStockNotificationEvents((current) => [...current, ...events].slice(-100));
-          const unread = events.filter((event) => event.id > lastSeenStockEventId.current);
+          const unread = events.filter((event: any) => event.id > lastSeenStockEventId.current);
           setStockNotificationUnreadCount((count) => count + unread.length);
           for (const event of events) {
             const title = event.event_type === "low_stock" ? "Stock fournisseur bas" : "Stock fournisseur réapprovisionné";
@@ -7277,7 +8153,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
               role="switch"
               aria-checked={driverAvailable === true}
               aria-label={driverAvailable ? "Passer indisponible" : "Passer disponible"}
-              disabled={driverAvailable === null || availabilityBusy}
+              disabled={driverAvailable === null || availabilityBusy || Boolean(driverDiscipline?.suspendedUntil)}
               onClick={() => void toggleDriverAvailability()}
               className="inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-full border border-white/40 bg-white/10 px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -7287,13 +8163,14 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
               {availabilityBusy ? "Enregistrement…" : driverAvailable ? "En ligne" : driverAvailable === false ? "Hors ligne" : "Chargement…"}
             </button>
             {availabilityError && <p role="alert" className="w-full text-xs text-white">{availabilityError}</p>}
+            {driverDiscipline && <div className="w-full"><DriverPickupDiscipline sessionCode={user.code} driverCode={user.code} dailyLatePickups={driverDiscipline.dailyLatePickups} suspendedUntil={driverDiscipline.suspendedUntil} /></div>}
             {driverAvailable === null && availabilityError && (
               <button
                 type="button"
                 onClick={() => {
                   setAvailabilityError("");
                   void loadDriverAvailability({ data: { code: user.code } })
-                    .then(({ available }) => setDriverAvailable(available))
+                    .then((result) => { setDriverAvailable(result.available); setDriverDiscipline({ dailyLatePickups: result.dailyLatePickups, suspendedUntil: result.suspendedUntil }); })
                     .catch(() => setAvailabilityError("Impossible de charger votre disponibilité."));
                 }}
                 className="text-xs font-semibold underline"
@@ -7476,7 +8353,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
                 {adminPlusSection === "codes" && <AdminCodes admin={user.code} />}
                 {adminPlusSection === "carnet" && <AddressBook code={user.code} title="Carnet des clients fréquents" />}
                 {adminPlusSection === "stats" && <Stats store={store} walletSummary={walletSummary} />}
-                {adminPlusSection === "historique" && <OrderHistory store={store} user={user} session={session} />}
+                {adminPlusSection === "historique" && <OrderHistory store={store} user={user} session={session} onWalletsChanged={refreshWallets} />}
                 {adminPlusSection === "hero" && <PublicHeroAdmin code={user.code} />}
               </DialogContent>
             </Dialog>
@@ -8536,8 +9413,10 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
   const [openId, setOpenId] = useState<string | null>(null);
   const [expandedList, setExpandedList] = useState<"new" | "mine">("new");
   const [busy, setBusy] = useState<string | null>(null);
+  const [pickupBusy, setPickupBusy] = useState(false);
   const [msg, setMsg] = useState("");
   const accept = useServerFn(acceptOrder);
+  const confirmPickupStep = useServerFn(confirmRestaurantDeliveryStep);
   const open = store.orders.find((o) => o.id === openId);
   if (open) return <Delivery key={open.id} order={open} store={store} session={session} back={() => setOpenId(null)} />;
   const fresh = store.orders.filter((o) => o.status === "en_attente");
@@ -8553,6 +9432,17 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
     setBusy(o.id); setMsg("");
     try { const r = await accept({ data: { code: session.code, id: o.dbId } }); setMsg(r.ok ? `Commande ${o.id} acceptée` : "Déjà prise par un autre livreur"); await session.refresh(); }
     catch { setMsg("Erreur, réessayez."); } finally { setBusy(null); }
+  };
+  const confirmPickup = async () => {
+    if (!activeCourse?.dbId || pickupBusy) return;
+    setPickupBusy(true);
+    try {
+      await confirmPickupStep({ data: { code: session.code, orderId: activeCourse.dbId, action: "retiree" } });
+      await session.refresh();
+      toast.success("Récupération confirmée");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Confirmation impossible");
+    } finally { setPickupBusy(false); }
   };
   return (
     <div className="space-y-4">
@@ -8616,6 +9506,10 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
           <button type="button" onClick={onOpenItinerary} className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-bold text-primary-foreground shadow-sm transition hover:brightness-95 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:w-auto">
             <MapPin className="size-4" aria-hidden="true" />Voir l’itinéraire
           </button>
+          {activeCourse.kind === "restaurant" && activeCourse.restaurantStatus === "chauffeur_assigne" && activeCourse.readyAt && <>
+            <PickupWaitTimer readyAt={activeCourse.readyAt} pickedUpAt={activeCourse.pickedUpAt} orderId={activeCourse.dbId} reference={activeCourse.id} audience="driver" />
+            {!activeCourse.pickedUpAt && <Button disabled={pickupBusy} onClick={() => void confirmPickup()} className="mt-2 min-h-12 w-full sm:w-auto">{pickupBusy ? "Confirmation…" : "Confirmer la récupération"}</Button>}
+          </>}
           <OrderGpsMap order={activeCourse} forDriver />
         </section>
       )}
@@ -8647,6 +9541,7 @@ function Courses({ store, session, todayEarnings, todayDelivered, ratingSummary,
               {o.description && <p className="text-xs text-muted-foreground">{o.description}</p>}
               {o.sourceType === "external_api" && <p className="mt-1 inline-flex max-w-full truncate rounded-full bg-violet-500/10 px-2 py-1 text-[10px] font-semibold text-violet-700 dark:text-violet-300">API externe · {o.externalOrderRef}</p>}
               <div className="mt-1.5 flex items-center gap-2 text-xs"><Status s={o.status} />{o.mode === "bloquee" ? <Lock className="size-3.5" /> : <Pencil className="size-3.5" />}{o.mode === "bloquee" ? "Facture bloquée" : "Facture modifiable"}</div>
+              {o.kind === "restaurant" && o.restaurantStatus === "chauffeur_assigne" && <PickupWaitTimer readyAt={o.readyAt} pickedUpAt={o.pickedUpAt} orderId={o.dbId} reference={o.id} audience="driver" />}
             </button>
           ))}
       </Card>
@@ -8732,8 +9627,41 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
       toast.error(error instanceof Error ? error.message : "Confirmation impossible");
     } finally { setStepBusy(false); }
   };
+  const deliveryStepCard = restaurantOrder && order.restaurantStatus === "chauffeur_assigne" ? (
+    <Card expanded title="Retrait au restaurant">
+      <PickupWaitTimer readyAt={order.readyAt} pickedUpAt={order.pickedUpAt} orderId={order.dbId} reference={order.id} audience="driver" />
+      <p className="mb-3 text-sm">Confirmez le retrait de la commande avant de partir.</p>
+      <Button disabled={stepBusy} onClick={() => runRestaurantStep("retiree")} className="w-full">
+        {stepBusy ? "Confirmation…" : "Confirmer la récupération"}
+      </Button>
+    </Card>
+  ) : restaurantOrder && order.restaurantStatus === "retiree" ? (
+    <Card expanded title="Confirmer la livraison">
+      <p className="mb-3 text-sm">Confirmez la remise de la commande au client.</p>
+      <Button disabled={stepBusy} onClick={() => runRestaurantStep("livree")} className="w-full">
+        {stepBusy ? "Confirmation…" : "Confirmer la livraison"}
+      </Button>
+    </Card>
+  ) : parcelOrder && order.rawStatus === "acceptee" ? (
+    <Card expanded title="Ramassage du colis">
+      <p className="mb-3 text-sm">Confirmez la prise en charge du colis au point de ramassage.</p>
+      <Button disabled={stepBusy} onClick={() => runParcelStep("retiree")} className="w-full">
+        {stepBusy ? "Confirmation…" : "Confirmer le ramassage"}
+      </Button>
+    </Card>
+  ) : parcelOrder && order.rawStatus === "retiree" ? (
+    <Card expanded title="Remise au destinataire">
+      <p className="mb-3 text-sm">Confirmez la remise du colis au destinataire avant d’enregistrer le paiement.</p>
+      <Button disabled={stepBusy} onClick={() => runParcelStep("livree")} className="w-full">
+        {stepBusy ? "Confirmation…" : "Confirmer la livraison"}
+      </Button>
+    </Card>
+  ) : null;
   return (
     <>
+      {deliveryStepCard && <div className="sticky top-[calc(env(safe-area-inset-top)+0.5rem)] z-30 -mx-1 rounded-3xl bg-background/90 p-1 backdrop-blur">
+        {deliveryStepCard}
+      </div>}
       <button onClick={back} className="text-sm font-semibold text-primary">← Retour</button>
       <Card title={`Facture ${order.id}`}>
         {order.description && <p className="font-semibold">{order.description}</p>}
@@ -8758,38 +9686,6 @@ function Delivery({ order, store, session, back }: { order: Order; store: Store;
         </div>
       </Card>
       <DriverGpsControl order={order} session={session} />
-      {restaurantOrder && order.restaurantStatus === "chauffeur_assigne" && (
-        <Card title="Retrait au restaurant">
-          <p className="mb-3 text-sm">Confirmez le retrait de la commande avant de partir.</p>
-          <Button disabled={stepBusy} onClick={() => runRestaurantStep("retiree")} className="w-full">
-            {stepBusy ? "Confirmation…" : "Confirmer le retrait"}
-          </Button>
-        </Card>
-      )}
-      {restaurantOrder && order.restaurantStatus === "retiree" && (
-        <Card title="Confirmer la livraison">
-          <p className="mb-3 text-sm">Confirmez la remise de la commande au client.</p>
-          <Button disabled={stepBusy} onClick={() => runRestaurantStep("livree")} className="w-full">
-            {stepBusy ? "Confirmation…" : "Confirmer la livraison"}
-          </Button>
-        </Card>
-      )}
-      {parcelOrder && order.rawStatus === "acceptee" && (
-        <Card title="Ramassage du colis">
-          <p className="mb-3 text-sm">Confirmez la prise en charge du colis au point de ramassage.</p>
-          <Button disabled={stepBusy} onClick={() => runParcelStep("retiree")} className="w-full">
-            {stepBusy ? "Confirmation…" : "Confirmer le ramassage"}
-          </Button>
-        </Card>
-      )}
-      {parcelOrder && order.rawStatus === "retiree" && (
-        <Card title="Remise au destinataire">
-          <p className="mb-3 text-sm">Confirmez la remise du colis au destinataire avant d’enregistrer le paiement.</p>
-          <Button disabled={stepBusy} onClick={() => runParcelStep("livree")} className="w-full">
-            {stepBusy ? "Confirmation…" : "Confirmer la livraison"}
-          </Button>
-        </Card>
-      )}
       {order.status === "payee" ? (
         <Card>
           <p className="flex items-center gap-2 font-bold text-success"><CheckCircle2 /> Paiement enregistré à {order.paidAt} · portefeuilles crédités</p>
@@ -9227,8 +10123,8 @@ function AdminOrders({
           if (active) {
             setDrivers(
               codes
-                .filter((row) => row.role === "livreur" && row.active && row.available)
-                .map(({ code, name }) => ({ code, name })),
+                .filter((row: any) => row.role === "livreur" && row.active && row.available)
+                .map(({ code, name }: any) => ({ code, name })),
             );
             setDriverError("");
           }
@@ -9402,6 +10298,7 @@ function AdminOrders({
     acceptee: "Acceptée",
     en_preparation: "En préparation",
     prete: "Prête",
+    ready_for_pickup: "Prête à récupérer",
     chauffeur_assigne: "Livreur assigné",
     retiree: "Récupérée",
     en_livraison: "En livraison",
@@ -9432,6 +10329,7 @@ function AdminOrders({
 
   return (
     <div className="space-y-4 sm:space-y-5">
+      <PickupSupervisionPanel code={session.code} />
       <section aria-label="Indicateurs du jour" className="grid grid-cols-3 gap-2 sm:gap-3">
         <button type="button" aria-haspopup="dialog" aria-label="Afficher les commandes du jour" onClick={() => void openIndicator("orders")} className="min-w-0 cursor-pointer rounded-2xl border border-border bg-card p-3 text-left shadow-soft transition hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:rounded-3xl sm:p-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -9707,11 +10605,12 @@ function AdminOrders({
   );
 }
 
-function OrderHistory({ store, user, session, onReorder }: { store: Store; user: { role: Role; code: string }; session: Session; onReorder?: (order: Order) => void }) {
+function OrderHistory({ store, user, session, onReorder, onWalletsChanged }: { store: Store; user: { role: Role; code: string }; session: Session; onReorder?: (order: Order) => void; onWalletsChanged?: () => Promise<void> }) {
   const loadHistoryActions = useServerFn(listHistoryActions);
   const saveHistoryAction = useServerFn(setHistoryAction);
   const loadHistoryOrders = useServerFn(listOrders);
   const loadCodes = useServerFn(listCodes);
+  const confirmPaid = useServerFn(markPaid);
   const [actor, setActor] = useState("");
   const [only, setOnly] = useState("");
   const [historyFilter, setHistoryFilter] = useState<"active" | "archived" | "deleted">("active");
@@ -9723,6 +10622,10 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
   const [historyDrivers, setHistoryDrivers] = useState<{ code: string; name: string }[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
+  const [paymentOrder, setPaymentOrder] = useState<Order | null>(null);
+  const [paymentMethodChoice, setPaymentMethodChoice] = useState<PaymentMethod>("especes");
+  const [paymentReference, setPaymentReference] = useState("");
+  const [paymentBusy, setPaymentBusy] = useState(false);
   const admin = user.role === "admin";
   const customer = ["client", "restaurant", "particulier"].includes(user.role);
   useEffect(() => {
@@ -9828,7 +10731,9 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
   }, [admin, historyTarget, loadHistoryActions, loadHistoryOrders, session.code]);
   const changeHistoryAction = async (order: Order, action: "active" | "archived" | "deleted") => {
     if (!order.dbId) return;
-    const actionTarget = admin && historyTarget === "__ALL__" ? "__ADMIN__" : historyTarget;
+    const deletingGlobally = admin && action === "deleted";
+    const restoringGlobally = admin && action === "active" && historyActions[order.dbId] === "deleted";
+    const actionTarget = deletingGlobally || restoringGlobally || (admin && historyTarget === "__ALL__") ? "__ADMIN__" : historyTarget;
     try {
       await saveHistoryAction({
         data: {
@@ -9840,7 +10745,15 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
       });
       setHistoryActions((current) => ({ ...current, [order.dbId!]: action }));
       if (action === "archived") toast.success("Commande archivée dans cet historique");
+      else if (action === "deleted" && admin) {
+        toast.success("Commande supprimée des historiques; ses gains ont été réinitialisés");
+        await onWalletsChanged?.();
+      }
       else if (action === "deleted") toast.success("Commande retirée de cet historique; la trace admin est conservée");
+      else if (restoringGlobally) {
+        toast.success("Commande restaurée; ses gains ont été recalculés");
+        await onWalletsChanged?.();
+      }
       else toast.success("Commande restaurée dans cet historique");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Modification de l'historique impossible");
@@ -9889,12 +10802,69 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
     if (only === "payee") return order.rawStatus ? order.rawStatus === "payee" : order.status === "payee";
     if (only === "en_attente") return order.rawStatus ? ["nouvelle", "restaurant_recue"].includes(order.rawStatus) : order.status === "en_attente";
     if (only === "en_livraison") return order.rawStatus
-      ? ["acceptee", "chauffeur_assigne", "retiree", "en_livraison"].includes(order.rawStatus)
+      ? ["acceptee", "ready_for_pickup", "chauffeur_assigne", "retiree", "en_livraison"].includes(order.rawStatus)
       : order.status === "en_livraison";
     return false;
   };
   const rows = visibleHistory.filter((o) => (!actor || o.client === actor || o.driver === actor || (o.refusals ?? []).some((r) => r.driver === actor))
     && matchesStatusFilter(o));
+  const canConfirmHistoryPayment = (order: Order) =>
+    (user.role === "livreur" || admin)
+    && order.rawStatus === "livree"
+    && (order.kind === "restaurant" || order.kind === "colis")
+    && order.paymentStatus !== "payes"
+    && !(order.kind === "restaurant" && order.paymentMode === "prepayes" && order.paymentMethod != null)
+    && !(admin && order.dbId && historyActions[order.dbId] === "deleted");
+  const submitHistoryPayment = async () => {
+    const order = paymentOrder;
+    if (!order?.dbId) return;
+    setPaymentBusy(true);
+    try {
+      const payment = await confirmPaid({ data: {
+        code: session.code,
+        id: order.dbId,
+        paymentMethod: paymentMethodChoice,
+        ...(paymentMethodChoice === "wave" && paymentReference.trim() ? { paymentReference: paymentReference.trim() } : {}),
+      } });
+      if (!payment.ok) throw new Error("La commande a changé. Actualisez l’historique et réessayez.");
+      setOwnHistoryOrders((current) => current.map((item) => {
+        if (item.dbId !== order.dbId) return item;
+        const paidAt = payment.paidAt ?? item.paidAt;
+        const driverEarning = payment.driverEarning ?? item.driverEarning;
+        const vivisDeliveryEarning = payment.vivisDeliveryEarning ?? item.vivisDeliveryEarning;
+        const distributorEarning = payment.distributorEarning ?? item.distributorEarning;
+        const restaurantCommission = payment.restaurantCommission ?? item.restaurantCommission;
+        const restaurantNet = payment.restaurantNet ?? item.restaurantNet;
+        return {
+          ...item,
+          status: "payee",
+          rawStatus: "payee",
+          paymentStatus: "payes",
+          paymentMethod: paymentMethodChoice,
+          paymentReference: paymentMethodChoice === "wave" && paymentReference.trim() ? paymentReference.trim() : null,
+          ...(paidAt ? { paidAt } : {}),
+          ...(driverEarning !== undefined ? { driverEarning } : {}),
+          ...(vivisDeliveryEarning !== undefined ? { vivisDeliveryEarning } : {}),
+          ...(distributorEarning !== undefined ? { distributorEarning } : {}),
+          ...(order.kind === "restaurant" ? {
+            ...(restaurantCommission !== undefined ? { restaurantCommission } : {}),
+            ...(restaurantNet !== undefined ? { restaurantNet } : {}),
+          } : {}),
+        };
+      }));
+      setPaymentOrder(null);
+      toast.success("Encaissement confirmé; les gains du livreur et de l’administration sont crédités");
+      try {
+        await session.refresh();
+      } catch {
+        toast.error("Paiement enregistré, mais l’actualisation des portefeuilles a échoué");
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Impossible de confirmer l’encaissement");
+    } finally {
+      setPaymentBusy(false);
+    }
+  };
   const fmt = (value?: string | null) => {
     if (!value) return "";
     const date = new Date(value);
@@ -9989,6 +10959,15 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
           {customer && <RateOrder o={o} session={session} />}
           {customer && <RateRestaurantOrder o={o} session={session} />}
           {user.role === "livreur" && o.rating ? <p className="text-xs">Avis client : {"★".repeat(o.rating)}{"☆".repeat(5 - o.rating)}{o.review ? ` · « ${o.review} »` : ""}</p> : null}
+          {canConfirmHistoryPayment(o) && (
+            <Button type="button" size="sm" className="mt-2 min-h-10" onClick={() => {
+              setPaymentMethodChoice(o.paymentMethod === "wave" || o.paymentMethod === "especes" ? o.paymentMethod : "especes");
+              setPaymentReference(o.paymentReference ?? "");
+              setPaymentOrder(o);
+            }}>
+              <Wallet aria-hidden="true" className="size-4" />Confirmer l’encaissement
+            </Button>
+          )}
           {user.role === "client" && (
             <div className="mt-2 flex items-center justify-between gap-2">
               {o.status === "payee" && o.kind === "restaurant" && o.restaurantId && (o.restaurantItems?.length ?? 0) > 0 && (
@@ -10027,12 +11006,15 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
               <Button size="sm" variant="ghost" className="text-destructive"
                 onClick={() => {
                   const targetName = admin
-                    ? historyTarget === "__ADMIN__" || historyTarget === "__ALL__" ? "votre historique administrateur" : `l’historique de ${historyDrivers.find((d) => d.code === historyTarget)?.name ?? "ce livreur"}`
+                    ? "votre historique administrateur"
                     : "votre historique";
-                  if (window.confirm(`Retirer cette commande de ${targetName} ? La commande et sa trace administrative resteront conservées.`))
+                  const confirmation = admin
+                    ? "Supprimer cette commande des historiques et réinitialiser tous les gains qu’elle a générés ? Elle sera masquée pour le livreur et le client, mais les données resteront conservées dans la trace administrative."
+                    : `Retirer cette commande de ${targetName} ? La commande et sa trace administrative resteront conservées.`;
+                  if (window.confirm(confirmation))
                     void changeHistoryAction(o, "deleted");
                 }}>
-                {admin ? <><Trash2 aria-hidden="true" className="size-4" />Supprimer de l’historique</> : <><EyeOff aria-hidden="true" className="size-4" />Masquer de mon historique</>}
+                {admin ? <><Trash2 aria-hidden="true" className="size-4" />Supprimer et réinitialiser les gains</> : <><EyeOff aria-hidden="true" className="size-4" />Masquer de mon historique</>}
               </Button>
             </div>
           )}
@@ -10040,6 +11022,43 @@ function OrderHistory({ store, user, session, onReorder }: { store: Store; user:
         ))}
         </div>
       </Card>
+      <Dialog open={paymentOrder !== null} onOpenChange={(open) => { if (!open && !paymentBusy) setPaymentOrder(null); }}>
+        <DialogContent className="max-h-[90dvh] w-[calc(100vw-1rem)] max-w-md overflow-y-auto rounded-3xl p-4 sm:p-6">
+          <DialogHeader>
+            <DialogTitle>Confirmer l’encaissement</DialogTitle>
+            <DialogDescription>
+              Confirmez seulement si le paiement du client a bien été reçu. Cette confirmation crédite le portefeuille du livreur et met à jour les gains de l’administration.
+            </DialogDescription>
+          </DialogHeader>
+          {paymentOrder && <div className="space-y-3">
+            <div className="rounded-2xl bg-secondary/50 p-3 text-sm">
+              <p className="font-bold">{paymentOrder.id}</p>
+              <p className="mt-1">Total encaissé : {fcfa((paymentOrder.goods ?? 0) + (paymentOrder.fee ?? 0))}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Gain livreur estimé : {fcfa(paymentOrder.driverEarning ?? splitOrderFee(paymentOrder.fee ?? 0, store.driverShare, paymentOrder.kind).driver)}</p>
+            </div>
+            {!paymentOrder.paymentMethod && <div className="grid grid-cols-2 gap-2">
+              {(["especes", "wave"] as const).map((method) => (
+                <button key={method} type="button" aria-pressed={paymentMethodChoice === method}
+                  onClick={() => setPaymentMethodChoice(method)}
+                  className={`min-h-11 rounded-xl border px-3 py-2 text-sm font-semibold ${paymentMethodChoice === method ? "border-primary bg-primary/10 text-primary" : "bg-muted"}`}>
+                  {PAYMENT_METHOD_LABELS[method]}
+                </button>
+              ))}
+            </div>}
+            {paymentMethodChoice === "wave" && <label className="block text-sm font-semibold">
+              Référence Wave (facultative)
+              <input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} maxLength={100}
+                placeholder="Référence du transfert" className="mt-1 min-h-11 w-full rounded-xl border bg-muted px-3 py-2.5 font-normal" />
+            </label>}
+          </div>}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={paymentBusy} onClick={() => setPaymentOrder(null)}>Annuler</Button>
+            <Button type="button" className="bg-success text-success-foreground" disabled={paymentBusy || !paymentOrder} onClick={() => void submitHistoryPayment()}>
+              {paymentBusy ? "Enregistrement…" : "Confirmer le paiement reçu"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

@@ -14,6 +14,19 @@ vi.mock("@tanstack/react-start", () => ({
   }),
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
+vi.mock("@/lib/auth-session.server", () => ({
+  identifyAppSession: async (expectedAccountCode?: string) => {
+    if (["ADMIN-TEST", "TEST-ADMIN", "ADMIN"].includes(expectedAccountCode?.toUpperCase() ?? "")) {
+      return { db, code: expectedAccountCode!.toUpperCase(), role: "admin", name: "Admin test", restaurantId: null, available: true };
+    }
+    const { data, error } = await db.from("access_codes")
+      .select("code,role,name,active,restaurant_id,available")
+      .eq("code", expectedAccountCode)
+      .maybeSingle();
+    if (error || !data?.active) throw new Error("Session de test invalide");
+    return { db, code: data.code ?? expectedAccountCode, role: data.role, name: data.name, restaurantId: data.restaurant_id ?? null, available: data.available ?? true };
+  },
+}));
 vi.mock("@/lib/driver-push", () => ({ deliverDriverPush: deliver }));
 vi.mock("@/lib/account-push", () => ({ deliverAccountPush: deliverAccount }));
 
@@ -23,6 +36,7 @@ import {
   cancelActiveOrder,
   getDriverAvailability,
   listActiveOrders,
+  listHistoryActions,
   listOrderNotifications,
   listOrders,
   setDriverAvailability,
@@ -149,6 +163,88 @@ describe("Personal history and admin dispatch", () => {
       _actor_code: "ADMIN",
       _action: "archived",
     });
+  });
+
+  it("lets the administrator delete a selected order globally from history", async () => {
+    const orderQuery = ownedOrder({ data: { id: "123e4567-e89b-12d3-a456-426614174000" }, error: null });
+    db.from.mockReturnValueOnce(orderQuery);
+    db.rpc.mockResolvedValue({ data: true, error: null });
+
+    await expect(setHistoryAction({
+      data: {
+        code: "ADMIN-TEST",
+        targetCode: "__ADMIN__",
+        orderId: "123e4567-e89b-12d3-a456-426614174000",
+        action: "deleted",
+      },
+    })).resolves.toEqual({ ok: true });
+
+    expect(db.rpc).toHaveBeenCalledWith("save_order_history_action", {
+      _order_id: "123e4567-e89b-12d3-a456-426614174000",
+      _target_code: "__ADMIN__",
+      _actor_code: "ADMIN",
+      _action: "deleted",
+    });
+  });
+
+  it("shows an administrator-deleted order as deleted in a selected driver's history", async () => {
+    const driver = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: { code: "L1", role: "livreur" }, error: null }),
+    };
+    driver.select.mockReturnValue(driver);
+    driver.eq.mockReturnValue(driver);
+    const personalActions = eventListQuery();
+    const adminDeletedActions = eventListQuery();
+    adminDeletedActions.range.mockResolvedValue({
+      data: [{ order_id: "123e4567-e89b-12d3-a456-426614174000", action: "deleted" }],
+      error: null,
+    });
+    db.from.mockReturnValueOnce(driver).mockReturnValueOnce(personalActions).mockReturnValueOnce(adminDeletedActions);
+
+    await expect(listHistoryActions({ data: { code: "ADMIN-TEST", targetCode: "L1" } })).resolves.toEqual([
+      { order_id: "123e4567-e89b-12d3-a456-426614174000", action: "deleted" },
+    ]);
+
+    expect(adminDeletedActions.eq).toHaveBeenCalledWith("access_code", "__ADMIN__");
+    expect(adminDeletedActions.eq).toHaveBeenCalledWith("action", "deleted");
+  });
+
+  it("hides an administrator-deleted order from the driver's history", async () => {
+    identifyAs("livreur");
+    const orderId = "123e4567-e89b-12d3-a456-426614174000";
+    const ordersQuery = {
+      select: vi.fn(),
+      order: vi.fn(),
+      eq: vi.fn(),
+      in: vi.fn(),
+      is: vi.fn(),
+      range: vi.fn().mockResolvedValue({
+        data: [{
+          id: orderId, ref: "REST-123", client_name: "Client", created_at: "2026-12-22T12:00:00Z",
+          status: "livree", kind: "restaurant", driver_code: "L1", driver_name: "Livreur",
+          goods: 3000, fee: 500, restaurant_id: null,
+        }],
+        error: null,
+      }),
+    };
+    for (const method of [ordersQuery.select, ordersQuery.order, ordersQuery.eq, ordersQuery.in, ordersQuery.is]) method.mockReturnValue(ordersQuery);
+    const deletedActions = {
+      select: vi.fn(),
+      eq: vi.fn(),
+      in: vi.fn(),
+      range: vi.fn().mockResolvedValue({ data: [{ order_id: orderId }], error: null }),
+      then: (resolve: (result: { data: { order_id: string }[]; error: null }) => unknown) =>
+        Promise.resolve({ data: [{ order_id: orderId }], error: null }).then(resolve),
+    };
+    for (const method of [deletedActions.select, deletedActions.eq, deletedActions.in]) method.mockReturnValue(deletedActions);
+    db.from.mockReturnValueOnce(metricsResetQuery()).mockReturnValueOnce(ordersQuery).mockReturnValueOnce(deletedActions);
+
+    await expect(listOrders({ data: { code: "L1", includeArchived: true } })).resolves.toEqual([]);
+
+    expect(deletedActions.eq).toHaveBeenCalledWith("access_code", "__ADMIN__");
+    expect(deletedActions.in).toHaveBeenCalledWith("order_id", [orderId]);
   });
 
   it("paginates all selected driver's history for the administrator", async () => {
@@ -420,11 +516,13 @@ describe("Personal history and admin dispatch", () => {
       order: vi.fn(),
       limit: vi.fn(),
       eq: vi.fn(),
+      in: vi.fn(),
+      is: vi.fn(),
       or: vi.fn(),
       then: (resolve: (result: { data: never[]; error: null }) => unknown) =>
         Promise.resolve({ data: [], error: null }).then(resolve),
     };
-    for (const method of [ordersQuery.select, ordersQuery.order, ordersQuery.limit, ordersQuery.eq, ordersQuery.or])
+    for (const method of [ordersQuery.select, ordersQuery.order, ordersQuery.limit, ordersQuery.eq, ordersQuery.in, ordersQuery.is, ordersQuery.or])
       method.mockReturnValue(ordersQuery);
     db.from.mockReturnValueOnce(metricsResetQuery()).mockReturnValueOnce(ordersQuery);
 

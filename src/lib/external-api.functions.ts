@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 
 const codeSchema = z.string().trim().min(1).max(64);
@@ -38,13 +38,10 @@ function parseWebhookUrl(value: string) {
 }
 
 async function requireAdmin(code: string) {
-  const expected = process.env["ADMIN_CODE"] ?? "";
-  const digest = (value: string) => createHash("sha256").update(value).digest();
-  if (!expected || !timingSafeEqual(digest(code), digest(expected))) {
-    throw new Error("Accès administrateur requis");
-  }
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  return supabaseAdmin as any;
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code.toUpperCase());
+  if (identity.role !== "admin") throw new Error("Accès administrateur requis");
+  return identity.db;
 }
 
 function publicConfig(row: any) {

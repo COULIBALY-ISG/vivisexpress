@@ -13,21 +13,9 @@ export type OnlinePresenceUser = {
 };
 
 async function identifyPresenceUser(code: string) {
-  const { supabaseAdmin: db } = await import("@/integrations/supabase/client.server");
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const expected = process.env["ADMIN_CODE"] ?? "";
-  const digest = (value: string) => createHash("sha256").update(value).digest();
-  if (expected && timingSafeEqual(digest(code), digest(expected))) {
-    return { db, code: "ADMIN", role: "admin", isAdmin: true };
-  }
-
-  const normalizedCode = code.toUpperCase();
-  const { data, error } = await db.from("access_codes")
-    .select("code,role,active")
-    .eq("code", normalizedCode)
-    .maybeSingle();
-  if (error || !data?.active) throw new Error("Code invalide ou désactivé");
-  return { db, code: data.code, role: data.role, isAdmin: false };
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code.toUpperCase());
+  return { ...identity, isAdmin: identity.role === "admin" };
 }
 
 export const heartbeatUserPresence = createServerFn({ method: "POST" })
@@ -61,7 +49,7 @@ export const getOnlineUserCount = createServerFn({ method: "POST" })
       .neq("role", "admin")
       .gte("last_seen_at", cutoff);
     if (error) throw new Error("Impossible de charger le compteur des utilisateurs");
-    return { count: new Set((rows ?? []).map((row) => row.user_code)).size };
+    return { count: new Set((rows ?? []).map((row: any) => row.user_code)).size };
   });
 
 export const getOnlineUsers = createServerFn({ method: "POST" })
@@ -97,7 +85,12 @@ export const getOnlineUsers = createServerFn({ method: "POST" })
       .in("code", codes);
     if (accountsError) throw new Error("Impossible de charger les noms des utilisateurs en ligne");
 
-    const names = new Map((accounts ?? []).map((account) => [account.code, account.name]));
+    const names = new Map<string, string>(
+      (accounts ?? []).map((account: any): [string, string] => [
+        account.code,
+        typeof account.name === "string" ? account.name : "",
+      ]),
+    );
     return {
       users: codes.map((userCode): OnlinePresenceUser => {
         const presence = latestPresence.get(userCode)!;

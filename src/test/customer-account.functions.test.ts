@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { auth, updateUserById, rpc } = vi.hoisted(() => ({
+const { auth, updateUserById, rpc, createSession } = vi.hoisted(() => ({
   auth: { getUser: vi.fn() },
   updateUserById: vi.fn(),
   rpc: vi.fn(),
+  createSession: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-start", () => ({
@@ -18,6 +19,7 @@ vi.mock("@vercel/functions", () => ({ metric: vi.fn() }));
 vi.mock("@/integrations/supabase/client.server", () => ({
   supabaseAdmin: { auth: { ...auth, admin: { updateUserById } }, rpc },
 }));
+vi.mock("@/lib/auth-session.server", () => ({ createAppSession: createSession }));
 
 import { ensureCustomerAccount } from "@/lib/access.functions";
 
@@ -42,6 +44,7 @@ describe("Customer account identity", () => {
     });
     updateUserById.mockResolvedValue({ data: { user: {} }, error: null });
     rpc.mockResolvedValue({ data: "VV-CLDA26JA01", error: null });
+    createSession.mockResolvedValue(undefined);
   });
 
   it("resolves a verified auth session to its durable VIVIS client code", async () => {
@@ -62,6 +65,10 @@ describe("Customer account identity", () => {
       _name: "Diallo Awa",
       _phone: "+2250700000000",
     });
+    expect(createSession).toHaveBeenCalledWith(expect.objectContaining({
+      accountCode: "VV-CLDA26JA01",
+      role: "client",
+    }));
   });
 
   it("uses signup details to repair missing auth metadata before resolving the client account", async () => {
@@ -101,6 +108,7 @@ describe("Customer account identity", () => {
         given_name: "Awa",
         full_name: "Diallo Awa",
         phone: "+2250700000000",
+        postal_address: "",
       },
     });
   });

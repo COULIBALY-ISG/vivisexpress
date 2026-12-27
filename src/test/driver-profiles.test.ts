@@ -10,6 +10,14 @@ vi.mock("@tanstack/react-start", () => ({
   }),
 }));
 vi.mock("@/integrations/supabase/client.server", () => ({ supabaseAdmin: db }));
+vi.mock("@/lib/auth-session.server", () => ({
+  identifyAppSession: async (expectedAccountCode?: string) => {
+    if (["ADMIN-TEST", "TEST-ADMIN", "ADMIN"].includes(expectedAccountCode?.toUpperCase() ?? "")) {
+      return { db, code: expectedAccountCode!.toUpperCase(), role: "admin", name: "Admin test", restaurantId: null, available: true };
+    }
+    throw new Error("Session de test invalide");
+  },
+}));
 
 import {
   getDriverProfile,
@@ -67,6 +75,7 @@ describe("Driver profiles", () => {
             licenseCategory: null,
             licenseExpiresAt: null,
             vehicleType: null,
+            vehicleModel: null,
             vehicleRegistration: null,
             emergencyName: null,
             emergencyPhone: null,
@@ -74,6 +83,7 @@ describe("Driver profiles", () => {
             paymentMethod: "wave",
             paymentFrequency: "semaine",
             paymentOtherLabel: null,
+            postalAddress: null,
           },
         },
       }),

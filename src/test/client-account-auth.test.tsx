@@ -13,7 +13,15 @@ const { auth, resolveAccount } = vi.hoisted(() => ({
   resolveAccount: vi.fn(),
 }));
 
-vi.mock("@tanstack/react-start", () => ({ useServerFn: () => resolveAccount }));
+vi.mock("@tanstack/react-start", () => ({
+  useServerFn: () => resolveAccount,
+  createServerFn: () => ({
+    inputValidator: (validate: (input: unknown) => unknown) => ({
+      handler: (handler: (args: { data: unknown }) => unknown) => (args: { data: unknown }) =>
+        handler({ data: validate(args.data) }),
+    }),
+  }),
+}));
 vi.mock("@/lib/access.functions", () => ({ ensureCustomerAccount: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { auth } }));
 
@@ -53,6 +61,7 @@ describe("Client account authentication", () => {
       target: { value: "awa@example.com" },
     });
     fireEvent.change(screen.getByLabelText("Mot de passe"), { target: { value: "secret123" } });
+    fireEvent.click(screen.getAllByRole("checkbox")[0]!);
     fireEvent.click(screen.getByRole("button", { name: "Créer mon compte" }));
 
     await waitFor(() => {
@@ -75,6 +84,10 @@ describe("Client account authentication", () => {
           full_name: "Diallo Awa",
           phone: "+2250700000000",
           postal_address: "",
+          legal_consent_accepted: true,
+          legal_terms_version: "v1.0-2026-12-12",
+          legal_privacy_version: "v1.0-2026-12-12",
+          marketing_opt_in: false,
         },
       },
     });
@@ -86,6 +99,8 @@ describe("Client account authentication", () => {
           givenName: "Awa",
           phone: "+2250700000000",
           postalAddress: "",
+          legalConsentAccepted: true,
+          marketingOptIn: false,
         },
       },
     });
@@ -113,6 +128,7 @@ describe("Client account authentication", () => {
       target: { value: "awa@example.com" },
     });
     fireEvent.change(screen.getByLabelText("Mot de passe"), { target: { value: "secret123" } });
+    fireEvent.click(screen.getAllByRole("checkbox")[0]!);
     fireEvent.click(screen.getByRole("button", { name: "Créer mon compte" }));
 
     await waitFor(() => {
@@ -124,6 +140,8 @@ describe("Client account authentication", () => {
             givenName: "Awa",
             phone: "+2250700000000",
             postalAddress: "",
+            legalConsentAccepted: true,
+            marketingOptIn: false,
           },
         },
       });
@@ -155,6 +173,7 @@ describe("Client account authentication", () => {
       target: { value: "awa@example.com" },
     });
     fireEvent.change(screen.getByLabelText("Mot de passe"), { target: { value: "secret123" } });
+    fireEvent.click(screen.getAllByRole("checkbox")[0]!);
     fireEvent.click(screen.getByRole("button", { name: "Créer mon compte" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -177,6 +196,7 @@ describe("Client account authentication", () => {
     fireEvent.change(screen.getByLabelText("Téléphone"), {
       target: { value: "+225 07 00 00 00 00" },
     });
+    fireEvent.click(screen.getAllByRole("checkbox")[0]!);
     fireEvent.click(screen.getByRole("button", { name: "Créer mon compte et envoyer un code" }));
 
     await waitFor(() => {
@@ -190,6 +210,10 @@ describe("Client account authentication", () => {
             full_name: "Diallo Awa",
             phone: "+2250700000000",
             postal_address: "",
+            legal_consent_accepted: true,
+            legal_terms_version: "v1.0-2026-12-12",
+            legal_privacy_version: "v1.0-2026-12-12",
+            marketing_opt_in: false,
           },
         },
       });
@@ -220,6 +244,8 @@ describe("Client account authentication", () => {
             givenName: "Awa",
             phone: "+2250700000000",
             postalAddress: "",
+            legalConsentAccepted: true,
+            marketingOptIn: false,
           },
         },
       });

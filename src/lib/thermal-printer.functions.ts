@@ -11,29 +11,23 @@ async function getDb() {
 }
 
 async function isAdminCode(code: string) {
-  const expected = process.env["ADMIN_CODE"];
-  if (!expected) return false;
-  const { createHash, timingSafeEqual } = await import("node:crypto");
-  const actual = createHash("sha256").update(code.trim().toUpperCase()).digest();
-  const configured = createHash("sha256").update(expected.trim().toUpperCase()).digest();
-  return timingSafeEqual(actual, configured);
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  try { return (await identifyAppSession(code.trim().toUpperCase())).role === "admin"; }
+  catch { return false; }
 }
 
 async function resolvePrinterScope(db: any, code: string, scope: "vivis" | "restaurant", write: boolean) {
+  const { identifyAppSession } = await import("@/lib/auth-session.server");
+  const identity = await identifyAppSession(code.trim().toUpperCase());
   if (scope === "vivis") {
-    if (!(await isAdminCode(code))) throw new Error("Seul l’administrateur peut modifier les réglages généraux d’impression.");
+    if (identity.role !== "admin") throw new Error("Seul l’administrateur peut modifier les réglages généraux d’impression.");
     return { scopeType: "vivis" as const, restaurantId: null as string | null, role: "admin" };
   }
-  const { data: account, error } = await db.from("access_codes")
-    .select("role,restaurant_id,active")
-    .eq("code", code)
-    .eq("active", true)
-    .maybeSingle();
-  if (error || !account || !account.restaurant_id || !["restaurateur", "restaurateur_equipe"].includes(account.role)) {
+  if (!identity.restaurantId || !["restaurateur", "restaurateur_equipe"].includes(identity.role)) {
     throw new Error("Accès aux réglages d’impression du restaurant refusé.");
   }
-  if (write && account.role !== "restaurateur") throw new Error("Seul le responsable du restaurant peut modifier l’imprimante.");
-  return { scopeType: "restaurant" as const, restaurantId: account.restaurant_id as string, role: account.role as string };
+  if (write && identity.role !== "restaurateur") throw new Error("Seul le responsable du restaurant peut modifier l’imprimante.");
+  return { scopeType: "restaurant" as const, restaurantId: identity.restaurantId, role: identity.role };
 }
 
 async function findSettings(db: any, scopeType: "vivis" | "restaurant", restaurantId: string | null) {

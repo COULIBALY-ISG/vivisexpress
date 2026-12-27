@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as CeoWorkspaceRouteImport } from './routes/ceo-workspace'
 import { Route as LegalRouteImport } from './routes/legal'
 import { Route as SuppressionCompteRouteImport } from './routes/suppression-compte'
 import { Route as ApiMenuImportRouteImport } from './routes/api/menu/import'
@@ -20,6 +21,11 @@ import { Route as ApiPublicJobsUnacceptedOrdersRouteImport } from './routes/api/
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CeoWorkspaceRoute = CeoWorkspaceRouteImport.update({
+  id: '/ceo-workspace',
+  path: '/ceo-workspace',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LegalRoute = LegalRouteImport.update({
@@ -58,6 +64,7 @@ const ApiPublicJobsUnacceptedOrdersRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/ceo-workspace': typeof CeoWorkspaceRoute
   '/legal': typeof LegalRoute
   '/suppression-compte': typeof SuppressionCompteRoute
   '/api/menu/import': typeof ApiMenuImportRoute
@@ -67,6 +74,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/ceo-workspace': typeof CeoWorkspaceRoute
   '/legal': typeof LegalRoute
   '/suppression-compte': typeof SuppressionCompteRoute
   '/api/menu/import': typeof ApiMenuImportRoute
@@ -77,6 +85,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/ceo-workspace': typeof CeoWorkspaceRoute
   '/legal': typeof LegalRoute
   '/suppression-compte': typeof SuppressionCompteRoute
   '/api/menu/import': typeof ApiMenuImportRoute
@@ -88,6 +97,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/ceo-workspace'
     | '/legal'
     | '/suppression-compte'
     | '/api/menu/import'
@@ -97,6 +107,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/ceo-workspace'
     | '/legal'
     | '/suppression-compte'
     | '/api/menu/import'
@@ -106,6 +117,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/ceo-workspace'
     | '/legal'
     | '/suppression-compte'
     | '/api/menu/import'
@@ -116,6 +128,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  CeoWorkspaceRoute: typeof CeoWorkspaceRoute
   LegalRoute: typeof LegalRoute
   SuppressionCompteRoute: typeof SuppressionCompteRoute
   ApiMenuImportRoute: typeof ApiMenuImportRoute
@@ -131,6 +144,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ceo-workspace': {
+      id: '/ceo-workspace'
+      path: '/ceo-workspace'
+      fullPath: '/ceo-workspace'
+      preLoaderRoute: typeof CeoWorkspaceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/legal': {
@@ -180,6 +200,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  CeoWorkspaceRoute: CeoWorkspaceRoute,
   LegalRoute: LegalRoute,
   SuppressionCompteRoute: SuppressionCompteRoute,
   ApiMenuImportRoute: ApiMenuImportRoute,

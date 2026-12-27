@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fiche partenaire restaurant — Vivis Express Korhogo</title>
+  <style>
+    :root {
+      --green: #1f8a4c;
+      --green-dark: #146336;
+      --green-soft: #e8f6ee;
+      --ink: #163024;
+      --muted: #5c6f64;
+      --line: #d5e3da;
+      --paper: #f4f7f5;
+      --card: #ffffff;
+      --danger: #b42318;
+      --radius: 16px;
+      --shadow: 0 10px 30px rgba(20, 60, 36, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top right, #d8f3e3 0, transparent 28rem),
+        var(--paper);
+      line-height: 1.45;
+    }
+
+    .wrap {
+      width: min(920px, calc(100% - 24px));
+      margin: 24px auto 48px;
+    }
+
+    header.hero {
+      background: linear-gradient(145deg, var(--green-dark), var(--green));
+      color: white;
+      border-radius: 22px;
+      padding: 28px 24px 22px;
+      box-shadow: var(--shadow);
+    }
+
+    header.hero p {
+      margin: 6px 0 0;
+      opacity: 0.92;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.45rem, 3vw, 2rem);
+      letter-spacing: -0.02em;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      margin-bottom: 8px;
+      font-size: 0.78rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      font-weight: 700;
+    }
+
+    form {
+      display: grid;
+      gap: 16px;
+      margin-top: 16px;
+    }
+
+    section {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px 16px 8px;
+      box-shadow: var(--shadow);
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 1.05rem;
+      color: var(--green-dark);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px 14px;
+    }
+
+    @media (min-width: 720px) {
+      .grid.two { grid-template-columns: 1fr 1fr; }
+      .span-2 { grid-column: span 2; }
+    }
+
+    label.field {
+      display: grid;
+      gap: 6px;
+      font-size: 0.92rem;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+
+    .hint {
+      font-weight: 500;
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+
+    input[type="text"],
+    input[type="tel"],
+    input[type="email"],
+    input[type="number"],
+    input[type="date"],
+    textarea,
+    select {
+      width: 100%;
+      border: 1px solid var(--line);
+      background: #fbfefc;
+      border-radius: 12px;
+      padding: 11px 12px;
+      font: inherit;
+      color: inherit;
+    }
+
+    textarea { min-height: 110px; resize: vertical; }
+
+    input:focus, textarea:focus, select:focus {
+      outline: 3px solid rgba(31, 138, 76, 0.2);
+      border-color: var(--green);
+    }
+
+    .choices {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .choice {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--line);
+      background: var(--green-soft);
+      border-radius: 999px;
+      padding: 8px 12px;
+      font-weight: 600;
+      font-size: 0.9rem;
+    }
+
+    .choice input { accent-color: var(--green-dark); }
+
+    .days {
+      display: grid;
+      grid-template-columns: repeat(7, minmax(0, 1fr));
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .days label {
+      text-align: center;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 8px 2px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      background: #fbfefc;
+    }
+
+    .days input { display: block; margin: 0 auto 4px; accent-color: var(--green-dark); }
+
+    .inline {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .inline input[type="number"],
+    .inline input[type="text"] {
+      width: 88px;
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: var(--card);
+      padding: 12px;
+      border-radius: 16px;
+      border: 1px solid var(--line);
+    }
+
+    button {
+      border: 0;
+      border-radius: 12px;
+      padding: 12px 16px;
+      font: inherit;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    button.primary { background: var(--green); color: white; }
+    button.ghost { background: white; color: var(--green-dark); border: 1px solid var(--line); }
+    button.danger { background: white; color: var(--danger); border: 1px solid #f3c7c3; }
+
+    .status {
+      min-height: 1.2em;
+      margin: 8px 2px 0;
+      color: var(--green-dark);
+      font-weight: 600;
+    }
+
+    footer {
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin-top: 14px;
+    }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 16px;
+    }
+
+    .search {
+      width: 100%;
+      margin: 14px 0;
+      border: 1px solid var(--line);
+      background: var(--card);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font: inherit;
+    }
+
+    .fiche-list {
+      display: grid;
+      gap: 10px;
+    }
+
+    .fiche-card {
+      width: 100%;
+      text-align: left;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      box-shadow: var(--shadow);
+      color: inherit;
+      font-weight: 500;
+    }
+
+    .fiche-card strong {
+      display: block;
+      font-size: 1.05rem;
+      color: var(--green-dark);
+    }
+
+    .fiche-card span {
+      display: block;
+      color: var(--muted);
+      font-size: 0.88rem;
+      margin-top: 4px;
+    }
+
+    .empty {
+      background: var(--card);
+      border: 1px dashed var(--line);
+      border-radius: var(--radius);
+      padding: 22px 16px;
+      color: var(--muted);
+    }
+
+    .sheet {
+      display: grid;
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .sheet dl {
+      display: grid;
+      grid-template-columns: minmax(140px, 220px) 1fr;
+      gap: 8px 16px;
+      margin: 0;
+    }
+
+    .sheet dt { color: var(--muted); font-weight: 600; }
+    .sheet dd { margin: 0; }
+
+    body.mode-list #fiche,
+    body.mode-list #reader,
+    body.mode-form #library,
+    body.mode-form #reader,
+    body.mode-read #library,
+    body.mode-read #fiche { display: none; }
+
+    @media (max-width: 640px) {
+      .sheet dl { grid-template-columns: 1fr; gap: 2px 0; }
+      .sheet dd { margin-bottom: 8px; }
+    }
+
+    @media print {
+      body { background: white; }
+      .wrap { width: 100%; margin: 0; }
+      header.hero, section { box-shadow: none; print-color-adjust: exact; }
+      section { break-inside: avoid; }
+      .tabs, .actions, .status, footer, #library { display: none !important; }
+      body.mode-read #reader,
+      body.mode-form #fiche { display: block !important; }
+    }
+  </style>
+</head>
+<body class="mode-list">
+  <main class="wrap">
+    <header class="hero">
+      <div class="eyebrow">Vivis Express · Korhogo</div>
+      <h1>Fiche partenaire restaurant</h1>
+      <p>Enregistrez une fiche, puis retrouvez-la dans la liste pour la consulter, la modifier ou l’imprimer.</p>
+    </header>
+
+    <nav class="tabs" aria-label="Navigation des fiches">
+      <button class="primary" type="button" id="showList">Fiches enregistrées</button>
+      <button class="ghost" type="button" id="showForm">Nouvelle saisie</button>
+    </nav>
+
+    <section id="library">
+      <label class="field" style="margin-top: 14px;">
+        Rechercher une fiche
+        <input class="search" id="search" type="search" placeholder="Restaurant, quartier, téléphone, gérant…" />
+      </label>
+      <div class="fiche-list" id="ficheList"></div>
+      <p class="empty" id="emptyState">Aucune fiche enregistrée pour le moment.</p>
+    </section>
+
+    <article id="reader" class="sheet"></article>
+
+    <form id="fiche" autocomplete="off">
+      <section>
+        <h2>Visite</h2>
+        <div class="grid two">
+          <label class="field">
+            Date de la visite
+            <input type="date" name="dateVisite" required />
+          </label>
+          <label class="field">
+            Commercial
+            <input type="text" name="commercial" required placeholder="Nom du commercial" />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h2>1. Identité et localisation</h2>
+        <label class="field">
+          Nom commercial du restaurant
+          <input type="text" name="nom" required placeholder="Ex. Chez Awa" />
+        </label>
+
+        <p class="hint">Catégorie d’activité (mention principale)</p>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="categorie" value="Maquis & Restaurant" required /> Maquis & Restaurant</label>
+          <label class="choice"><input type="radio" name="categorie" value="Fast-Food" /> Fast-Food</label>
+          <label class="choice"><input type="radio" name="categorie" value="Garbadrome" /> Garbadrome</label>
+          <label class="choice"><input type="radio" name="categorie" value="Choukouya & Braisserie" /> Choukouya & Braisserie</label>
+          <label class="choice"><input type="radio" name="categorie" value="Pâtisserie / Glaces / Boissons" /> Pâtisserie / Glaces / Boissons</label>
+          <label class="choice"><input type="radio" name="categorie" value="Autre" /> Autre</label>
+        </div>
+        <label class="field">
+          Précision si « Autre »
+          <input type="text" name="categorieAutre" placeholder="Préciser la catégorie" />
+        </label>
+
+        <div class="grid two">
+          <label class="field">
+            Spécialités principales
+            <input type="text" name="specialites" placeholder="Ex. attiéké poisson, garba, poulet braisé" />
+          </label>
+          <label class="field">
+            Quartier (Korhogo)
+            <input type="text" name="quartier" required placeholder="Ex. Air France, Petit Paris, Soba" />
+          </label>
+          <label class="field span-2">
+            Repère géographique précis
+            <span class="hint">Ex. en face de la pharmacie X, à 100 m du rond-point Y</span>
+            <input type="text" name="repere" required />
+          </label>
+          <label class="field">
+            Adresse postale <span class="hint">(facultatif)</span>
+            <input type="text" name="adresse" />
+          </label>
+          <div>
+            <p class="hint">Position GPS relevée sur place</p>
+            <div class="choices">
+              <label class="choice"><input type="radio" name="gps" value="Oui, partagée sur WhatsApp" /> Oui, partagée sur WhatsApp</label>
+              <label class="choice"><input type="radio" name="gps" value="Non" /> Non</label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>2. Contacts et décideurs</h2>
+        <div class="grid two">
+          <label class="field">
+            Propriétaire / gérant
+            <input type="text" name="gerant" required placeholder="Nom et prénom" />
+          </label>
+          <label class="field">
+            Téléphone principal (appel)
+            <input type="tel" name="telephone" required placeholder="07 XX XX XX XX" />
+          </label>
+          <label class="field">
+            WhatsApp (alertes et support)
+            <input type="tel" name="whatsapp" required placeholder="Numéro WhatsApp" />
+          </label>
+          <label class="field">
+            E-mail <span class="hint">(facultatif)</span>
+            <input type="email" name="email" placeholder="contact@restaurant.ci" />
+          </label>
+          <label class="field">
+            Personne qui gère les commandes
+            <span class="hint">Si différente du gérant — nom et poste</span>
+            <input type="text" name="operateur" placeholder="Nom et poste" />
+          </label>
+          <label class="field">
+            Téléphone de cette personne
+            <input type="tel" name="operateurTel" />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h2>3. Fonctionnement, horaires et volume</h2>
+        <p class="hint">Jours d’ouverture</p>
+        <div class="days">
+          <label><input type="checkbox" name="jours" value="Lun" /> Lun</label>
+          <label><input type="checkbox" name="jours" value="Mar" /> Mar</label>
+          <label><input type="checkbox" name="jours" value="Mer" /> Mer</label>
+          <label><input type="checkbox" name="jours" value="Jeu" /> Jeu</label>
+          <label><input type="checkbox" name="jours" value="Ven" /> Ven</label>
+          <label><input type="checkbox" name="jours" value="Sam" /> Sam</label>
+          <label><input type="checkbox" name="jours" value="Dim" /> Dim</label>
+        </div>
+
+        <label class="field">
+          Horaires de service
+          <span class="inline">
+            De <input type="text" name="heureDebut" placeholder="11:00" inputmode="numeric" />
+            à <input type="text" name="heureFin" placeholder="22:00" inputmode="numeric" />
+          </span>
+        </label>
+        <div class="grid two">
+          <label class="field">
+            Pause éventuelle
+            <input type="text" name="pause" placeholder="Ex. 15h–17h, ou aucune" />
+          </label>
+          <label class="field">
+            Temps moyen de préparation (minutes)
+            <input type="number" name="preparation" min="1" step="1" placeholder="20" />
+          </label>
+        </div>
+
+        <p class="hint">Fait-il déjà de la livraison ?</p>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="livraisonExistante" value="Non" /> Non</label>
+          <label class="choice"><input type="radio" name="livraisonExistante" value="Oui" /> Oui</label>
+        </div>
+        <label class="field">
+          Comment, si oui
+          <input type="text" name="livraisonComment" placeholder="Livreur interne, autre appli, moto du resto…" />
+        </label>
+
+        <div class="grid two">
+          <label class="field">
+            Livraisons estimées / jour
+            <input type="number" name="volumeJour" min="0" step="1" />
+          </label>
+          <label class="field">
+            Livraisons estimées / semaine
+            <input type="number" name="volumeSemaine" min="0" step="1" />
+          </label>
+          <label class="field span-2">
+            Jours et heures de pointe
+            <input type="text" name="pointe" placeholder="Ex. midi en semaine, vendredi soir" />
+          </label>
+        </div>
+
+        <p class="hint">Équipement disponible sur place</p>
+        <div class="choices">
+          <label class="choice"><input type="checkbox" name="equipement" value="Smartphone Android" /> Smartphone Android</label>
+          <label class="choice"><input type="checkbox" name="equipement" value="iPhone" /> iPhone</label>
+          <label class="choice"><input type="checkbox" name="equipement" value="Tablette" /> Tablette</label>
+          <label class="choice"><input type="checkbox" name="equipement" value="Connexion Internet permanente" /> Connexion Internet permanente</label>
+        </div>
+      </section>
+
+      <section>
+        <h2>4. Menu, tarifs et emballages</h2>
+        <p class="hint">Support du menu récupéré</p>
+        <div class="choices">
+          <label class="choice"><input type="checkbox" name="supportMenu" value="Photo du menu papier" /> Photo du menu papier</label>
+          <label class="choice"><input type="checkbox" name="supportMenu" value="Fichier numérique" /> Fichier numérique</label>
+          <label class="choice"><input type="checkbox" name="supportMenu" value="Dicté sur place" /> Dicté sur place</label>
+        </div>
+        <label class="field">
+          Nombre approximatif de plats à mettre en ligne
+          <input type="number" name="nombrePlats" min="0" step="1" />
+        </label>
+
+        <p class="hint">Frais d’emballage (barquette / sachet)</p>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="emballage" value="Inclus dans le prix du plat" /> Inclus dans le prix du plat</label>
+          <label class="choice"><input type="radio" name="emballage" value="Facturé en supplément" /> Facturé en supplément</label>
+        </div>
+        <label class="field">
+          Montant du supplément (FCFA)
+          <input type="number" name="emballageMontant" min="0" step="50" placeholder="0" />
+        </label>
+
+        <p class="hint">Photos des plats</p>
+        <div class="choices">
+          <label class="choice"><input type="checkbox" name="photos" value="Prises sur place par le commercial" /> Prises sur place par le commercial</label>
+          <label class="choice"><input type="checkbox" name="photos" value="À envoyer par le restaurant" /> À envoyer par le restaurant</label>
+        </div>
+      </section>
+
+      <section>
+        <h2>5. Paiements, reversements et tarification (FCFA)</h2>
+        <p class="hint">Modes de paiement acceptés par le restaurant</p>
+        <div class="choices">
+          <label class="choice"><input type="checkbox" name="paiements" value="Espèces" /> Espèces</label>
+          <label class="choice"><input type="checkbox" name="paiements" value="Wave" /> Wave</label>
+          <label class="choice"><input type="checkbox" name="paiements" value="Orange Money" /> Orange Money</label>
+          <label class="choice"><input type="checkbox" name="paiements" value="MTN MoMo" /> MTN MoMo</label>
+        </div>
+        <div class="grid two">
+          <label class="field">
+            Numéro Mobile Money pour les reversements
+            <input type="tel" name="momo" placeholder="Numéro de reversement" />
+          </label>
+          <label class="field">
+            Titulaire du compte Mobile Money
+            <input type="text" name="momoTitulaire" />
+          </label>
+        </div>
+
+        <p class="hint">Perception du paiement du service Vivis Express</p>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="perception" value="Prêt à payer dès maintenant" /> Prêt à payer dès maintenant</label>
+          <label class="choice"><input type="radio" name="perception" value="D'accord après la phase de test gratuite" /> D’accord après la phase de test gratuite</label>
+          <label class="choice"><input type="radio" name="perception" value="Réticent / à convaincre" /> Réticent / à convaincre</label>
+        </div>
+
+        <p class="hint">Modèle de facturation préféré</p>
+        <div class="choices">
+          <label class="choice"><input type="radio" name="modele" value="Commission par commande livrée" /> Commission par commande livrée</label>
+          <label class="choice"><input type="radio" name="modele" value="Abonnement fixe" /> Abonnement fixe (semaine ou mois)</label>
+          <label class="choice"><input type="radio" name="modele" value="Frais de livraison payés uniquement par le client" /> Frais de livraison payés uniquement par le client</label>
+        </div>
+
+        <div class="grid two">
+          <label class="field">
+            Par commande / livraison (FCFA)
+            <input type="number" name="budgetCommande" min="0" step="50" />
+          </label>
+          <label class="field">
+            Ou pourcentage par commande
+            <input type="number" name="budgetPourcent" min="0" max="100" step="0.5" placeholder="%" />
+          </label>
+          <label class="field">
+            Par semaine ou par mois, si abonnement (FCFA)
+            <input type="number" name="budgetAbonnement" min="0" step="500" />
+          </label>
+          <div>
+            <p class="hint">Accord sur la phase test</p>
+            <div class="choices">
+              <label class="choice"><input type="radio" name="phaseTest" value="Validé" /> Validé</label>
+              <label class="choice"><input type="radio" name="phaseTest" value="En réflexion" /> En réflexion</label>
+            </div>
+          </div>
+          <label class="field">
+            Date de rappel si « en réflexion »
+            <input type="date" name="rappel" />
+          </label>
+        </div>
+      </section>
+
+      <section>
+        <h2>6. Notes du commercial</h2>
+        <label class="field">
+          Observations terrain
+          <span class="hint">Ex. forte affluence le midi, aider la caissière à installer l’application, logo photographié.</span>
+          <textarea name="notes" placeholder="Notes libres"></textarea>
+        </label>
+      </section>
+
+      <div class="actions">
+        <button class="primary" type="submit">Enregistrer la fiche</button>
+        <button class="ghost" type="button" id="copy">Copier le résumé</button>
+        <button class="ghost" type="button" id="print">Imprimer</button>
+        <button class="ghost" type="button" id="clearDraft">Effacer la saisie</button>
+      </div>
+    </form>
+    <p class="status" id="status" role="status"></p>
+
+    <footer>
+      Les fiches restent dans le navigateur de cet appareil. Ouvrez « Fiches enregistrées » pour les relire sans ressaisir les champs.
+    </footer>
+  </main>
+
+  <script>
+    const form = document.getElementById("fiche");
+    const status = document.getElementById("status");
+    const listEl = document.getElementById("ficheList");
+    const emptyState = document.getElementById("emptyState");
+    const reader = document.getElementById("reader");
+    const search = document.getElementById("search");
+    const STORAGE_KEY = "vivis-fiches-partenaires-korhogo";
+    const LEGACY_KEY = "vivis-fiche-partenaire-korhogo";
+    let editingId = null;
+    let readingId = null;
+
+    function checkedValues(name) {
+      return [...form.querySelectorAll(`[name="${name}"]:checked`)].map((el) => el.value);
+    }
+
+    function setStatus(message) {
+      status.textContent = message;
+    }
+
+    function collect() {
+      const data = new FormData(form);
+      return {
+        dateVisite: data.get("dateVisite") || "",
+        commercial: data.get("commercial") || "",
+        nom: data.get("nom") || "",
+        categorie: data.get("categorie") || "",
+        categorieAutre: data.get("categorieAutre") || "",
+        specialites: data.get("specialites") || "",
+        quartier: data.get("quartier") || "",
+        repere: data.get("repere") || "",
+        adresse: data.get("adresse") || "",
+        gps: data.get("gps") || "",
+        gerant: data.get("gerant") || "",
+        telephone: data.get("telephone") || "",
+        whatsapp: data.get("whatsapp") || "",
+        email: data.get("email") || "",
+        operateur: data.get("operateur") || "",
+        operateurTel: data.get("operateurTel") || "",
+        jours: checkedValues("jours"),
+        heureDebut: data.get("heureDebut") || "",
+        heureFin: data.get("heureFin") || "",
+        pause: data.get("pause") || "",
+        preparation: data.get("preparation") || "",
+        livraisonExistante: data.get("livraisonExistante") || "",
+        livraisonComment: data.get("livraisonComment") || "",
+        volumeJour: data.get("volumeJour") || "",
+        volumeSemaine: data.get("volumeSemaine") || "",
+        pointe: data.get("pointe") || "",
+        equipement: checkedValues("equipement"),
+        supportMenu: checkedValues("supportMenu"),
+        nombrePlats: data.get("nombrePlats") || "",
+        emballage: data.get("emballage") || "",
+        emballageMontant: data.get("emballageMontant") || "",
+        photos: checkedValues("photos"),
+        paiements: checkedValues("paiements"),
+        momo: data.get("momo") || "",
+        momoTitulaire: data.get("momoTitulaire") || "",
+        perception: data.get("perception") || "",
+        modele: data.get("modele") || "",
+        budgetCommande: data.get("budgetCommande") || "",
+        budgetPourcent: data.get("budgetPourcent") || "",
+        budgetAbonnement: data.get("budgetAbonnement") || "",
+        phaseTest: data.get("phaseTest") || "",
+        rappel: data.get("rappel") || "",
+        notes: data.get("notes") || ""
+      };
+    }
+
+    function summary(data) {
+      const categorie = data.categorie === "Autre" && data.categorieAutre
+        ? `Autre : ${data.categorieAutre}`
+        : data.categorie;
+      const lines = [
+        "FICHE PARTENAIRE RESTAURANT — VIVIS EXPRESS (KORHOGO)",
+        `Date : ${data.dateVisite || "—"} | Commercial : ${data.commercial || "—"}`,
+        "",
+        "1. IDENTITÉ",
+        `Restaurant : ${data.nom || "—"}`,
+        `Catégorie : ${categorie || "—"}`,
+        `Spécialités : ${data.specialites || "—"}`,
+        `Quartier : ${data.quartier || "—"}`,
+        `Repère : ${data.repere || "—"}`,
+        `Adresse : ${data.adresse || "—"}`,
+        `GPS : ${data.gps || "—"}`,
+        "",
+        "2. CONTACTS",
+        `Gérant : ${data.gerant || "—"}`,
+        `Tél : ${data.telephone || "—"}`,
+        `WhatsApp : ${data.whatsapp || "—"}`,
+        `E-mail : ${data.email || "—"}`,
+        `Opérateur commandes : ${data.operateur || "—"} | ${data.operateurTel || "—"}`,
+        "",
+        "3. FONCTIONNEMENT",
+        `Jours : ${data.jours.join(", ") || "—"}`,
+        `Horaires : ${data.heureDebut || "—"} → ${data.heureFin || "—"} | Pause : ${data.pause || "—"}`,
+        `Préparation : ${data.preparation || "—"} min`,
+        `Livraison actuelle : ${data.livraisonExistante || "—"} ${data.livraisonComment ? "(" + data.livraisonComment + ")" : ""}`,
+        `Volume : ${data.volumeJour || "—"} / jour | ${data.volumeSemaine || "—"} / semaine`,
+        `Pointe : ${data.pointe || "—"}`,
+        `Équipement : ${data.equipement.join(", ") || "—"}`,
+        "",
+        "4. MENU",
+        `Support : ${data.supportMenu.join(", ") || "—"}`,
+        `Plats : ${data.nombrePlats || "—"}`,
+        `Emballage : ${data.emballage || "—"}${data.emballageMontant ? " (" + data.emballageMontant + " FCFA)" : ""}`,
+        `Photos : ${data.photos.join(", ") || "—"}`,
+        "",
+        "5. PAIEMENT",
+        `Modes : ${data.paiements.join(", ") || "—"}`,
+        `Mobile Money : ${data.momo || "—"} (${data.momoTitulaire || "titulaire non renseigné"})`,
+        `Perception : ${data.perception || "—"}`,
+        `Modèle : ${data.modele || "—"}`,
+        `Budget commande : ${data.budgetCommande || "—"} FCFA | ${data.budgetPourcent || "—"} %`,
+        `Abonnement : ${data.budgetAbonnement || "—"} FCFA`,
+        `Phase test : ${data.phaseTest || "—"}${data.rappel ? " | Rappel : " + data.rappel : ""}`,
+        "",
+        "6. NOTES",
+        data.notes || "—"
+      ];
+      return lines.join("\n");
+    }
+
+    function restore(saved) {
+      Object.entries(saved).forEach(([key, value]) => {
+        if (Array.isArray(value)) {
+          form.querySelectorAll(`[name="${key}"]`).forEach((el) => {
+            el.checked = value.includes(el.value);
+          });
+          return;
+        }
+        const field = form.elements[key];
+        if (!field || field instanceof RadioNodeList) {
+          form.querySelectorAll(`[name="${key}"]`).forEach((el) => {
+            el.checked = el.value === value;
+          });
+          return;
+        }
+        field.value = value ?? "";
+      });
+    }
+
+    function loadAll() {
+      let list = [];
+      try {
+        const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+      const legacy = localStorage.getItem(LEGACY_KEY);
+      if (legacy) {
+        try {
+          const one = JSON.parse(legacy);
+          if (one && typeof one === "object" && !Array.isArray(one) && one.nom) {
+            list.unshift({
+              ...one,
+              id: crypto.randomUUID(),
+              updatedAt: new Date().toISOString()
+            });
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+          }
+        } catch {
+          /* ancienne fiche illisible */
+        }
+        localStorage.removeItem(LEGACY_KEY);
+      }
+      return list;
+    }
+
+    function saveAll(list) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    }
+
+    function showMode(mode) {
+      document.body.classList.remove("mode-list", "mode-form", "mode-read");
+      document.body.classList.add(mode);
+      document.getElementById("showList").className = mode === "mode-list" || mode === "mode-read" ? "primary" : "ghost";
+      document.getElementById("showForm").className = mode === "mode-form" ? "primary" : "ghost";
+    }
+
+    function blankForm() {
+      editingId = null;
+      form.reset();
+      form.elements.dateVisite.value = new Date().toISOString().slice(0, 10);
+      setStatus("");
+    }
+
+    function categorieLabel(data) {
+      if (data.categorie === "Autre" && data.categorieAutre) return `Autre : ${data.categorieAutre}`;
+      return data.categorie || "—";
+    }
+
+    function textValue(value) {
+      if (Array.isArray(value)) return value.length ? value.join(", ") : "—";
+      if (value === 0) return "0";
+      return value ? String(value) : "—";
+    }
+
+    function escapeHtml(value) {
+      return String(value)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+
+    function renderDetail(data) {
+      const groups = [
+        ["Visite", [["Date", data.dateVisite], ["Commercial", data.commercial]]],
+        ["1. Identité et localisation", [
+          ["Restaurant", data.nom],
+          ["Catégorie", categorieLabel(data)],
+          ["Spécialités", data.specialites],
+          ["Quartier", data.quartier],
+          ["Repère", data.repere],
+          ["Adresse", data.adresse],
+          ["GPS", data.gps]
+        ]],
+        ["2. Contacts", [
+          ["Gérant", data.gerant],
+          ["Téléphone", data.telephone],
+          ["WhatsApp", data.whatsapp],
+          ["E-mail", data.email],
+          ["Opérateur commandes", [data.operateur, data.operateurTel].filter(Boolean).join(" · ")]
+        ]],
+        ["3. Fonctionnement", [
+          ["Jours", data.jours],
+          ["Horaires", [data.heureDebut, data.heureFin].filter(Boolean).join(" → ")],
+          ["Pause", data.pause],
+          ["Préparation", data.preparation ? `${data.preparation} min` : ""],
+          ["Livraison actuelle", [data.livraisonExistante, data.livraisonComment].filter(Boolean).join(" — ")],
+          ["Volume", [data.volumeJour && `${data.volumeJour} / jour`, data.volumeSemaine && `${data.volumeSemaine} / semaine`].filter(Boolean).join(" · ")],
+          ["Pointe", data.pointe],
+          ["Équipement", data.equipement]
+        ]],
+        ["4. Menu et emballages", [
+          ["Support du menu", data.supportMenu],
+          ["Nombre de plats", data.nombrePlats],
+          ["Emballage", [data.emballage, data.emballageMontant && `${data.emballageMontant} FCFA`].filter(Boolean).join(" — ")],
+          ["Photos", data.photos]
+        ]],
+        ["5. Paiements", [
+          ["Modes", data.paiements],
+          ["Mobile Money", [data.momo, data.momoTitulaire].filter(Boolean).join(" · ")],
+          ["Perception", data.perception],
+          ["Modèle", data.modele],
+          ["Budget commande", [data.budgetCommande && `${data.budgetCommande} FCFA`, data.budgetPourcent && `${data.budgetPourcent} %`].filter(Boolean).join(" · ")],
+          ["Abonnement", data.budgetAbonnement ? `${data.budgetAbonnement} FCFA` : ""],
+          ["Phase test", [data.phaseTest, data.rappel && `Rappel le ${data.rappel}`].filter(Boolean).join(" · ")]
+        ]],
+        ["6. Notes", [["Observations", data.notes]]]
+      ];
+
+      reader.innerHTML = `
+        <div class="actions">
+          <button class="ghost" type="button" id="backToList">Retour à la liste</button>
+          <button class="primary" type="button" id="editFiche">Modifier</button>
+          <button class="ghost" type="button" id="copyDetail">Copier</button>
+          <button class="ghost" type="button" id="printDetail">Imprimer</button>
+          <button class="danger" type="button" id="deleteFiche">Supprimer</button>
+        </div>
+        <section>
+          <h2>${escapeHtml(data.nom || "Fiche sans nom")}</h2>
+          <p class="hint">${escapeHtml(data.quartier || "Quartier non renseigné")} · ${escapeHtml(data.telephone || "sans téléphone")}</p>
+        </section>
+        ${groups.map(([title, rows]) => `
+          <section>
+            <h2>${escapeHtml(title)}</h2>
+            <dl>
+              ${rows.map(([label, value]) => `
+                <dt>${escapeHtml(label)}</dt>
+                <dd>${escapeHtml(textValue(value))}</dd>
+              `).join("")}
+            </dl>
+          </section>
+        `).join("")}
+      `;
+      document.getElementById("backToList").addEventListener("click", () => showMode("mode-list"));
+      document.getElementById("editFiche").addEventListener("click", () => openForEdit(data.id));
+      document.getElementById("copyDetail").addEventListener("click", () => copyText(summary(data), "Résumé de la fiche copié."));
+      document.getElementById("printDetail").addEventListener("click", () => window.print());
+      document.getElementById("deleteFiche").addEventListener("click", () => removeFiche(data.id));
+    }
+
+    function openFiche(id) {
+      const fiche = loadAll().find((item) => item.id === id);
+      if (!fiche) return;
+      readingId = id;
+      renderDetail(fiche);
+      showMode("mode-read");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function openForEdit(id) {
+      const fiche = loadAll().find((item) => item.id === id);
+      if (!fiche) return;
+      form.reset();
+      restore(fiche);
+      editingId = id;
+      showMode("mode-form");
+      setStatus(`Modification de ${fiche.nom || "la fiche"}.`);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function removeFiche(id) {
+      const fiche = loadAll().find((item) => item.id === id);
+      if (!fiche) return;
+      if (!confirm(`Supprimer la fiche « ${fiche.nom || "sans nom"} » ?`)) return;
+      saveAll(loadAll().filter((item) => item.id !== id));
+      if (editingId === id) blankForm();
+      readingId = null;
+      renderList();
+      showMode("mode-list");
+      setStatus("Fiche supprimée.");
+    }
+
+    function renderList() {
+      const query = search.value.trim().toLowerCase();
+      const fiches = loadAll()
+        .slice()
+        .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
+      const visible = fiches.filter((fiche) => {
+        const blob = [fiche.nom, fiche.quartier, fiche.telephone, fiche.whatsapp, fiche.gerant, fiche.commercial, fiche.repere]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return blob.includes(query);
+      });
+      emptyState.hidden = visible.length > 0;
+      listEl.innerHTML = visible.map((fiche) => `
+        <button class="fiche-card" type="button" data-id="${escapeHtml(fiche.id)}">
+          <strong>${escapeHtml(fiche.nom || "Sans nom")}</strong>
+          <span>${escapeHtml(fiche.quartier || "Quartier non renseigné")} · ${escapeHtml(fiche.telephone || "sans téléphone")}</span>
+          <span>Visite du ${escapeHtml(fiche.dateVisite || "—")} · ${escapeHtml(fiche.commercial || "commercial non renseigné")}</span>
+        </button>
+      `).join("");
+    }
+
+    async function copyText(text, success) {
+      try {
+        await navigator.clipboard.writeText(text);
+        setStatus(success);
+      } catch {
+        setStatus("Copie impossible depuis ce navigateur. Utilisez Imprimer.");
+      }
+    }
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const data = collect();
+      const list = loadAll();
+      const now = new Date().toISOString();
+      if (editingId) {
+        const index = list.findIndex((item) => item.id === editingId);
+        if (index >= 0) {
+          list[index] = { ...list[index], ...data, updatedAt: now };
+        } else {
+          editingId = crypto.randomUUID();
+          list.unshift({ ...data, id: editingId, updatedAt: now });
+        }
+      } else {
+        editingId = crypto.randomUUID();
+        list.unshift({ ...data, id: editingId, updatedAt: now });
+      }
+      saveAll(list);
+      renderList();
+      openFiche(editingId);
+      setStatus("Fiche enregistrée. Vous pouvez la consulter dans la liste.");
+    });
+
+    document.getElementById("copy").addEventListener("click", () => {
+      copyText(summary(collect()), "Résumé copié. Vous pouvez le coller dans WhatsApp.");
+    });
+
+    document.getElementById("print").addEventListener("click", () => window.print());
+
+    document.getElementById("clearDraft").addEventListener("click", () => {
+      blankForm();
+      setStatus("Saisie effacée. Les fiches déjà enregistrées sont conservées.");
+    });
+
+    document.getElementById("showList").addEventListener("click", () => {
+      renderList();
+      showMode("mode-list");
+    });
+
+    document.getElementById("showForm").addEventListener("click", () => {
+      blankForm();
+      showMode("mode-form");
+    });
+
+    search.addEventListener("input", renderList);
+    listEl.addEventListener("click", (event) => {
+      const card = event.target.closest("[data-id]");
+      if (card) openFiche(card.dataset.id);
+    });
+
+    renderList();
+    blankForm();
+  </script>
+</body>
+</html>
