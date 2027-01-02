@@ -5,6 +5,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { LegalConsentFields } from "@/components/legal-account-controls";
 import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
+import { APP_URL } from "@/lib/app-url";
 import { SecretVisibilityButton } from "@/components/secret-visibility-button";
 
 type AccountView = "login" | "signup";
@@ -351,7 +352,7 @@ export function ClientAccountAuth({
     try {
       const { error: authError } = await supabase.auth.signInWithOAuth({
         provider: "google",
-        options: { redirectTo: window.location.origin },
+        options: { redirectTo: APP_URL },
       });
       if (authError) throw authError;
     } catch (reason) {

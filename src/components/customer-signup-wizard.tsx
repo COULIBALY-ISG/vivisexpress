@@ -27,6 +27,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { LegalConsentFields } from "@/components/legal-account-controls";
 import { focusFirstInvalidField, FormFieldFeedback, FormValidationSummary, type FormValidationIssue } from "@/components/form-feedback";
 import { LEGAL_PRIVACY_VERSION, LEGAL_TERMS_VERSION } from "@/lib/legal-documents";
+import { APP_URL } from "@/lib/app-url";
 import { SecretVisibilityButton } from "@/components/secret-visibility-button";
 
 const signupPendingKey = "vivis_signup_pending";
@@ -231,7 +232,7 @@ export function CustomerSignupWizard({
     try {
       const { error: authError } = await supabase.auth.signInWithOAuth({
         provider: "google",
-        options: { redirectTo: window.location.origin },
+        options: { redirectTo: APP_URL },
       });
       if (authError) throw authError;
     } catch (reason) {
@@ -282,7 +283,7 @@ export function CustomerSignupWizard({
         email: email.trim(),
         password,
         options: {
-          emailRedirectTo: window.location.origin,
+          emailRedirectTo: APP_URL,
           data: { ...profile, legal_consent_accepted: true, legal_terms_version: LEGAL_TERMS_VERSION, legal_privacy_version: LEGAL_PRIVACY_VERSION, marketing_opt_in: marketingOptIn },
         },
       });

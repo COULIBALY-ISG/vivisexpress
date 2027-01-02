@@ -41,9 +41,10 @@ export function PublicHomeHero({ onSignup, onCodeLogin, browseRestaurants }: Pub
             <Button variant="outline" className="min-h-12 w-full justify-center sm:w-auto" onClick={onCodeLogin}>J’ai un code VIVIS</Button>
           </div>
         </div>
-        <div className="hero-burger-panel relative isolate min-h-[15rem] overflow-hidden rounded-3xl p-5 text-white shadow-sm sm:min-h-[17rem]">
+        <div className="hero-burger-panel relative isolate flex min-h-[15rem] items-center justify-center sm:min-h-[17rem]">
+          <span aria-hidden="true" className="absolute left-1/2 top-1/2 z-0 size-48 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-500/15 blur-2xl sm:size-64" />
           <RotatingFoodImage images={settings.imageUrls} />
-          {settings.imageBadge && <p className="relative z-10 inline-flex max-w-full rounded-full bg-black/65 px-3 py-1 text-xs font-extrabold uppercase tracking-[0.12em] text-white shadow-sm backdrop-blur-sm">{settings.imageBadge}</p>}
+          {settings.imageBadge && <p className="absolute left-[8%] top-[10%] z-20 inline-flex max-w-[84%] items-center rounded-full border border-white/10 bg-black/75 px-3 py-1 text-xs font-bold text-white shadow-lg backdrop-blur-md">{settings.imageBadge}</p>}
         </div>
       </div>
     </section>

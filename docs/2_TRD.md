@@ -14,7 +14,7 @@
 | Déploiement web | Nitro avec preset Vercel |
 | Notifications web | Firebase Cloud Messaging HTTP v1 |
 | Documents menu | Parsing CSV, PDF.js et Tesseract.js côté navigateur |
-| Application mobile | Capacitor Android; la configuration charge l’URL Vercel en WebView |
+| Application mobile | Capacitor Android; la configuration charge https://vivisexpress.com en WebView |
 
 Les dépendances exactes évoluent avec package-lock.json. Les versions déclarées au moment de cette analyse sont React 19.2, Vite 8.1 et TanStack Start 1.168.60.
 
@@ -31,7 +31,7 @@ Les dépendances exactes évoluent avec package-lock.json. Les versions déclar�
 - supabase/functions/external-order-webhook : réception des commandes d’API externes.
 - public/firebase-messaging-sw.js : service worker de notifications Firebase.
 - drizzle/schema.ts : fichier auto-généré laissé vide; il ne constitue pas la source active du schéma.
-- capacitor.config.ts : application Android configurée pour ouvrir https://vivisexpress.vercel.app.
+- capacitor.config.ts : application mobile configurée pour ouvrir https://vivisexpress.com.
 
 Les routes API présentes incluent /api/menu/import et /api/public/jobs/account-notifications, /api/public/jobs/driver-notifications et /api/public/jobs/unaccepted-orders. Le webhook partenaire externe est une Supabase Edge Function, distincte des routes TanStack.
 

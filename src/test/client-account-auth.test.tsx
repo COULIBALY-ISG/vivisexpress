@@ -26,6 +26,7 @@ vi.mock("@/lib/access.functions", () => ({ ensureCustomerAccount: vi.fn() }));
 vi.mock("@/integrations/supabase/client", () => ({ supabase: { auth } }));
 
 import { ClientAccountAuth } from "@/components/client-account-auth";
+import { APP_URL } from "@/lib/app-url";
 
 describe("Client account authentication", () => {
   beforeEach(() => {
@@ -302,7 +303,7 @@ describe("Client account authentication", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continuer avec Google" }));
     await waitFor(() => expect(auth.signInWithOAuth).toHaveBeenCalledWith({
       provider: "google",
-      options: { redirectTo: window.location.origin },
+      options: { redirectTo: APP_URL },
     }));
   });
 });

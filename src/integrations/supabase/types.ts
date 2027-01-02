@@ -27,6 +27,7 @@ export type Database = {
           account_phone: string | null;
           active: boolean;
           auth_user_id: string | null;
+          allowed_roles: string[];
           available: boolean;
           code: string;
           created_at: string;
@@ -60,6 +61,8 @@ export type Database = {
           driver_vehicle_type: string | null;
           driver_vehicle_color: string | null;
           name: string;
+          linked_driver_code: string | null;
+          linked_restaurant_code: string | null;
           postal_address: string | null;
           restaurant_id: string | null;
           business_category: string | null;
@@ -74,6 +77,7 @@ export type Database = {
           account_phone?: string | null;
           active?: boolean;
           auth_user_id?: string | null;
+          allowed_roles?: string[];
           available?: boolean;
           code: string;
           created_at?: string;
@@ -107,6 +111,8 @@ export type Database = {
           driver_vehicle_type?: string | null;
           driver_vehicle_color?: string | null;
           name: string;
+          linked_driver_code?: string | null;
+          linked_restaurant_code?: string | null;
           postal_address?: string | null;
           restaurant_id?: string | null;
           business_category?: string | null;
@@ -120,6 +126,7 @@ export type Database = {
           account_phone?: string | null;
           active?: boolean;
           auth_user_id?: string | null;
+          allowed_roles?: string[];
           available?: boolean;
           code?: string;
           created_at?: string;
@@ -153,6 +160,8 @@ export type Database = {
           driver_vehicle_type?: string | null;
           driver_vehicle_color?: string | null;
           name?: string;
+          linked_driver_code?: string | null;
+          linked_restaurant_code?: string | null;
           postal_address?: string | null;
           restaurant_id?: string | null;
           business_category?: string | null;

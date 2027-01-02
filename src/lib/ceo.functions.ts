@@ -14,6 +14,8 @@ const ceoProfileSchema = z.object({
 });
 const prospectStatusSchema = z.enum(["a_demarcher", "visite_demo", "reflexion", "valide", "converti"]);
 const prospectPipelineStatusSchema = z.enum(["a_demarcher", "visite_demo", "reflexion", "valide"]);
+const ceoDriverCodeSchema = z.string().trim().min(1).max(64).nullable();
+const ceoRestaurantCodeSchema = z.string().trim().min(1).max(64).nullable();
 
 const ceoProfilePhotoSchema = z.object({
   base64: z.string().min(1).max(1_000_000),
@@ -24,7 +26,7 @@ async function requireCeo() {
   const { identifyAppSession } = await import("@/lib/auth-session.server");
   const identity = await identifyAppSession();
   if (identity.role !== "ceo") throw new Error("Accès réservé à l’Espace CEO.");
-  return { db: identity.db as any, code: identity.code, name: identity.name };
+  return { db: identity.db as any, code: identity.code, name: identity.name, adminMfaVerified: identity.adminMfaVerified };
 }
 
 async function allRows(queryFactory: (from: number, to: number) => any) {
@@ -44,6 +46,11 @@ async function signedCeoPhotoUrl(db: any, path: string | null) {
   return data.signedUrl as string;
 }
 
+function normalizedLinkPhone(value: unknown) {
+  const digits = typeof value === "string" ? value.replace(/\D/g, "").replace(/^00/, "") : "";
+  return digits.startsWith("225") ? digits.slice(3) : digits;
+}
+
 function abidjanDayStart() {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Abidjan", year: "numeric", month: "2-digit", day: "2-digit",
@@ -60,7 +67,7 @@ export const getCeoWorkspaceData = createServerFn({ method: "POST" })
     const activeStatuses = ["nouvelle", "restaurant_recue", "acceptee", "en_preparation", "prete", "ready_for_pickup", "chauffeur_assigne", "retiree", "en_livraison"];
     const [orders, paidOrders, codes, restaurants, invoices, settlements, payouts, prospects, expenses, notes, interactions] = await Promise.all([
       allRows((from, to) => db.from("orders").select(
-        "id,ref,kind,type_commande,client_code,client_name,created_at,accepted_at,admin_assigned_at,heure_acceptation,delivered_at,restaurant_delivered_at,status,statut_preparation,motif_annulation,restaurant_id,driver_code,driver_name,goods,fee,commission_vivis,delivery_driver_amount,delivery_vivis_amount,paiement_statut,paid_at,archived_at,delivery_quartier,address",
+        "id,ref,kind,type_commande,client_code,client_name,created_at,accepted_at,admin_assigned_at,heure_acceptation,delivered_at,restaurant_delivered_at,status,statut_preparation,motif_annulation,restaurant_id,driver_code,driver_name,goods,fee,commission_vivis,delivery_driver_amount,delivery_vivis_amount,paiement_statut,paid_at,archived_at,delivery_quartier,address,gps_tracking_enabled",
       ).or(`status.in.(${activeStatuses.join(",")}),created_at.gte.${recentStart}`)
         .order("created_at", { ascending: false }).range(from, to)),
       data.includeHistory ? allRows((from, to) => db.from("orders").select(
@@ -129,9 +136,9 @@ export const getCeoWorkspaceData = createServerFn({ method: "POST" })
 export const getCeoProfile = createServerFn({ method: "POST" })
   .inputValidator((value) => z.object({}).parse(value))
   .handler(async () => {
-    const { db, code } = await requireCeo();
+    const { db, code, adminMfaVerified } = await requireCeo();
     const { data: profile, error } = await db.from("access_codes")
-      .select("code,role,name,account_email,account_phone,postal_address,ceo_profile_photo_path")
+      .select("code,role,name,account_email,account_phone,postal_address,ceo_profile_photo_path,allowed_roles,linked_driver_code,linked_restaurant_code")
       .eq("code", code).eq("role", "ceo").eq("active", true).maybeSingle();
     if (error || !profile) {
       if (error?.message?.includes("ceo_profile_photo_path")) {
@@ -139,6 +146,29 @@ export const getCeoProfile = createServerFn({ method: "POST" })
       }
       throw new Error("Impossible de charger votre profil CEO.");
     }
+    const drivers = await allRows((from, to) => db.from("access_codes")
+      .select("code,name,driver_legal_name,account_phone,driver_phone")
+      .eq("role", "livreur").eq("active", true).order("name").range(from, to));
+    const ceoPhone = normalizedLinkPhone(profile.account_phone);
+    const driverCandidates = ceoPhone
+      ? drivers.filter((driver: any) => [driver.driver_phone, driver.account_phone].some((phone) => normalizedLinkPhone(phone) === ceoPhone))
+        .map((driver: any) => ({ code: driver.code, name: driver.driver_legal_name || driver.name }))
+      : [];
+    const restaurants = await allRows((from, to) => db.from("access_codes")
+      .select("code,name,manager_name,account_phone,restaurant_id")
+      .eq("role", "restaurateur").eq("active", true).order("name").range(from, to));
+    const restaurantCandidates = adminMfaVerified
+      ? restaurants.map((restaurant: any) => ({ code: restaurant.code, name: restaurant.manager_name || restaurant.name }))
+      : ceoPhone
+        ? restaurants.filter((restaurant: any) => normalizedLinkPhone(restaurant.account_phone) === ceoPhone)
+          .map((restaurant: any) => ({ code: restaurant.code, name: restaurant.manager_name || restaurant.name }))
+        : [];
+    let linkedDriverName: string | null = null;
+    if (profile.linked_driver_code) {
+      const linked = drivers.find((driver: any) => driver.code === profile.linked_driver_code);
+      linkedDriverName = linked?.driver_legal_name || linked?.name || null;
+    }
+    const linkedRestaurant = restaurants.find((restaurant: any) => restaurant.code === profile.linked_restaurant_code);
     return {
       code: profile.code,
       name: profile.name,
@@ -146,6 +176,109 @@ export const getCeoProfile = createServerFn({ method: "POST" })
       phone: profile.account_phone ?? "",
       postalAddress: profile.postal_address ?? "",
       photoUrl: await signedCeoPhotoUrl(db, profile.ceo_profile_photo_path),
+      allowedRoles: Array.isArray(profile.allowed_roles) ? profile.allowed_roles : ["ceo"],
+      linkedDriverCode: profile.linked_driver_code as string | null,
+      linkedDriverName,
+      driverCandidates,
+      linkedRestaurantCode: profile.linked_restaurant_code as string | null,
+      linkedRestaurantName: linkedRestaurant?.manager_name || linkedRestaurant?.name || null,
+      restaurantCandidates,
+    };
+  });
+
+export const linkCeoDriverProfile = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ driverCode: ceoDriverCodeSchema }).parse(value))
+  .handler(async ({ data }) => {
+    const { db, code } = await requireCeo();
+    const { data: ceo, error: ceoError } = await db.from("access_codes")
+      .select("account_phone,allowed_roles,linked_restaurant_code")
+      .eq("code", code).eq("role", "ceo").eq("active", true).maybeSingle();
+    if (ceoError || !ceo) throw new Error("Impossible de vérifier votre profil CEO.");
+    const roles = new Set<string>(Array.isArray(ceo.allowed_roles) ? ceo.allowed_roles : ["ceo"]);
+    if (!data.driverCode) {
+      roles.delete("driver");
+      const { data: updated, error } = await db.from("access_codes")
+        .update({ linked_driver_code: null, allowed_roles: [...roles] })
+        .eq("code", code).eq("role", "ceo").eq("active", true)
+        .select("code")
+        .maybeSingle();
+      if (error || !updated) throw new Error("Impossible de retirer la fiche livreur associée.");
+      return { linkedDriverCode: null, allowedRoles: [...roles] };
+    }
+
+    const ceoPhone = normalizedLinkPhone(ceo.account_phone);
+    if (!ceoPhone) throw new Error("Enregistrez d’abord le téléphone de votre profil CEO.");
+
+    const { data: driver, error: driverError } = await db.from("access_codes")
+      .select("code,name,active,role,account_phone,driver_phone")
+      .eq("code", data.driverCode).eq("role", "livreur").eq("active", true).maybeSingle();
+    if (driverError || !driver) throw new Error("Cette fiche livreur est introuvable ou inactive.");
+    if (![driver.driver_phone, driver.account_phone].some((phone) => normalizedLinkPhone(phone) === ceoPhone)) {
+      throw new Error("Le téléphone de cette fiche ne correspond pas à votre profil CEO.");
+    }
+
+    const { data: existingLink, error: linkError } = await db.from("access_codes")
+      .select("code").eq("role", "ceo").eq("linked_driver_code", driver.code).neq("code", code).maybeSingle();
+    if (linkError) throw new Error("Impossible de vérifier la fiche livreur associée.");
+    if (existingLink) throw new Error("Cette fiche livreur est déjà associée à un autre compte CEO.");
+
+    roles.add("ceo");
+    roles.add("driver");
+    const { data: updated, error } = await db.from("access_codes")
+      .update({ linked_driver_code: driver.code, allowed_roles: [...roles] })
+      .eq("code", code).eq("role", "ceo").eq("active", true)
+      .select("code")
+      .maybeSingle();
+    if (error || !updated) throw new Error("Impossible d’associer cette fiche livreur.");
+    return { linkedDriverCode: driver.code, linkedDriverName: driver.name, allowedRoles: [...roles] };
+  });
+
+export const linkCeoRestaurantProfile = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ restaurantCode: ceoRestaurantCodeSchema }).parse(value))
+  .handler(async ({ data }) => {
+    const { db, code, adminMfaVerified } = await requireCeo();
+    const { data: ceo, error: ceoError } = await db.from("access_codes")
+      .select("account_phone,allowed_roles,linked_driver_code")
+      .eq("code", code).eq("role", "ceo").eq("active", true).maybeSingle();
+    if (ceoError || !ceo) throw new Error("Impossible de vérifier votre profil CEO.");
+    const roles = new Set<string>(Array.isArray(ceo.allowed_roles) ? ceo.allowed_roles : ["ceo"]);
+    if (!data.restaurantCode) {
+      roles.delete("restaurant");
+      const { data: updated, error } = await db.from("access_codes")
+        .update({ linked_restaurant_code: null, allowed_roles: [...roles] })
+        .eq("code", code).eq("role", "ceo").eq("active", true)
+        .select("code").maybeSingle();
+      if (error || !updated) throw new Error("Impossible de retirer la fiche commerce associée.");
+      return { linkedRestaurantCode: null, allowedRoles: [...roles] };
+    }
+
+    const ceoPhone = normalizedLinkPhone(ceo.account_phone);
+    if (!ceoPhone && !adminMfaVerified) throw new Error("Enregistrez d’abord le téléphone de votre profil CEO.");
+    const { data: restaurant, error: restaurantError } = await db.from("access_codes")
+      .select("code,name,manager_name,active,role,account_phone,restaurant_id")
+      .eq("code", data.restaurantCode).eq("role", "restaurateur").eq("active", true).maybeSingle();
+    if (restaurantError || !restaurant?.restaurant_id) throw new Error("Cette fiche commerce est introuvable ou inactive.");
+    const phoneMatches = Boolean(ceoPhone) && normalizedLinkPhone(restaurant.account_phone) === ceoPhone;
+    if (!phoneMatches && !adminMfaVerified) {
+      throw new Error("Le téléphone de cette fiche ne correspond pas à votre profil CEO.");
+    }
+
+    const { data: existingLink, error: linkError } = await db.from("access_codes")
+      .select("code").eq("role", "ceo").eq("linked_restaurant_code", restaurant.code).neq("code", code).maybeSingle();
+    if (linkError) throw new Error("Impossible de vérifier la fiche commerce associée.");
+    if (existingLink) throw new Error("Cette fiche commerce est déjà associée à un autre compte CEO.");
+
+    roles.add("ceo");
+    roles.add("restaurant");
+    const { data: updated, error } = await db.from("access_codes")
+      .update({ linked_restaurant_code: restaurant.code, allowed_roles: [...roles] })
+      .eq("code", code).eq("role", "ceo").eq("active", true)
+      .select("code").maybeSingle();
+    if (error || !updated) throw new Error("Impossible d’associer cette fiche commerce.");
+    return {
+      linkedRestaurantCode: restaurant.code,
+      linkedRestaurantName: restaurant.manager_name || restaurant.name,
+      allowedRoles: [...roles],
     };
   });
 

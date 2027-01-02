@@ -11,6 +11,21 @@ async function identify(code: string) {
   return identifyAppSession(code.toUpperCase());
 }
 
+async function identifyDriverGpsActor(code: string) {
+  const { getCurrentAppIdentity } = await import("@/lib/auth-session.server");
+  const identity = await getCurrentAppIdentity();
+  const requestedCode = code.toUpperCase();
+  if (identity.role === "admin" && identity.baseRole !== "ceo") return { identity, driverCode: null };
+  if (identity.role === "livreur" && identity.code === requestedCode) {
+    return { identity, driverCode: identity.code };
+  }
+  if (identity.baseRole === "ceo" && identity.allowedRoles.includes("driver")
+    && identity.linkedDriverCode === requestedCode) {
+    return { identity, driverCode: requestedCode };
+  }
+  throw new Error("Réservé au livreur associé à cette course");
+}
+
 const locationInput = z.object({
   code: codeSchema,
   address: z.string().trim().max(200).default(""),
@@ -64,12 +79,12 @@ export const setOrderGpsTracking = createServerFn({ method: "POST" })
     enabled: z.boolean(),
   }).parse(value))
   .handler(async ({ data }) => {
-    const me = await identify(data.code);
-    if (me.role !== "admin" && me.role !== "livreur") {
+    const { identity: me, driverCode } = await identifyDriverGpsActor(data.code);
+    if (me.role !== "admin" && !driverCode) {
       throw new Error("Le suivi GPS est réservé aux livreurs et à l'administrateur");
     }
     let query = me.db.from("orders").select("id,driver_code,status").eq("id", data.orderId);
-    if (me.role === "livreur") query = query.eq("driver_code", me.code);
+    if (driverCode) query = query.eq("driver_code", driverCode);
     const { data: order, error: readError } = await query.maybeSingle();
     if (readError || !order) throw new Error("Commande introuvable pour ce compte");
     if (data.enabled && (!order.driver_code || !activeDeliveryStatuses.includes(order.status))) {
@@ -85,7 +100,7 @@ export const setOrderGpsTracking = createServerFn({ method: "POST" })
             driver_location_updated_at: null,
           })
       .eq("id", data.orderId);
-    if (me.role === "livreur") update = update.eq("driver_code", me.code);
+    if (driverCode) update = update.eq("driver_code", driverCode);
     if (data.enabled) update = update.in("status", activeDeliveryStatuses).not("driver_code", "is", null);
     const { data: updated, error } = await update
       .select("gps_tracking_enabled")
@@ -102,10 +117,10 @@ export const updateDriverOrderLocation = createServerFn({ method: "POST" })
     lng: z.number().min(-180).max(180),
   }).parse(value))
   .handler(async ({ data }) => {
-    const me = await identify(data.code);
-    if (me.role !== "livreur") throw new Error("Réservé aux livreurs");
+    const { identity: me, driverCode } = await identifyDriverGpsActor(data.code);
+    if (!driverCode) throw new Error("Réservé aux livreurs");
     const { data: recorded, error } = await me.db.rpc("record_driver_order_location", {
-      _driver_code: me.code,
+      _driver_code: driverCode,
       _order_id: data.orderId,
       _lat: data.lat,
       _lng: data.lng,

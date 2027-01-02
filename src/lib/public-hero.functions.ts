@@ -43,7 +43,7 @@ export const DEFAULT_PUBLIC_HERO_SETTINGS: PublicHeroSettings = {
   availabilityText: "Service tout-en-un disponible 7 jours sur 7, jusqu’à 23 h.",
   primaryCtaLabel: "Découvrir les restaurants",
   secondaryCtaLabel: "Créer mon compte",
-  imageBadge: "Pause gourmande",
+  imageBadge: "PAUSE MIAM !",
   imageUrls: ["/burger.jpeg", "/tacos-crispy.jpeg", "/poulet-pane.jpeg", "/steak-cuit.jpeg"],
 };
 

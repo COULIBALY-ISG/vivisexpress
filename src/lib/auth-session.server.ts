@@ -9,7 +9,9 @@ import {
 } from "@tanstack/react-start/server";
 
 export const APP_SESSION_COOKIE = "vivis_session";
-export const APP_SESSION_TTL_SECONDS = 2 * 60 * 60;
+export const APP_SESSION_TTL_SECONDS = 10 * 365 * 24 * 60 * 60;
+const APP_SESSION_COOKIE_TTL_SECONDS = 400 * 24 * 60 * 60;
+const APP_SESSION_REFRESH_THRESHOLD_SECONDS = 365 * 24 * 60 * 60;
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_SUFFIX_LENGTH = 20;
@@ -22,6 +24,12 @@ export type AppIdentity = {
   code: string;
   restaurantId: string | null;
   available: boolean;
+  baseRole: string;
+  allowedRoles: string[];
+  activeView: "ceo" | "driver" | "admin" | "restaurant" | null;
+  adminMfaVerified: boolean;
+  linkedDriverCode: string | null;
+  linkedRestaurantCode: string | null;
 };
 
 function serverSecret() {
@@ -293,7 +301,7 @@ export async function verifyAccessCode(code: string) {
     const stored = Buffer.from(credential.code_hash, "hex");
     if (expected.length !== stored.length || !timingSafeEqual(expected, stored)) continue;
     const { data: account, error: accountError } = await db.from("access_codes")
-      .select("code,role,name,active,restaurant_id,available")
+      .select("code,role,name,active,restaurant_id,available,allowed_roles,linked_driver_code,linked_restaurant_code")
       .eq("code", credential.account_code)
       .eq("active", true)
       .maybeSingle();
@@ -309,6 +317,11 @@ export async function verifyAccessCode(code: string) {
       name: account.name,
       restaurantId: account.restaurant_id as string | null,
       available: account.available ?? false,
+      allowedRoles: Array.isArray(account.allowed_roles) && account.allowed_roles.length
+        ? account.allowed_roles as string[]
+        : [account.role === "livreur" ? "driver" : account.role],
+      linkedDriverCode: account.linked_driver_code as string | null,
+      linkedRestaurantCode: account.linked_restaurant_code as string | null,
     };
   }
   return null;
@@ -320,7 +333,7 @@ function setSessionCookie(token: string) {
     secure: getRequestProtocol() === "https",
     sameSite: "strict",
     path: "/",
-    maxAge: APP_SESSION_TTL_SECONDS,
+    maxAge: APP_SESSION_COOKIE_TTL_SECONDS,
   });
 }
 
@@ -337,6 +350,7 @@ export async function createAppSession(input: {
     account_code: input.accountCode ?? null,
     auth_user_id: input.authUserId ?? null,
     role: input.role,
+    active_view: input.role === "ceo" ? "ceo" : null,
     token_hash: hashSessionToken(token),
     aal: input.aal ?? "aal1",
     expires_at: new Date(Date.now() + APP_SESSION_TTL_SECONDS * 1000).toISOString(),
@@ -351,23 +365,107 @@ export async function getCurrentAppIdentity(): Promise<AppIdentity> {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const db = supabaseAdmin as any;
   const { data: session, error: sessionError } = await db.from("short_sessions")
-    .select("account_code,auth_user_id,role,aal")
+    .select("account_code,auth_user_id,verified_admin_user_id,role,aal,active_view,expires_at")
     .eq("token_hash", hashSessionToken(token))
     .eq("revoked", false)
     .gt("expires_at", new Date().toISOString())
     .maybeSingle();
   if (sessionError || !session) throw new Error("Session invalide ou expirée. Reconnectez-vous.");
+  if (Date.parse(session.expires_at) < Date.now() + APP_SESSION_REFRESH_THRESHOLD_SECONDS * 1000) {
+    const { data: extended, error: extensionError } = await db.from("short_sessions")
+      .update({ expires_at: new Date(Date.now() + APP_SESSION_TTL_SECONDS * 1000).toISOString() })
+      .eq("token_hash", hashSessionToken(token))
+      .eq("revoked", false)
+      .gt("expires_at", new Date().toISOString())
+      .select("id")
+      .maybeSingle();
+    if (extensionError || !extended) throw new Error("Impossible de prolonger la session. Reconnectez-vous.");
+  }
+  setSessionCookie(token);
   if (session.role === "admin" && session.aal !== "aal2") {
     throw new Error("Une vérification à deux facteurs est requise pour l’administration.");
   }
 
   if (session.account_code) {
     const { data: account, error } = await db.from("access_codes")
-      .select("code,role,name,active,restaurant_id,available")
+      .select("code,role,name,active,restaurant_id,available,allowed_roles,linked_driver_code,linked_restaurant_code")
       .eq("code", session.account_code)
       .eq("active", true)
       .maybeSingle();
     if (error || !account) throw new Error("Compte désactivé ou introuvable.");
+    const allowedRoles = Array.isArray(account.allowed_roles) && account.allowed_roles.length
+      ? account.allowed_roles as string[]
+      : [account.role === "livreur" ? "driver" : account.role];
+    let activeView: "ceo" | "driver" | "admin" | "restaurant" | null = account.role === "ceo" ? "ceo" : null;
+    let linkedDriverCode = account.linked_driver_code as string | null;
+    const linkedRestaurantCode = account.linked_restaurant_code as string | null;
+    const adminMfaUserId = session.verified_admin_user_id as string | null;
+    const adminMfaVerified = session.aal === "aal2" && adminMfaUserId !== null
+      && configuredAdminUserIds().has(adminMfaUserId);
+    if (account.role === "ceo" && session.active_view === "driver"
+      && allowedRoles.includes("driver") && linkedDriverCode) {
+      const { data: driver, error: driverError } = await db.from("access_codes")
+        .select("code,name,active,available,role")
+        .eq("code", linkedDriverCode).eq("role", "livreur").eq("active", true).maybeSingle();
+      if (!driverError && driver) {
+        return {
+          db,
+          role: "livreur",
+          name: driver.name,
+          code: driver.code,
+          restaurantId: null,
+          available: driver.available ?? false,
+          baseRole: "ceo",
+          allowedRoles,
+          activeView: "driver" as const,
+          adminMfaVerified,
+          linkedDriverCode,
+          linkedRestaurantCode,
+        };
+      }
+      activeView = "ceo";
+    }
+    if (account.role === "ceo" && session.active_view === "restaurant"
+      && allowedRoles.includes("restaurant") && linkedRestaurantCode) {
+      const { data: restaurantAccount, error: restaurantError } = await db.from("access_codes")
+        .select("code,role,name,active,restaurant_id")
+        .eq("code", linkedRestaurantCode).eq("role", "restaurateur").eq("active", true).maybeSingle();
+      if (!restaurantError && restaurantAccount?.restaurant_id) {
+        return {
+          db,
+          role: "restaurateur",
+          name: restaurantAccount.name,
+          code: restaurantAccount.code,
+          restaurantId: restaurantAccount.restaurant_id,
+          available: true,
+          baseRole: "ceo",
+          allowedRoles,
+          activeView: "restaurant" as const,
+          adminMfaVerified,
+          linkedDriverCode,
+          linkedRestaurantCode,
+        };
+      }
+      activeView = "ceo";
+    }
+    if (account.role === "ceo" && session.active_view === "admin"
+      && allowedRoles.includes("admin") && adminMfaVerified) {
+      return {
+        db,
+        role: "admin",
+        name: "Administrateur",
+        code: account.code,
+        restaurantId: null,
+        available: true,
+        baseRole: "ceo",
+        allowedRoles,
+        activeView: "admin",
+        adminMfaVerified: true,
+        linkedDriverCode,
+        linkedRestaurantCode,
+      };
+    }
+    if (account.role === "ceo" && session.active_view === "admin") activeView = "ceo";
     return {
       db,
       role: account.role,
@@ -375,6 +473,12 @@ export async function getCurrentAppIdentity(): Promise<AppIdentity> {
       code: account.code,
       restaurantId: account.restaurant_id as string | null,
       available: account.available ?? false,
+      baseRole: account.role,
+      allowedRoles,
+      activeView,
+      adminMfaVerified,
+      linkedDriverCode,
+      linkedRestaurantCode,
     };
   }
 
@@ -389,7 +493,105 @@ export async function getCurrentAppIdentity(): Promise<AppIdentity> {
     code: "ADMIN",
     restaurantId: null,
     available: true,
+    baseRole: "admin",
+    allowedRoles: ["admin"],
+    activeView: "admin",
+    adminMfaVerified: true,
+    linkedDriverCode: null,
+    linkedRestaurantCode: null,
   };
+}
+
+export async function setCurrentCeoView(view: "ceo" | "driver" | "admin" | "restaurant") {
+  const token = getCookie(APP_SESSION_COOKIE);
+  if (!token || token.length > 128) throw new Error("Session expirée. Reconnectez-vous.");
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const db = supabaseAdmin as any;
+  const tokenHash = hashSessionToken(token);
+  const { data: session, error: sessionError } = await db.from("short_sessions")
+    .select("account_code,role,verified_admin_user_id,aal")
+    .eq("token_hash", tokenHash)
+    .eq("revoked", false)
+    .gt("expires_at", new Date().toISOString())
+    .maybeSingle();
+  if (sessionError || !session?.account_code || session.role !== "ceo") {
+    throw new Error("La bascule CEO est réservée à une session CEO.");
+  }
+
+  const { data: ceo, error: ceoError } = await db.from("access_codes")
+    .select("code,role,active,allowed_roles,linked_driver_code,linked_restaurant_code")
+    .eq("code", session.account_code).eq("role", "ceo").eq("active", true).maybeSingle();
+  if (ceoError || !ceo) throw new Error("Compte CEO désactivé ou introuvable.");
+  if (view === "driver") {
+    const roles = Array.isArray(ceo.allowed_roles) ? ceo.allowed_roles as string[] : [];
+    if (!roles.includes("driver") || !ceo.linked_driver_code) {
+      throw new Error("Associez une fiche livreur active à votre profil CEO avant de basculer.");
+    }
+    const { data: driver, error: driverError } = await db.from("access_codes")
+      .select("code").eq("code", ceo.linked_driver_code).eq("role", "livreur").eq("active", true).maybeSingle();
+    if (driverError || !driver) throw new Error("La fiche livreur associée n’est plus active.");
+  }
+  if (view === "restaurant") {
+    const roles = Array.isArray(ceo.allowed_roles) ? ceo.allowed_roles as string[] : [];
+    if (!roles.includes("restaurant") || !ceo.linked_restaurant_code) {
+      throw new Error("Associez une fiche de commerce active à votre profil CEO avant de basculer.");
+    }
+    const { data: restaurantAccount, error: restaurantError } = await db.from("access_codes")
+      .select("code,restaurant_id").eq("code", ceo.linked_restaurant_code)
+      .eq("role", "restaurateur").eq("active", true).maybeSingle();
+    if (restaurantError || !restaurantAccount?.restaurant_id) {
+      throw new Error("La fiche commerce associée n’est plus active.");
+    }
+  }
+  if (view === "admin") {
+    const roles = Array.isArray(ceo.allowed_roles) ? ceo.allowed_roles as string[] : [];
+    if (!roles.includes("admin") || session.aal !== "aal2" || !session.verified_admin_user_id
+      || !configuredAdminUserIds().has(session.verified_admin_user_id)) {
+      throw new Error("L’espace Admin requiert un rôle autorisé et une session vérifiée par 2FA.");
+    }
+  }
+
+  const { data: updated, error: updateError } = await db.from("short_sessions")
+    .update({ active_view: view })
+    .eq("token_hash", tokenHash)
+    .eq("account_code", ceo.code)
+    .eq("role", "ceo")
+    .eq("revoked", false)
+    .gt("expires_at", new Date().toISOString())
+    .select("id")
+    .maybeSingle();
+  if (updateError || !updated) throw new Error("Impossible de changer d’espace pour cette session.");
+  return getCurrentAppIdentity();
+}
+
+export async function attachVerifiedAdminToCurrentCeoSession(authUserId: string) {
+  const token = getCookie(APP_SESSION_COOKIE);
+  if (!token || token.length > 128 || !configuredAdminUserIds().has(authUserId)) return false;
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const db = supabaseAdmin as any;
+  const tokenHash = hashSessionToken(token);
+  const { data: session, error: sessionError } = await db.from("short_sessions")
+    .select("account_code,role")
+    .eq("token_hash", tokenHash)
+    .eq("revoked", false)
+    .gt("expires_at", new Date().toISOString())
+    .maybeSingle();
+  if (sessionError || !session?.account_code || session.role !== "ceo") return false;
+  const { data: ceo, error: ceoError } = await db.from("access_codes")
+    .select("code,role,active,allowed_roles")
+    .eq("code", session.account_code).eq("role", "ceo").eq("active", true).maybeSingle();
+  if (ceoError || !ceo || !Array.isArray(ceo.allowed_roles) || !ceo.allowed_roles.includes("admin")) return false;
+  const { data: updated, error: updateError } = await db.from("short_sessions")
+    .update({ verified_admin_user_id: authUserId, aal: "aal2", active_view: "admin" })
+    .eq("token_hash", tokenHash)
+    .eq("account_code", ceo.code)
+    .eq("role", "ceo")
+    .eq("revoked", false)
+    .gt("expires_at", new Date().toISOString())
+    .select("id")
+    .maybeSingle();
+  if (updateError || !updated) throw new Error("Impossible d’activer l’espace Admin sur cette session CEO.");
+  return true;
 }
 
 export async function identifyAppSession(expectedAccountCode?: string): Promise<AppIdentity> {

@@ -51,6 +51,11 @@ export const loginWithCode = createServerFn({ method: "POST" })
         role: account.role as (typeof ROLES)[number],
         name: account.name,
         code: account.accountCode,
+        allowedRoles: account.allowedRoles,
+        activeView: account.role === "ceo" ? "ceo" as const : account.role === "livreur" ? "driver" as const : null,
+        linkedDriverCode: account.linkedDriverCode,
+        linkedRestaurantCode: account.linkedRestaurantCode,
+        adminMfaVerified: false,
       };
     } catch (error) {
       if (sessionCreated) await revokeCurrentAppSession().catch(() => {});
@@ -64,10 +69,43 @@ export const getCurrentSession = createServerFn({ method: "POST" })
   .handler(async () => {
     const { getCurrentAppIdentity } = await import("@/lib/auth-session.server");
     const identity = await getCurrentAppIdentity();
+    let linkedRestaurantId = identity.restaurantId;
+    if (!linkedRestaurantId && identity.linkedRestaurantCode) {
+      const { data: linkedRestaurant } = await identity.db.from("access_codes")
+        .select("restaurant_id")
+        .eq("code", identity.linkedRestaurantCode)
+        .eq("role", "restaurateur")
+        .eq("active", true)
+        .maybeSingle();
+      linkedRestaurantId = linkedRestaurant?.restaurant_id ?? null;
+    }
     return {
       role: identity.role as (typeof ROLES)[number] | "admin",
       name: identity.name,
       code: identity.code,
+      allowedRoles: identity.allowedRoles,
+      activeView: identity.activeView,
+      linkedDriverCode: identity.linkedDriverCode,
+      linkedRestaurantCode: identity.linkedRestaurantCode,
+      linkedRestaurantId,
+      adminMfaVerified: identity.adminMfaVerified,
+    };
+  });
+
+export const switchCeoRoleView = createServerFn({ method: "POST" })
+  .inputValidator((value) => z.object({ view: z.enum(["ceo", "driver", "admin", "restaurant"]) }).parse(value))
+  .handler(async ({ data }) => {
+    const { setCurrentCeoView } = await import("@/lib/auth-session.server");
+    const identity = await setCurrentCeoView(data.view);
+    return {
+      role: identity.role as (typeof ROLES)[number] | "admin",
+      name: identity.name,
+      code: identity.code,
+      allowedRoles: identity.allowedRoles,
+      activeView: identity.activeView,
+      linkedDriverCode: identity.linkedDriverCode,
+      linkedRestaurantCode: identity.linkedRestaurantCode,
+      adminMfaVerified: identity.adminMfaVerified,
     };
   });
 
@@ -122,15 +160,29 @@ export const completeAdminMfaLogin = createServerFn({ method: "POST" })
     email: z.string().trim().email().max(254),
   }).parse(value))
   .handler(async ({ data }) => {
-    const { completeAdminMfaAttempt, createAppSession, revokeCurrentAppSession } = await import("@/lib/auth-session.server");
+    const { attachVerifiedAdminToCurrentCeoSession, completeAdminMfaAttempt, createAppSession, getCurrentAppIdentity, revokeCurrentAppSession } = await import("@/lib/auth-session.server");
     const authUserId = await completeAdminMfaAttempt(data.attemptId, data.email, data.accessToken);
+    if (await attachVerifiedAdminToCurrentCeoSession(authUserId)) {
+      const identity = await getCurrentAppIdentity();
+      return {
+        role: "admin" as const,
+        name: identity.name,
+        code: identity.code,
+        allowedRoles: identity.allowedRoles,
+        activeView: identity.activeView,
+        linkedDriverCode: identity.linkedDriverCode,
+        linkedRestaurantCode: identity.linkedRestaurantCode,
+        adminMfaVerified: identity.adminMfaVerified,
+      };
+    }
+    await revokeCurrentAppSession();
     try {
       await createAppSession({ authUserId, role: "admin", aal: "aal2" });
     } catch (sessionError) {
       await revokeCurrentAppSession().catch(() => {});
       throw sessionError;
     }
-    return { role: "admin" as const, name: "Administrateur", code: "ADMIN" };
+    return { role: "admin" as const, name: "Administrateur", code: "ADMIN", allowedRoles: ["admin"], activeView: "admin" as const, adminMfaVerified: true };
   });
 
 export const ensureCustomerAccount = createServerFn({ method: "POST" })

@@ -3,20 +3,22 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import {
   Activity, AlertTriangle, ArrowDownToLine, Bell, Bike, Building2, Check, CircleDollarSign,
-  Clock3, FileText, KeyRound, MapPin, MessageCircle, Plus, RefreshCw, Save, Search, Send, ShieldAlert,
+  Clock3, FileText, KeyRound, MapPin, MessageCircle, Plus, RefreshCw, Save, Search, Send, ShieldAlert, ShieldCheck,
   Store, TrendingUp, UserRound, Wallet, Volume2, VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { RoleSwitcher, type SwitchableRole } from "@/components/role-switcher";
+import { DriverGpsTracker } from "@/components/driver-gps-tracker";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DriverPayments } from "@/components/driver-payments";
 import { DriverPickupDiscipline, PickupSupervisionPanel } from "@/components/pickup-supervision";
 import { createRestaurant } from "@/lib/restaurant.functions";
 import { getWallets } from "@/lib/orders.functions";
 import { getDriverProfile } from "@/lib/driver-profiles.functions";
-import { getCurrentSession, logoutCurrentSession } from "@/lib/access.functions";
+import { getCurrentSession, logoutCurrentSession, switchCeoRoleView } from "@/lib/access.functions";
 import {
   addCeoDriverNote, createCeoDriver, createCeoExpense, createCeoProspect, getCeoWorkspaceData,
-  getCeoProfile, linkCeoProspectPartner, markCeoSettlementPaid, recordCeoContact, saveCeoProfile, saveCeoProfilePhoto, sendCeoOrderAlert,
+  getCeoProfile, linkCeoDriverProfile, linkCeoRestaurantProfile, linkCeoProspectPartner, markCeoSettlementPaid, recordCeoContact, saveCeoProfile, saveCeoProfilePhoto, sendCeoOrderAlert,
   setCeoDriverActive, updateCeoProspectStatus,
 } from "@/lib/ceo.functions";
 import { BUSINESS_CATEGORIES, businessCategoryLabel, businessSpecialtyLabel, type BusinessCategoryId } from "@/lib/business-categories";
@@ -143,6 +145,7 @@ function alertItems(orders: any[]) {
 
 export function CeoWorkspace() {
   const getSession = useServerFn(getCurrentSession);
+  const changeRoleView = useServerFn(switchCeoRoleView);
   const loadData = useServerFn(getCeoWorkspaceData);
   const signOut = useServerFn(logoutCurrentSession);
   const loadWallets = useServerFn(getWallets);
@@ -150,6 +153,8 @@ export function CeoWorkspace() {
   const loadCeoProfile = useServerFn(getCeoProfile);
   const updateCeoProfile = useServerFn(saveCeoProfile);
   const updateCeoPhoto = useServerFn(saveCeoProfilePhoto);
+  const updateDriverLink = useServerFn(linkCeoDriverProfile);
+  const updateRestaurantLink = useServerFn(linkCeoRestaurantProfile);
   const createPartner = useServerFn(createRestaurant);
   const saveProspect = useServerFn(createCeoProspect);
   const changeProspect = useServerFn(updateCeoProspectStatus);
@@ -169,6 +174,18 @@ export function CeoWorkspace() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [profilePhotoSaving, setProfilePhotoSaving] = useState(false);
   const [profileError, setProfileError] = useState("");
+  const [allowedRoles, setAllowedRoles] = useState<string[]>([]);
+  const [activeView, setActiveView] = useState<"ceo" | "driver" | "admin" | "restaurant">("ceo");
+  const [adminMfaVerified, setAdminMfaVerified] = useState(false);
+  const [linkedDriverCode, setLinkedDriverCode] = useState<string | null>(null);
+  const [linkedRestaurantCode, setLinkedRestaurantCode] = useState<string | null>(null);
+  const [selectedDriverCode, setSelectedDriverCode] = useState("");
+  const [selectedRestaurantCode, setSelectedRestaurantCode] = useState("");
+  const [driverCandidates, setDriverCandidates] = useState<Array<{ code: string; name: string }>>([]);
+  const [restaurantCandidates, setRestaurantCandidates] = useState<Array<{ code: string; name: string }>>([]);
+  const [driverLinkSaving, setDriverLinkSaving] = useState(false);
+  const [restaurantLinkSaving, setRestaurantLinkSaving] = useState(false);
+  const [roleSwitchBusy, setRoleSwitchBusy] = useState(false);
   const [walletSummary, setWalletSummary] = useState<any>(null);
   const [tab, setTab] = useState<TabId>("radar");
   const [loading, setLoading] = useState(true);
@@ -222,6 +239,12 @@ export function CeoWorkspace() {
     void getSession({ data: {} }).then((session) => {
       if (!active) return;
       if (session.role !== "ceo") { window.location.replace("/"); return; }
+      setAllowedRoles(session.allowedRoles ?? ["ceo"]);
+      setAdminMfaVerified(session.adminMfaVerified === true);
+      setActiveView(session.activeView === "driver" || session.activeView === "admin" || session.activeView === "restaurant" ? session.activeView : "ceo");
+      sessionStorage.setItem("vivis-active-view", session.activeView ?? "ceo");
+      setLinkedDriverCode(session.linkedDriverCode ?? null);
+      setLinkedRestaurantCode(session.linkedRestaurantCode ?? null);
       void refresh();
     }).catch(() => { if (active) window.location.replace("/"); });
     return () => { active = false; };
@@ -243,6 +266,13 @@ export function CeoWorkspace() {
         setProfileCode(profile.code);
         setProfileForm({ name: profile.name, email: profile.email, phone: profile.phone, postalAddress: profile.postalAddress });
         setProfilePhotoUrl(profile.photoUrl);
+        setAllowedRoles(profile.allowedRoles ?? ["ceo"]);
+        setLinkedDriverCode(profile.linkedDriverCode ?? null);
+        setSelectedDriverCode(profile.linkedDriverCode ?? "");
+        setDriverCandidates(profile.driverCandidates ?? []);
+        setLinkedRestaurantCode(profile.linkedRestaurantCode ?? null);
+        setSelectedRestaurantCode(profile.linkedRestaurantCode ?? "");
+        setRestaurantCandidates(profile.restaurantCandidates ?? []);
       })
       .catch((reason) => {
         if (active) setProfileError(reason instanceof Error ? reason.message : "Impossible de charger votre profil.");
@@ -252,6 +282,31 @@ export function CeoWorkspace() {
   }, [tab, data?.user?.code, loadCeoProfile]);
 
   const alerts = useMemo(() => alertItems(data?.orders ?? []), [data?.orders]);
+  const activeLinkedDeliveries = useMemo(() => linkedDriverCode
+    ? (data?.orders ?? []).filter((order: any) => order.driver_code === linkedDriverCode
+      && ["chauffeur_assigne", "retiree", "en_livraison"].includes(order.status)).length
+    : 0, [data?.orders, linkedDriverCode]);
+  const linkedGpsOrders = useMemo(() => linkedDriverCode
+    ? (data?.orders ?? []).filter((order: any) => order.driver_code === linkedDriverCode && order.status === "en_livraison")
+      .map((order: any) => ({
+        dbId: order.id,
+        driverCode: order.driver_code,
+        status: order.status,
+        gpsTrackingEnabled: order.gps_tracking_enabled,
+        restaurantStatus: order.restaurant_delivered_at ? "livree" : null,
+      }))
+    : [], [data?.orders, linkedDriverCode]);
+  const linkedRestaurantId = (data?.contacts ?? []).find((contact: any) => contact.code === linkedRestaurantCode)?.restaurantId as string | undefined;
+  const pendingRestaurantOrders = linkedRestaurantId
+    ? (data?.orders ?? []).filter((order: any) => order.restaurant_id === linkedRestaurantId
+      && (order.status === "restaurant_recue" || order.statut_preparation === "recue")).length
+    : 0;
+  useEffect(() => {
+    const message = sessionStorage.getItem("vivis-role-switch-toast");
+    if (!message) return;
+    sessionStorage.removeItem("vivis-role-switch-toast");
+    toast.success(message);
+  }, []);
   useEffect(() => {
     const key = alerts.map((item) => `${item.order.id}:${item.type}`).join("|");
     if (soundOn && key && (key !== lastAlertKeys.current || !soundWasOn.current)) playAlarmTone();
@@ -405,6 +460,16 @@ export function CeoWorkspace() {
       setProfileCode(saved.code);
       setProfileForm({ name: saved.name, email: saved.email, phone: saved.phone, postalAddress: saved.postalAddress });
       setProfilePhotoUrl(saved.photoUrl);
+      const refreshedProfile = await loadCeoProfile({ data: {} }).catch(() => null);
+      if (refreshedProfile) {
+        setDriverCandidates(refreshedProfile.driverCandidates ?? []);
+        setSelectedDriverCode(refreshedProfile.linkedDriverCode ?? "");
+        setLinkedDriverCode(refreshedProfile.linkedDriverCode ?? null);
+        setRestaurantCandidates(refreshedProfile.restaurantCandidates ?? []);
+        setSelectedRestaurantCode(refreshedProfile.linkedRestaurantCode ?? "");
+        setLinkedRestaurantCode(refreshedProfile.linkedRestaurantCode ?? null);
+        setAllowedRoles(refreshedProfile.allowedRoles ?? ["ceo"]);
+      }
       setData((current: any) => current ? { ...current, user: { ...current.user, name: saved.name } } : current);
       toast.success("Profil enregistré.");
     } catch (reason) {
@@ -431,6 +496,40 @@ export function CeoWorkspace() {
     try { const result = await sendOrderAlert({ data: { orderId: order.id } }); toast.success("Alerte urgente transmise", { description: `${result.notified} appareil(s) notifié(s).` }); }
     catch (reason) { toast.error(reason instanceof Error ? reason.message : "Notification urgente impossible."); }
   };
+  const switchView = async (view: SwitchableRole) => {
+    setRoleSwitchBusy(true);
+    try {
+      await changeRoleView({ data: { view } });
+      sessionStorage.setItem("vivis-active-view", view);
+      sessionStorage.setItem("vivis-role-switch-toast", view === "driver" ? "Basculé en Mode Livreur" : view === "admin" ? "Passé en Espace Admin" : view === "restaurant" ? "Passé en Espace Restaurant" : "Retour sur l’Espace CEO");
+      window.location.assign(view === "ceo" ? "/ceo-workspace" : "/");
+    } catch (reason) {
+      setRoleSwitchBusy(false);
+      toast.error(reason instanceof Error ? reason.message : "Changement d’espace impossible.");
+    }
+  };
+  const saveDriverLink = async () => {
+    setDriverLinkSaving(true);
+    try {
+      const result = await updateDriverLink({ data: { driverCode: selectedDriverCode || null } });
+      setLinkedDriverCode(result.linkedDriverCode);
+      setAllowedRoles(result.allowedRoles);
+      toast.success(result.linkedDriverCode ? "Fiche livreur associée." : "Fiche livreur dissociée.");
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "Association du livreur impossible.");
+    } finally { setDriverLinkSaving(false); }
+  };
+  const saveRestaurantLink = async () => {
+    setRestaurantLinkSaving(true);
+    try {
+      const result = await updateRestaurantLink({ data: { restaurantCode: selectedRestaurantCode || null } });
+      setLinkedRestaurantCode(result.linkedRestaurantCode);
+      setAllowedRoles(result.allowedRoles);
+      toast.success(result.linkedRestaurantCode ? "Fiche commerce associée." : "Fiche commerce dissociée.");
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : "Association du commerce impossible.");
+    } finally { setRestaurantLinkSaving(false); }
+  };
   const changeStatus = async (prospect: any, status: string) => {
     try { await changeProspect({ data: { id: prospect.id, status: status as "a_demarcher" | "visite_demo" | "reflexion" | "valide" | "converti" } }); await refresh(true); }
     catch (reason) { toast.error(reason instanceof Error ? reason.message : "Statut non modifié."); }
@@ -443,6 +542,7 @@ export function CeoWorkspace() {
   if (loading && !data) return <main className="grid min-h-screen place-items-center bg-[#fff8f3] px-5"><div className="text-center"><RefreshCw className="mx-auto size-7 animate-spin text-[#bd6346]" /><p className="mt-3 text-sm font-semibold text-[#6f5a50]">Ouverture de l’espace CEO…</p></div></main>;
   return (
     <main className="min-h-screen bg-[#fff8f3] text-[#342924]">
+      {linkedDriverCode && <DriverGpsTracker code={linkedDriverCode} orders={linkedGpsOrders} />}
       <header className="bg-[#b95e41] text-white shadow-[0_8px_24px_-16px_rgba(100,35,15,.7)]">
         <div className="mx-auto flex max-w-[1480px] flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-7 lg:px-10">
           <div className="flex min-w-0 items-center gap-3">
@@ -451,6 +551,14 @@ export function CeoWorkspace() {
           </div>
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 px-3 py-2 text-xs font-bold"><span className="relative flex size-2"><span className="absolute inline-flex size-full animate-ping rounded-full bg-emerald-200 opacity-75" /><span className="relative inline-flex size-2 rounded-full bg-emerald-200" /></span>Korhogo Live</span>
+            <RoleSwitcher
+              activeView={activeView}
+              allowedRoles={allowedRoles.filter((role) => role !== "admin" || adminMfaVerified)}
+              onChange={(view) => void switchView(view)}
+              disabled={roleSwitchBusy}
+              activeDeliveryCount={activeLinkedDeliveries}
+              restaurantBadgeCount={pendingRestaurantOrders}
+            />
             <button type="button" onClick={() => setSoundOn((value) => !value)} aria-label={soundOn ? "Désactiver l’alarme sonore" : "Activer l’alarme sonore"} className="grid size-10 place-items-center rounded-full border border-white/20 transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">{soundOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />}</button>
             <button type="button" onClick={() => setTab("radar")} aria-label={`${alerts.length} alerte(s), ouvrir le radar`} className="relative grid size-10 place-items-center rounded-full border border-white/20 transition hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Bell className="size-4" />{alerts.length > 0 && <span className="absolute -right-1 -top-1 grid min-w-5 place-items-center rounded-full bg-[#4c261d] px-1 text-[10px] font-bold">{alerts.length}</span>}</button>
             <button type="button" onClick={async () => { await signOut({ data: {} }); window.location.replace("/"); }} className="ml-1 inline-flex rounded-full border border-white/30 px-3 py-2 text-xs font-semibold transition hover:bg-white/10">Déconnexion</button>
@@ -562,6 +670,57 @@ export function CeoWorkspace() {
                   <Button type="submit" disabled={profileSaving || profileLoading} className="bg-[#b95e41] hover:bg-[#a84e33]"><Save className="mr-2 size-4" />{profileSaving ? "Enregistrement…" : "Enregistrer le profil"}</Button>
                 </div>
               </form>
+
+              <section className={`${cardClass} space-y-3`} aria-labelledby="ceo-driver-link-heading">
+                <div>
+                  <h3 id="ceo-driver-link-heading" className="font-display font-extrabold">Accès à l’espace livreur</h3>
+                  <p className="mt-1 text-xs text-[#856d61]">Associez une fiche active dont le téléphone correspond à celui de votre profil CEO. La session gardera la course et le portefeuille de cette fiche.</p>
+                </div>
+                <Field label="Fiche livreur">
+                  <select value={selectedDriverCode} onChange={(event) => setSelectedDriverCode(event.target.value)} className={fieldClass}>
+                    <option value="">Aucune fiche associée</option>
+                    {driverCandidates.map((driver) => <option key={driver.code} value={driver.code}>{driver.name} · {driver.code}</option>)}
+                    {linkedDriverCode && !driverCandidates.some((driver) => driver.code === linkedDriverCode) && <option value={linkedDriverCode}>{linkedDriverCode} · fiche actuelle</option>}
+                  </select>
+                </Field>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-[11px] text-[#8a7267]">{linkedDriverCode ? `Fiche liée : ${linkedDriverCode}` : "Aucune fiche livreur n’est liée."}</p>
+                  <Button type="button" disabled={driverLinkSaving || profileLoading || selectedDriverCode === (linkedDriverCode ?? "")} onClick={() => void saveDriverLink()} className="bg-[#b95e41] hover:bg-[#a84e33]">
+                    <Bike className="mr-2 size-4" />{driverLinkSaving ? "Association…" : "Enregistrer la fiche"}
+                  </Button>
+                </div>
+              </section>
+
+              <section className={`${cardClass} space-y-3`} aria-labelledby="ceo-restaurant-link-heading">
+                <div>
+                  <h3 id="ceo-restaurant-link-heading" className="font-display font-extrabold">Accès à l’espace Restaurant</h3>
+                  <p className="mt-1 text-xs text-[#856d61]">Associez la fiche active du commerce dont le téléphone correspond à celui de votre profil CEO.</p>
+                </div>
+                <Field label="Fiche commerce">
+                  <select value={selectedRestaurantCode} onChange={(event) => setSelectedRestaurantCode(event.target.value)} className={fieldClass}>
+                    <option value="">Aucune fiche associée</option>
+                    {restaurantCandidates.map((restaurant) => <option key={restaurant.code} value={restaurant.code}>{restaurant.name} · {restaurant.code}</option>)}
+                    {linkedRestaurantCode && !restaurantCandidates.some((restaurant) => restaurant.code === linkedRestaurantCode) && <option value={linkedRestaurantCode}>{linkedRestaurantCode} · fiche actuelle</option>}
+                  </select>
+                </Field>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-[11px] text-[#8a7267]">{linkedRestaurantCode ? `Fiche liée : ${linkedRestaurantCode}` : "Aucune fiche commerce n’est liée."}</p>
+                  <Button type="button" disabled={restaurantLinkSaving || profileLoading || selectedRestaurantCode === (linkedRestaurantCode ?? "")} onClick={() => void saveRestaurantLink()} className="bg-[#b95e41] hover:bg-[#a84e33]">
+                    <Store className="mr-2 size-4" />{restaurantLinkSaving ? "Association…" : "Enregistrer la fiche"}
+                  </Button>
+                </div>
+              </section>
+              {allowedRoles.includes("admin") && !adminMfaVerified && (
+                <section className={`${cardClass} flex flex-wrap items-center justify-between gap-3`} aria-labelledby="ceo-admin-mfa-heading">
+                  <div>
+                    <h3 id="ceo-admin-mfa-heading" className="font-display font-extrabold">Activer l’accès Admin</h3>
+                    <p className="mt-1 text-xs text-[#856d61]">Validez votre session administrateur par 2FA pour afficher cet espace dans le sélecteur.</p>
+                  </div>
+                  <Button type="button" onClick={() => window.location.assign("/?admin=login")} className="bg-[#b95e41] hover:bg-[#a84e33]">
+                    <ShieldCheck className="mr-2 size-4" />Vérifier par 2FA
+                  </Button>
+                </section>
+              )}
             </div>
           )}
         </section>}

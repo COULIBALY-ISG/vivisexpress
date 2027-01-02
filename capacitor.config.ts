@@ -8,7 +8,7 @@ const config: CapacitorConfig = {
   // load the deployed app so server-backed flows keep working in the WebView.
   webDir: '.output/public',
   server: {
-    url: 'https://vivisexpress.vercel.app',
+    url: 'https://vivisexpress.com',
     cleartext: false,
   },
 };

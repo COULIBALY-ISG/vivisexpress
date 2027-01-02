@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { createFileRoute } from "@tanstack/react-router";
+import { APP_URL } from "@/lib/app-url";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { useServerFn } from "@tanstack/react-start";
@@ -41,7 +42,6 @@ import {
   getCustomerDeliveryLocation,
   saveCustomerDeliveryLocation,
   setOrderGpsTracking,
-  updateDriverOrderLocation,
 } from "@/lib/location.functions";
 import {
   createCode,
@@ -55,6 +55,7 @@ import {
   listCodes,
   loginWithCode,
   logoutCurrentSession,
+  switchCeoRoleView,
   regenerateAllAccessCodes,
   regenerateAccessCode,
   revealAccessCode,
@@ -69,6 +70,8 @@ import {
   type DriverProfile,
 } from "@/lib/driver-profiles.functions";
 import { Button } from "@/components/ui/button";
+import { RoleSwitcher, type SwitchableRole } from "@/components/role-switcher";
+import { DriverGpsTracker } from "@/components/driver-gps-tracker";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
@@ -206,6 +209,12 @@ type AppUser = {
   role: Role;
   name: string;
   code: string;
+  allowedRoles?: string[];
+  activeView?: "ceo" | "driver" | "admin" | "restaurant" | null;
+  adminMfaVerified?: boolean;
+  linkedDriverCode?: string | null;
+  linkedRestaurantCode?: string | null;
+  linkedRestaurantId?: string | null;
   accountAuthenticated?: true;
   loginType?: SavedConnectionType;
   loginIdentifier?: string;
@@ -320,9 +329,19 @@ function App() {
   const resolveAccount = useServerFn(ensureCustomerAccount);
 
   useEffect(() => {
+    if (!user) return;
+    if (user.activeView) sessionStorage.setItem("vivis-active-view", user.activeView);
+    const message = sessionStorage.getItem("vivis-role-switch-toast");
+    if (!message) return;
+    sessionStorage.removeItem("vivis-role-switch-toast");
+    toast.success(message);
+  }, [user?.role, user?.activeView]);
+
+  useEffect(() => {
     let active = true;
     let splashTimer: number | undefined;
     let recoveryLinkActive = sessionStorage.getItem("vivis_admin_password_recovery") === "true";
+    const adminLoginRequested = new URLSearchParams(window.location.search).get("admin") === "login";
     const splashStartedAt = performance.now();
     if (new URLSearchParams(window.location.search).get("admin") === "login") {
       setLoginStartMode("admin");
@@ -396,11 +415,11 @@ function App() {
           try {
             const session = await currentSession({ data: {} });
             await supabase.auth.signOut().catch(() => {});
-            if (session.role === "ceo") {
+            if (session.role === "ceo" && !adminLoginRequested) {
               window.location.replace("/ceo-workspace");
               return;
             }
-            if (active) setUser({ role: session.role, name: session.name, code: session.code });
+            if (active) setUser({ role: session.role, name: session.name, code: session.code, allowedRoles: session.allowedRoles, activeView: session.activeView, adminMfaVerified: session.adminMfaVerified, linkedDriverCode: session.linkedDriverCode, linkedRestaurantCode: session.linkedRestaurantCode, linkedRestaurantId: session.linkedRestaurantId });
           } catch { throw accountError; }
         }
         return;
@@ -408,11 +427,11 @@ function App() {
       localStorage.removeItem("vivis_code");
       try {
         const session = await currentSession({ data: {} });
-        if (session.role === "ceo") {
+        if (session.role === "ceo" && !adminLoginRequested) {
           window.location.replace("/ceo-workspace");
           return;
         }
-        if (active) setUser({ role: session.role, name: session.name, code: session.code });
+        if (active) setUser({ role: session.role, name: session.name, code: session.code, allowedRoles: session.allowedRoles, activeView: session.activeView, adminMfaVerified: session.adminMfaVerified, linkedDriverCode: session.linkedDriverCode, linkedRestaurantCode: session.linkedRestaurantCode, linkedRestaurantId: session.linkedRestaurantId });
       } catch { /* No active VIVIS session; show the login screen. */ }
     };
 
@@ -464,6 +483,48 @@ function App() {
       />
     );
   }
+  const finishLogin = async (loggedInUser: AppUser) => {
+    localStorage.removeItem("vivis_code");
+    let nextUser = loggedInUser;
+    if (loggedInUser.role === "admin") {
+      try {
+        const session = await currentSession({ data: {} });
+        nextUser = {
+          role: session.role,
+          name: session.name,
+          code: session.code,
+          allowedRoles: session.allowedRoles,
+          activeView: session.activeView,
+          adminMfaVerified: session.adminMfaVerified,
+          linkedDriverCode: session.linkedDriverCode,
+          linkedRestaurantCode: session.linkedRestaurantCode,
+          linkedRestaurantId: session.linkedRestaurantId,
+        };
+      } catch { /* The MFA flow already created a standalone administrator session. */ }
+    }
+    if (nextUser.role === "ceo") {
+      window.location.replace("/ceo-workspace");
+      return;
+    }
+    setUser(nextUser);
+    setLoginOpen(false);
+    setStartupError("");
+    window.history.replaceState(null, "", window.location.pathname);
+    toast.success(`Bienvenue ${nextUser.name} !`, { description: WELCOME[nextUser.role] });
+  };
+  const loginPage = () => (
+    <Login
+      initialMode={loginStartMode}
+      initialError={startupError}
+      onBack={() => {
+        setLoginOpen(false);
+        setStartupError("");
+        if (user?.role === "ceo") window.location.replace("/ceo-workspace");
+      }}
+      onLogin={(loggedInUser) => void finishLogin(loggedInUser)}
+    />
+  );
+  if (user && loginOpen) return loginPage();
   if (!user) {
     const openLogin = (mode: LoginStartMode) => {
       setStartupError("");
@@ -502,24 +563,7 @@ function App() {
         />
       );
     }
-    return (
-      <Login
-        initialMode={loginStartMode}
-        initialError={startupError}
-        onBack={() => setLoginOpen(false)}
-        onLogin={(u) => {
-          localStorage.removeItem("vivis_code");
-          if (u.role === "ceo") {
-            window.location.replace("/ceo-workspace");
-            return;
-          }
-          setUser(u);
-          setLoginOpen(false);
-          setStartupError("");
-          toast.success(`Bienvenue ${u.name} !`, { description: WELCOME[u.role] });
-        }}
-      />
-    );
+    return loginPage();
   }
   return (
     <Shell
@@ -5350,7 +5394,7 @@ function AdminMfaLogin({ initialError, onAuthenticated }: { initialError: string
     setRecoveryNotice("");
     try {
       const { error: recoveryError } = await supabase.auth.resetPasswordForEmail(email.trim(), {
-        redirectTo: window.location.origin,
+        redirectTo: APP_URL,
       });
       if (recoveryError) throw recoveryError;
       setRecoveryNotice("Si un compte utilise cette adresse, un lien de réinitialisation a été envoyé. Vérifiez aussi les courriers indésirables.");
@@ -7223,8 +7267,15 @@ async function copyTextToClipboard(value: string) {
   if (!copied) throw new Error("Copie impossible sur cet appareil");
 }
 
-function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role; name: string; code: string; loginType?: SavedConnectionType; loginIdentifier?: string; accountAuthenticated?: true }; store: Store; onLogout: () => void; onUserNameChange: (name: string) => void }) {
+function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role; name: string; code: string; allowedRoles?: string[]; activeView?: "ceo" | "driver" | "admin" | "restaurant" | null; adminMfaVerified?: boolean; linkedDriverCode?: string | null; linkedRestaurantCode?: string | null; linkedRestaurantId?: string | null; loginType?: SavedConnectionType; loginIdentifier?: string; accountAuthenticated?: true }; store: Store; onLogout: () => void; onUserNameChange: (name: string) => void }) {
   const tabs = TABS[user.role];
+  const switcherActiveView: SwitchableRole | null = user.activeView
+    ?? (user.role === "ceo" ? "ceo" : user.role === "livreur" ? "driver" : user.role === "admin" ? "admin"
+      : ["restaurant", "restaurateur", "restaurateur_equipe"].includes(user.role) ? "restaurant" : null);
+  const restaurantPendingCount = user.role === "restaurateur" || user.allowedRoles?.includes("restaurant")
+    ? store.orders.filter((order) => (!user.linkedRestaurantId || order.restaurantId === user.linkedRestaurantId)
+      && (order.rawStatus === "restaurant_recue" || order.rawStatus === "recue" || order.restaurantStatus === "recue")).length
+    : 0;
   const navigationTabs = user.role === "restaurateur"
     ? [
         { id: "restaurant-commandes", label: "Commandes", icon: ClipboardList },
@@ -7234,6 +7285,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
       ]
     : tabs;
   const [tab, setTab] = useState(user.role === "admin" ? "commandes" : tabs[0]?.id ?? "historique");
+  const [roleSwitchBusy, setRoleSwitchBusy] = useState(false);
   const [requestedAssignmentOrderId, setRequestedAssignmentOrderId] = useState<string | null>(null);
   const [restaurantHoursShortcut, setRestaurantHoursShortcut] = useState(false);
   const restaurantProfileTabSelected = user.role === "restaurateur"
@@ -7278,6 +7330,7 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   const showRestaurantIdentity = user.role === "restaurateur" || user.role === "restaurateur_equipe";
   const compactHeaderIdentity = user.role === "client" || user.role === "restaurateur";
   const loadWallets = useServerFn(getWallets);
+  const changeRoleView = useServerFn(switchCeoRoleView);
   const loadDriverRating = useServerFn(getDriverRatingSummary);
   const loadDeliverySettings = useServerFn(getDeliverySettings);
   const loadDriverAvailability = useServerFn(getDriverAvailability);
@@ -7836,6 +7889,18 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
     void supabase.auth.signOut();
     window.location.assign("/");
   };
+  const switchView = async (view: SwitchableRole) => {
+    setRoleSwitchBusy(true);
+    try {
+      await changeRoleView({ data: { view } });
+      sessionStorage.setItem("vivis-active-view", view);
+      sessionStorage.setItem("vivis-role-switch-toast", view === "ceo" ? "Retour sur l’Espace CEO" : view === "driver" ? "Basculé en Mode Livreur" : view === "admin" ? "Passé en Espace Admin" : "Passé en Espace Restaurant");
+      window.location.assign(view === "ceo" ? "/ceo-workspace" : "/");
+    } catch (reason) {
+      setRoleSwitchBusy(false);
+      toast.error(reason instanceof Error ? reason.message : "Changement d’espace impossible.");
+    }
+  };
   const ownDriverWallet = user.role === "livreur"
     ? walletSummary?.drivers.find((wallet) => wallet.code === user.code)
     : undefined;
@@ -7955,10 +8020,15 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
   if (user.role === "livreur") return <><DriverAlarm store={store} session={session} />{renderShell()}</>;
   return renderShell();
   function renderShell() {
+  const trackedDriverCode = user.role === "livreur"
+    ? user.code
+    : user.activeView !== "driver" && user.allowedRoles?.includes("driver")
+      ? user.linkedDriverCode ?? null
+      : null;
   return (
     <div className={`app-shell relative isolate mx-auto min-h-screen w-full ${user.role === "client" ? "max-w-2xl sm:max-w-3xl lg:max-w-5xl" : "max-w-md sm:max-w-3xl lg:max-w-5xl"} bg-background pb-[calc(6rem+env(safe-area-inset-bottom))]`}>
       <LegalConsentGate code={user.code} role={user.role} />
-      {user.role === "livreur" && <DriverGpsTracker code={user.code} orders={store.orders} />}
+      {trackedDriverCode && <DriverGpsTracker code={trackedDriverCode} orders={store.orders} />}
       <img src={vivisLogo} alt="" aria-hidden width={1024} height={1024} className="pointer-events-none fixed left-1/2 top-[55%] z-0 w-[min(78vw,40rem)] -translate-x-1/2 -translate-y-1/2 select-none opacity-[0.03]" />
       <header className={`bg-hero app-shell-header px-4 sm:px-6 lg:px-8 ${compactHeaderIdentity ? "pb-4 pt-4 rounded-b-[1.5rem]" : "pb-6 pt-6 rounded-b-[2rem]"} ${user.role === "livreur" ? "text-white" : ""}`}>
         <div className="flex min-w-0 items-center justify-between gap-3">
@@ -8040,6 +8110,13 @@ function Shell({ user, store, onLogout, onUserNameChange }: { user: { role: Role
           </div>
           <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             {!compactHeaderIdentity && <ThemeToggle onHero />}
+            {switcherActiveView && user.allowedRoles && <RoleSwitcher
+              activeView={switcherActiveView}
+              allowedRoles={user.allowedRoles.filter((role) => role !== "admin" || user.adminMfaVerified)}
+              onChange={(view) => void switchView(view)}
+              disabled={roleSwitchBusy}
+              restaurantBadgeCount={restaurantPendingCount}
+            />}
             {user.role === "client" && tab === "commander" && (
               <button
                 type="button"
@@ -9073,71 +9150,6 @@ Authorization: Bearer <clé>
       <p className="mt-3 text-xs text-muted-foreground">Webhooks sortants : stock.low, order.paid.</p>
     </Card>
   );
-}
-
-function DriverGpsTracker({ code, orders }: { code: string; orders: Order[] }) {
-  const updateLocation = useServerFn(updateDriverOrderLocation);
-  const stopTracking = useServerFn(setOrderGpsTracking);
-  const lastSent = useRef(new Map<string, { at: number; lat: number; lng: number }>());
-  const reported = useRef(new Set<string>());
-  const trackingOrders = orders.filter((order) =>
-    order.dbId && order.driverCode === code && order.gpsTrackingEnabled && order.status === "en_livraison" && order.restaurantStatus !== "livree",
-  );
-  const trackingKey = trackingOrders.map((order) => order.dbId).sort().join("|");
-
-  useEffect(() => {
-    if (!trackingKey) return;
-    if (!navigator.geolocation) {
-      toast.error("Le GPS n'est pas disponible sur cet appareil.");
-      for (const order of trackingOrders) {
-        if (order.dbId) void stopTracking({ data: { code, orderId: order.dbId, enabled: false } }).catch(() => {});
-      }
-      return;
-    }
-    const activeIds = trackingKey.split("|");
-    const sendPosition = (orderId: string, position: GeolocationPosition) => {
-      const previous = lastSent.current.get(orderId);
-      const now = Date.now();
-      if (previous && now - previous.at < 10_000) return;
-      const lat = position.coords.latitude;
-      const lng = position.coords.longitude;
-      lastSent.current.set(orderId, { at: now, lat, lng });
-      void updateLocation({ data: { code, orderId, lat, lng } }).catch((error) => {
-        if (reported.current.has(orderId)) return;
-        reported.current.add(orderId);
-        toast.error(error instanceof Error ? error.message : "Position GPS non transmise");
-      });
-    };
-    const watches = activeIds.map((orderId) => navigator.geolocation.watchPosition(
-      (position) => sendPosition(orderId, position),
-      (error) => {
-        if (reported.current.has(orderId)) return;
-        reported.current.add(orderId);
-        toast.error(error.code === 1
-          ? "Autorisez la position GPS pour partager le suivi de cette commande."
-          : "Position GPS indisponible. Vérifiez le GPS de votre téléphone.");
-        if (error.code === 1) {
-          void stopTracking({ data: { code, orderId, enabled: false } }).catch(() => {});
-        }
-      },
-      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
-    ));
-    const heartbeat = window.setInterval(() => {
-      for (const orderId of activeIds) {
-        navigator.geolocation.getCurrentPosition(
-          (position) => sendPosition(orderId, position),
-          () => {},
-          { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 },
-        );
-      }
-    }, 15_000);
-    return () => {
-      watches.forEach((watch) => navigator.geolocation.clearWatch(watch));
-      window.clearInterval(heartbeat);
-    };
-  }, [trackingKey, code, updateLocation, stopTracking]);
-
-  return null;
 }
 
 function DriverGpsControl({ order, session }: { order: Order; session: Session }) {

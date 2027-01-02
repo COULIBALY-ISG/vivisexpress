@@ -23,16 +23,18 @@ export function RotatingFoodImage({ images = defaultFoodImages }: { images?: str
 
   return (
     <div className="hero-burger-image-frame" aria-hidden="true">
-      <img
-        key={foodImages[activeIndex]}
-        src={foodImages[activeIndex]}
-        alt=""
-        loading="eager"
-        decoding="async"
-        fetchPriority={activeIndex === 0 ? "high" : "auto"}
-        className="hero-food-image size-full object-cover"
-        data-active="true"
-      />
+      {foodImages.map((image, index) => (
+        <img
+          key={`${index}:${image}`}
+          src={image}
+          alt=""
+          loading={index === 0 ? "eager" : "lazy"}
+          decoding="async"
+          fetchPriority={index === 0 ? "high" : "auto"}
+          className="hero-food-image size-full object-cover transition-opacity duration-500"
+          data-active={activeIndex === index ? "true" : "false"}
+        />
+      ))}
     </div>
   );
 }

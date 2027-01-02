@@ -13,6 +13,7 @@ import {
 import { useEffect, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
+import { APP_URL } from "@/lib/app-url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 
 function NotFoundComponent() {
@@ -83,6 +84,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { title: "VIVIS — Logistique Korhogo" },
       { name: "description", content: "VIVIS : livraison B2B2C à Korhogo avec paiement Wave." },
       { property: "og:type", content: "website" },
+      { property: "og:url", content: APP_URL },
+      { property: "og:title", content: "VIVIS — Logistique Korhogo" },
+      { property: "og:description", content: "VIVIS : livraison B2B2C à Korhogo avec paiement Wave." },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "theme-color", content: "#179352" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
@@ -90,6 +94,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { name: "apple-mobile-web-app-title", content: "VIVIS" },
     ],
     links: [
+      { rel: "canonical", href: APP_URL },
       {
         rel: "stylesheet",
         href: appCss,
@@ -123,6 +128,22 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+
+  useEffect(() => {
+    if (!import.meta.env.PROD) return;
+
+    const currentUrl = new URL(window.location.href);
+    const hostname = currentUrl.hostname.toLowerCase();
+    if (["localhost", "127.0.0.1", "::1"].includes(hostname)) return;
+
+    const canonicalUrl = new URL(APP_URL);
+    if (currentUrl.protocol === "https:" && hostname === canonicalUrl.hostname.toLowerCase()) return;
+
+    currentUrl.protocol = "https:";
+    currentUrl.hostname = canonicalUrl.hostname;
+    currentUrl.port = canonicalUrl.port;
+    window.location.replace(currentUrl.toString());
+  }, []);
 
   return (
     <AppThemeProvider>

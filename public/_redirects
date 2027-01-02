@@ -1,0 +1,2 @@
+# VIVIS uses TanStack Start SSR; Cloudflare Pages _redirects only matches URL paths.
+# Configure http and www hostname redirects with Cloudflare Redirect Rules.
